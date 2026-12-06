@@ -71,10 +71,11 @@ uv run msa <cmd> --help
   구독을 2026-09-14 해지했고 quant-airflow `dags/daily_sharadar.py` 가 꺼졌다(quant-airflow 86885b8).
   `docs/18` §6 의 `opt-factor ingest` 일간 적재 안내는 그 이전 서술이다. 리포트의 낙폭·가격은 스토어
   기준일 기준이라고 적는다 — 오늘 기준인 척하지 않는다.
-- **daily 리포트 커밋은 main 에 직접 들어간다.** `msa run daily` 는 `README.md` 의
+- **daily 리포트 커밋은 main 에 직접 들어간다.** `msa run daily` 는 `docs/guide.md` 의
   `<!-- MSA:LATEST -->` … `<!-- /MSA:LATEST -->` 블록을 다시 쓴다(`--no-readme` 로 끔, 커밋은 사람이).
-  그 블록은 손으로 고치지 않고, 커밋 메시지는 `daily 리포트 자동 갱신 — <실행일> (스토어 기준일 <날짜>)`
-  (8d4358d·932ca3d). README 다른 부분을 고칠 때 블록 안을 건드리지 않는다.
+  블록은 decaa58 의 README 재구성 때 README 에서 `docs/guide.md` 로 옮겨졌다(`pipeline.daily.LATEST_BLOCK_PATH`).
+  그 블록은 손으로 고치지 않고, 커밋 메시지는 영어로 `chore(daily): refresh report <실행일> (store <날짜>)`
+  (예전 한국어 형식 8d4358d·932ca3d 는 전역 commit-msg 훅이 막는다). 문서 다른 부분을 고칠 때 블록 안을 건드리지 않는다.
 - 결과 해석: triage 는 **읽는 순서**이지 수익률 순서·매수 신호가 아니다. 편입 가능 ≠ 매수 신호(`docs/18` §7.5).
 - 텔레그램 발신은 `MSA_TELEGRAM_TOKEN`·`MSA_TELEGRAM_CHAT_ID` 가 둘 다 있고 명령 플래그가 켤 때만
   (`msa run daily --send`, `msa check --no-send`) — 아니면 `alerts.json` 만 남는다.

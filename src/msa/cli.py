@@ -61,6 +61,10 @@ run_app = typer.Typer(
 app.add_typer(run_app, name="run")
 
 
+#: 요청 URL 을 INFO 로 찍는 HTTP 라이브러리 로거 — URL 에 비밀이 들어간다.
+SECRET_BEARING_LOGGERS = ("httpx", "httpcore")
+
+
 def _setup_logging(verbose: bool) -> None:
     """루트 로거를 **한 번만** 구성한다. 이미 구성됐으면 `verbose` 일 때 레벨만 올린다.
 
@@ -74,6 +78,10 @@ def _setup_logging(verbose: bool) -> None:
         )
     elif verbose:
         root.setLevel(logging.DEBUG)
+    # httpx 는 요청 URL 전체를 INFO 로 남긴다 — FRED 키는 쿼리에, 텔레그램 토큰은 경로에 있어
+    # 터미널과 cron 로그(`state/logs/`)에 평문으로 남았다 (AUDIT_MASTER H1). `-v` 여도 막는다.
+    for name in SECRET_BEARING_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
 
 
 def cli_guard[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
@@ -1234,7 +1242,7 @@ def run_daily_cmd(
     no_readme: bool = typer.Option(
         False,
         "--no-readme",
-        help="README.md 의 '오늘의 결론' 블록을 갱신하지 않는다 (기본은 갱신 — 커밋은 사람이)",
+        help="docs/guide.md 의 '오늘의 결론' 블록을 갱신하지 않는다 (기본은 갱신 — 커밋은 사람이)",
     ),
     no_research: bool = typer.Option(
         False,

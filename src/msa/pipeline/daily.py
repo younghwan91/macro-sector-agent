@@ -1499,6 +1499,13 @@ def render_triage_csv(
     return "\n".join(out) + "\n"
 
 
+#: "오늘의 결론" 블록(`<!-- MSA:LATEST -->`)이 있는 문서.
+#: decaa58(2026-11-24)의 README 재구성이 블록을 `docs/guide.md` 로 옮겼는데
+#: 여기는 `README.md` 를 가리켜, 그 뒤 매일 이 단계가 `skipped` 였다 (AUDIT_MASTER H3).
+#: 마커가 이 파일에 있는지는 `test_audit_high.py` 가 지킨다.
+LATEST_BLOCK_PATH = REPO_ROOT / "docs" / "guide.md"
+
+
 def _update_readme(report: RunReport, digest: dict[str, Any], *, readme: Path | None) -> None:
     """README 의 "오늘의 결론" 블록을 다시 쓴다 (2026-08-25 사용자 지시).
 
@@ -1511,7 +1518,7 @@ def _update_readme(report: RunReport, digest: dict[str, Any], *, readme: Path | 
     # 기본값이 저장소 README 다 — 그래서 **테스트는 반드시 `readme=` 를 넘겨야 한다.**
     # 안 넘기면 pytest 가 공개 문서를 합성 데이터로 덮는다 (2026-08-25 실제 발생:
     # 스토어가 도달한 적 없는 날짜와 "판별 0개" 라는 거짓이 main 에 커밋됐다).
-    path = readme or (REPO_ROOT / "README.md")
+    path = readme or LATEST_BLOCK_PATH
     t = _Timer()
     try:
         changed = update_readme(path, render_block(digest))
