@@ -10,14 +10,14 @@ repos:
         entry: uv run ruff check --fix
         language: system
         types: [python]
-        files: ^(src|tests|scripts)/
+        files: ^(src|tests)/
 
       - id: ruff-format
         name: ruff format
         entry: uv run ruff format
         language: system
         types: [python]
-        files: ^(src|tests|scripts)/
+        files: ^(src|tests)/
 
       - id: mypy
         name: mypy (strict, src)

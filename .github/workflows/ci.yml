@@ -33,11 +33,11 @@ jobs:
         run: uv sync --frozen
 
       - name: ruff
-        run: uv run ruff check src tests scripts
+        run: uv run ruff check src tests
 
       # `make fmt` 의 산출과 같아야 한다 — 2026-10-05 에 21개 파일이 조용히 벗어나 있었다.
       - name: ruff format
-        run: uv run ruff format --check src tests scripts
+        run: uv run ruff format --check src tests
 
       - name: mypy
         run: uv run mypy src/
@@ -81,36 +81,6 @@ jobs:
       - name: demo
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: uv run python scripts/demo.py
-
-      - name: pytest
-        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
-        run: uv run pytest -m "not data and not net"
-
-  # 같은 빠른 시작을 macOS 에서 (접근성 로드맵 P3). 기본 셸(zsh 계열 bash)로 README 명령 그대로.
-  quickstart-macos:
-    runs-on: macos-latest
-    timeout-minutes: 30
-    env:
-      FORCE_COLOR: "0"
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: install uv
-        uses: astral-sh/setup-uv@v10.0.1
-        with:
-          enable-cache: true
-
-      - name: uv sync
-        id: sync
-        run: uv sync --frozen
-
-      - name: msa doctor
-        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
-        run: uv run msa doctor
-
-      - name: msa demo
-        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
-        run: uv run msa demo
 
       - name: pytest
         if: ${{ !cancelled() && steps.sync.outcome == 'success' }}

@@ -15,8 +15,8 @@ uv run pytest -m "not data and not net"    # 테스트 (스토어·네트워크�
 PR 전에 CI와 같은 검사를 돌립니다. `make`가 있으면 `make check` 한 줄이고, 없으면 아래 네 줄입니다.
 
 ```bash
-uv run ruff check src tests scripts
-uv run ruff format --check src tests scripts   # 고치려면 uv run ruff format src tests scripts (make fmt)
+uv run ruff check src tests
+uv run ruff format --check src tests       # 고치려면 uv run ruff format src tests (make fmt)
 uv run mypy src/
 uv run pytest -m "not data and not net"
 ```
