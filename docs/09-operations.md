@@ -292,7 +292,12 @@ check: {kind: drawdown_from_high, ticker: CCJ, pct: 0.30, lookback_days: 252}
 | `passed` · `portfolio_eligible: true` | **진입 항목 초안** `state/theses/<date>/journal-draft-<theme>.yaml` — `msa journal new --from` 이 받는 entry 모양. thesis 전문 · 5축 · `scan` · L1 블록 6개(`scoreboard.csv`) · `confidence_provenance: referee` 까지 채운다 (`l2_tailwind` 는 2026-08-23 L2 제거와 함께 삭제됐다 — 옛 초안이 그 필드를 들고 오면 `msa journal new` 가 거부한다) | `stocks`(종목·비중·사다리·Tier-2·시간스탑·TP — L5 매매계획서에서) · `deviated_from_machine`/`deviation_reason`. 초안에 없는 값(블록을 못 읽은 경우)은 **0 이 아니라 비워** 두므로 `EntryRecord` 가 채울 때까지 거부한다 |
 
 저널은 여기서도 append-only 다 — 기존 파일은 건드리지 않고 같은 이름의 기각 항목이 있으면 그 경로를 대장에
-쓴다. 기각 대장은 `(theme, rejected_at)` 이 이미 있으면 건너뛰고 보고한다 (재실행 멱등). 관찰 목록은 테마별
+쓴다. 기각 대장은 `(theme, rejected_at)` 이 이미 있으면 건너뛰고 보고한다 (재실행 멱등). 대장을 먼저 저장하고
+저널을 나중에 쓰므로, 그 사이에서 끊긴 라운드는 대장 행만 남는다 — 재실행은 그 행의 `journal` 열이 가리키는
+항목이 없으면 저널 기각 항목만 쓰고 `reject_journal_recovered` 로 보고한다(대장 행은 그대로, #36). 진입 초안이
+이미 있으면 덮지 않고 `draft_kept` 로 보고한다 — 사람이 채우던 초안이 재실행으로 사라지지 않는다. 다시 만들려면
+초안을 지우고 돌린다. 대장·관찰 목록·저널·초안은 모두 임시 파일 + `os.replace`(저널·초안은 배타적 생성)로
+원자적으로 쓴다 — 쓰다 끊겨도 잘린 파일이 남지 않는다(#35, `msa.io.atomic_write_text`). 관찰 목록은 테마별
 upsert (기존 `added_at` 유지). 스코어보드 순위는 `--scan` 의 `scoreboard.csv` 에서 읽고, 없으면 thesis 가
 연구 시점에 기록한 `inputs.scoreboard_rank` 로 대체하되 **그 사실을 보고한다**; 둘 다 없으면 기각 항목은
 쓰지 않는다(§2 가 순위를 요구한다) 하고 "적재 불가" 로 보고한다. 읽지 못한 파일·enum 밖 상태도 이름과 이유가

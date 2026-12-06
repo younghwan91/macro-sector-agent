@@ -295,6 +295,111 @@ def test_existing_ledger_rows_untouched_and_immutability_enforced(state: Path) -
 
 
 # ---------------------------------------------------------------------------
+# 대장 저장 뒤 끊긴 라운드 — 재실행이 빠진 저널 기각 항목을 복구한다 (#36)
+# ---------------------------------------------------------------------------
+
+
+class _Crash(Exception):
+    """Ctrl-C·OOM·cron 타임아웃 대역."""
+
+
+def _crash(*_a: Any, **_k: Any) -> Any:
+    raise _Crash("대장 저장 뒤 저널 쓰기 전에 끊김")
+
+
+def test_rerun_recovers_reject_journal_lost_after_ledger_save(
+    state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import msa.ops.ingest as ingest_mod
+
+    rdir = _round(state, rejected_thesis())
+    scan = _scan(state, ("uranium", "offshore_drilling"))
+    monkeypatch.setattr(ingest_mod, "write_record", _crash)
+    with pytest.raises(_Crash):
+        _run(state, rdir, scan=scan)
+    monkeypatch.setattr(ingest_mod, "write_record", write_record)  # undo() 는 MSA_STATE 도 푼다
+
+    jdir = state.parent / "journal"
+    md = jdir / f"{ASOF}-offshore_drilling-reject.md"
+    ledger = state / "rejections.yaml"
+    assert not md.exists()  # 대장 행은 있는데 그 행이 가리키는 저널 항목이 없다
+    row = load_rejections(ledger)[0]
+    assert row.journal.endswith(md.name)
+    ledger_before = ledger.read_bytes()
+
+    dry = _run(state, rdir, scan=scan, write=False)
+    assert dry.count("reject_journal_recovered") == 1 and not md.exists()
+
+    rep = _run(state, rdir, scan=scan)
+    assert rep.count("reject_journal_recovered") == 1
+    assert rep.n_rejected_skipped == 0 and rep.n_rejected_ingested == 0
+    assert md.exists() and (jdir / f"{ASOF}-offshore_drilling-reject.thesis.yaml").exists()
+    fm = read_front_matter(md)
+    assert fm["scoreboard_rank"] == row.scoreboard_rank and fm["scan"] == row.scan
+    assert ledger.read_bytes() == ledger_before  # 대장은 건드리지 않는다
+    assert "reject_journal_recovered" in rep.render()
+
+    rep3 = _run(state, rdir, scan=scan)  # 복구 뒤에는 다시 멱등
+    assert rep3.n_rejected_skipped == 1 and rep3.count("reject_journal_recovered") == 0
+
+
+def test_rerun_recovers_when_crash_left_only_the_snapshot(
+    state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """스냅샷은 썼고 마크다운을 쓰다 끊긴 경우 — 같은 바이트의 스냅샷은 그대로 두고 항목을 쓴다."""
+    import msa.ops.journal as journal_mod
+
+    rdir = _round(state, rejected_thesis())
+    scan = _scan(state, ("uranium", "offshore_drilling"))
+    real = journal_mod.atomic_write_text
+
+    def crash_on_markdown(path: Path, text: str, **kw: Any) -> Path:
+        if Path(path).suffix == ".md":
+            raise _Crash("마크다운 쓰는 중 끊김")
+        return real(path, text, **kw)
+
+    monkeypatch.setattr(journal_mod, "atomic_write_text", crash_on_markdown)
+    with pytest.raises(_Crash):
+        _run(state, rdir, scan=scan)
+    monkeypatch.setattr(journal_mod, "atomic_write_text", real)
+    jdir = state.parent / "journal"
+    snap = jdir / f"{ASOF}-offshore_drilling-reject.thesis.yaml"
+    md = jdir / f"{ASOF}-offshore_drilling-reject.md"
+    assert snap.exists() and not md.exists()
+    snap_before = snap.read_bytes()
+
+    rep = _run(state, rdir, scan=scan)
+    assert rep.count("reject_journal_recovered") == 1 and rep.n_rejected_blocked == 0
+    assert md.exists() and snap.read_bytes() == snap_before
+
+
+def test_ledger_row_pointing_elsewhere_is_skipped_not_rewritten(state: Path) -> None:
+    """대장 행의 `journal` 열이 다른 항목을 가리키면(사람이 적은 행) 새 저널 항목을 쓰지 않는다."""
+    from msa.ops.state_files import Rejection
+
+    rdir = _round(state, rejected_thesis())
+    scan = _scan(state, ("uranium", "offshore_drilling"))
+    save_rejections(
+        state / "rejections.yaml",
+        [
+            Rejection(
+                theme="offshore_drilling",
+                rejected_at=ASOF_D,
+                path="human",
+                reason="사람이 편입하지 않음",
+                cycle_confidence=0.31,
+                scoreboard_rank=2,
+                journal="journal/elsewhere.md",
+                scan=SCAN_LABEL,
+            )
+        ],
+    )
+    rep = _run(state, rdir, scan=scan)
+    assert rep.n_rejected_skipped == 1 and rep.count("reject_journal_recovered") == 0
+    assert not (state.parent / "journal").exists()
+
+
+# ---------------------------------------------------------------------------
 # contested · passed-ineligible → 관찰 목록 (upsert)
 # ---------------------------------------------------------------------------
 
@@ -401,6 +506,22 @@ def test_eligible_draft_without_scoreboard_leaves_blanks_not_zeros(state: Path) 
     with pytest.raises(IncompleteEntry) as ei:
         record_from_dict(d).validate()
     assert "l1_blocks" in str(ei.value)
+
+
+def test_rerun_keeps_human_edited_draft(state: Path) -> None:
+    """사람이 채우던 진입 초안을 같은 라운드 재실행이 덮지 않는다 (#36)."""
+    rdir = _round(state, eligible_thesis())
+    scan = _scan(state, ("uranium",))
+    _run(state, rdir, scan=scan)
+    draft = rdir / f"{DRAFT_PREFIX}uranium.yaml"
+    edited = draft.read_text(encoding="utf-8") + "# 사람이 채우는 중\n"
+    draft.write_text(edited, encoding="utf-8")
+
+    for write in (False, True):
+        rep = _run(state, rdir, scan=scan, write=write)
+        assert rep.count("draft_kept") == 1 and rep.n_drafts == 0
+        assert draft.read_text(encoding="utf-8") == edited
+    assert "draft_kept" in rep.render()
 
 
 def test_stale_l2_tailwind_field_is_refused_not_ignored(state: Path) -> None:
