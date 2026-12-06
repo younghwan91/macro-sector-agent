@@ -212,14 +212,15 @@ def paths() -> Paths:
 def rel(path: Path | str) -> str:
     """리포트용 짧은 경로 — 저장소 루트 기준 상대 경로, 밖이면 절대 경로.
 
-    산출물(thesis·리포트)에 절대 경로를 남기지 않기 위한 것이다. 상대 경로는 OS 와 무관하게 `/` 로
-    적는다 — 산출물은 커밋되고 다른 기계에서 읽히므로 Windows 의 `\\` 가 섞이면 안 된다(#19).
+    산출물(thesis·리포트)에 절대 경로를 남기지 않기 위한 것이다. 구분자는 OS 와 무관하게 `/` 다 —
+    산출물은 커밋되고 다른 기계에서 읽히므로 Windows 의 `\\` 가 섞이면 안 된다(#19).
+    `C:/x/y` 도 Windows 에서 유효한 경로다.
     """
     p = Path(path)
     try:
         return p.relative_to(REPO_ROOT).as_posix()
     except ValueError:
-        return str(p)
+        return p.as_posix()
 
 
 class MissingApiKey(MsaError, RuntimeError):
