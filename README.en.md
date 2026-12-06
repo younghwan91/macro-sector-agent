@@ -29,17 +29,27 @@ Finds forgotten themes, separates cyclical troughs from structural decay, and or
 
 ## Getting Started
 
-Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
+Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). The commands below run without `make`.
 
 ```bash
 git clone https://github.com/younghwan91/macro-sector-agent && cd macro-sector-agent
-make install                 # Install dependencies with uv sync
-make demo                    # Replay one L3 research round with no keys or data (synthetic demo)
+uv sync                          # Install dependencies (make install)
+uv run msa doctor                # Check what this machine can run
+uv run python scripts/demo.py    # Replay one L3 research round with no keys or data (make demo)
 ```
 
-`make demo` prints a verdict report for the uranium theme (gate, 5-axis verdict, thesis, invalidations, bear case, sources) from a synthetic scan input and hand-written recorded responses. **Both input and responses are fake**; it only shows the output format. Verify the install with `make check`; the real daily run is `uv run msa run daily` (needs a local DuckDB store, writes to `state/daily/<date>/`).
+The demo prints a verdict report for the uranium theme (gate, 5-axis verdict, thesis, invalidations, bear case, sources) from a synthetic scan input and hand-written recorded responses. **Both input and responses are fake**; it only shows the output format. CLI messages and reports are in Korean.
 
-Running `msa run daily` writes theme rankings and stock shortlists to `state/daily/<date>/digest.md`. Scans and backtests run without API keys when a local DuckDB store is present, while `msa research` invokes the local `claude` CLI (`--provider claude_code`) by default.
+### What you can run with what you have
+
+| You have | You can run | Notes |
+|---|---|---|
+| Python and uv only | `msa doctor` · demo · tests (`uv run pytest -m "not data and not net"`) · `msa journal` | The demo's input and responses are fake |
+| + DuckDB store | `msa scan` · `msa picks` · `msa run daily` · `msa backtest` | The store can currently be built only with a paid Sharadar subscription, ingested by `opt-factor ingest` from [portfolio-research](https://github.com/younghwan91/portfolio-research); steps in [data contract §6](docs/08-data-contract.md). Free-data ingestion is [planned](docs/superpowers/plans/2026-12-06-accessibility-roadmap.md) |
+| + `claude` CLI or `ANTHROPIC_API_KEY` | `msa research` · `msa run monthly` | Needs the store too. The default is the local `claude` CLI (no API credits) |
+| + `FRED_API_KEY` (free) | `msa data fred-fetch` | Without it, L1 Axis 1 FRED physical references and CPI stay `data_missing` |
+
+`msa run daily` writes theme rankings and stock shortlists to `state/daily/<date>/digest.md`.
 
 ## What It Does
 
@@ -71,7 +81,6 @@ Pre-registered gates run as declared, failures recorded as they came out. These 
 - **Not investment advice.** Outputs are measurements and explicit assumptions; a human makes and executes every trade.
 - **No performance numbers are advertised.** Expected returns, win rates, and strategy CAGR or Sharpe appear neither here nor in reports.
 - **Validated by pre-registration and prospective logs.** L1 and L4 use pre-registered backtests for predictive power, while L3 and L5 rely on the append-only `journal/` and rejection ledger.
-- **External data and CLI requirements:** `SHARADAR_API_KEY` is only needed for L0 ingestion, and `research` exits with code 3 if the `claude` CLI is missing.
 
 ## Docs
 

@@ -29,17 +29,27 @@
 
 ## 시작하기
 
-Python 3.12 이상과 [uv](https://docs.astral.sh/uv/)가 필요합니다.
+Python 3.12 이상과 [uv](https://docs.astral.sh/uv/)가 필요합니다. 아래 명령은 `make` 없이 실행됩니다.
 
 ```bash
 git clone https://github.com/younghwan91/macro-sector-agent && cd macro-sector-agent
-make install                 # uv sync로 의존성 설치
-make demo                    # 키·데이터 없이 L3 리서치 한 라운드 재생 (합성 데모)
+uv sync                          # 의존성 설치 (make install)
+uv run msa doctor                # 이 머신에서 무엇을 돌릴 수 있는지 점검
+uv run python scripts/demo.py    # 키·데이터 없이 L3 리서치 한 라운드 재생 (make demo)
 ```
 
-`make demo`는 합성 스캔 입력과 손으로 쓴 녹화 응답으로 우라늄 테마의 판정 리포트(게이트·5축 판정·논지·무효화 조건·반대 논거·출처)를 출력합니다. **입력과 응답이 모두 가짜**이며 형식을 보여 주는 용도입니다. 설치 확인은 `make check`, 실제 데이터로 돌리는 일일 실행은 `uv run msa run daily`(로컬 DuckDB 스토어 필요, 결과는 `state/daily/<date>/`)입니다.
+데모는 합성 스캔 입력과 손으로 쓴 녹화 응답으로 우라늄 테마의 판정 리포트(게이트·5축 판정·논지·무효화 조건·반대 논거·출처)를 출력합니다. **입력과 응답이 모두 가짜**이며 형식을 보여 주는 용도입니다.
 
-`msa run daily`를 실행하면 `state/daily/<date>/digest.md`에 테마 순위와 종목 명단이 생성됩니다. 스캔과 백테스트는 로컬 DuckDB 스토어만 있으면 API 키 없이 실행되며, `msa research`는 기본값인 로컬 `claude` CLI(`--provider claude_code`)를 호출합니다.
+### 무엇이 있으면 무엇을 돌릴 수 있나
+
+| 가진 것 | 돌릴 수 있는 것 | 참고 |
+|---|---|---|
+| Python과 uv만 | `msa doctor` · 데모 · 테스트(`uv run pytest -m "not data and not net"`) · `msa journal` | 데모는 입력과 응답이 모두 가짜입니다 |
+| + DuckDB 스토어 | `msa scan` · `msa picks` · `msa run daily` · `msa backtest` | 스토어는 지금 Sharadar(유료) 구독으로만 만들 수 있습니다. 적재는 [portfolio-research](https://github.com/younghwan91/portfolio-research)의 `opt-factor ingest`가 하고, 절차는 [데이터 계약 §6](docs/08-data-contract.md)에 있습니다. 무료 데이터 적재는 [준비 중](docs/superpowers/plans/2026-12-06-accessibility-roadmap.md)입니다 |
+| + `claude` CLI 또는 `ANTHROPIC_API_KEY` | `msa research` · `msa run monthly` | 스토어가 함께 있어야 합니다. 기본값은 로컬 `claude` CLI(API 크레딧을 쓰지 않음)입니다 |
+| + `FRED_API_KEY`(무료) | `msa data fred-fetch` | 없으면 L1 축 1의 FRED 실물 참조와 CPI가 `data_missing`으로 남습니다 |
+
+`msa run daily`의 결과는 `state/daily/<date>/digest.md`에 테마 순위와 종목 명단으로 남습니다.
 
 ## 하는 일
 
@@ -71,7 +81,6 @@ make demo                    # 키·데이터 없이 L3 리서치 한 라운드 
 - **투자 조언이 아닙니다.** 산출물은 측정값과 명시된 가정일 뿐이며, 매매 판단과 집행은 사람이 직접 합니다.
 - **성과 수치를 광고하지 않습니다.** 기대수익률, 승률, 전략 CAGR이나 Sharpe는 문서와 리포트에 싣지 않습니다.
 - **사전 등록과 전향적 기록으로 검증합니다.** L1·L4는 사전 등록 백테스트로 예측력을 확인하고, L3·L5는 append-only `journal/`과 기각 대장으로 사후 검증합니다.
-- **외부 데이터와 CLI 조건:** `SHARADAR_API_KEY`는 L0 적재에만 필요하며, `claude` CLI가 없으면 `research` 단계는 종료코드 3으로 끝납니다.
 
 ## 문서
 
