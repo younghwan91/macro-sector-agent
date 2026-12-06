@@ -1621,10 +1621,11 @@ def check(
 
     Raises:
         typer.BadParameter: `--daily` 와 `--weekly` 를 같이 줬을 때.
-        typer.Exit: 점검 리포트에 문제(`problems`)가 있으면 종료 코드 2.
+        typer.Exit: 알림 배달이 `failed`·`partial` 이면 종료 코드 3 (마지막 성공 시각은
+            갱신하지 않는다). 그 밖에 점검 리포트에 문제(`problems`)가 있으면 종료 코드 2.
     """
     from msa.data.store import Store
-    from msa.ops.alerts import deliver
+    from msa.ops.alerts import deliver, record_check_poll
     from msa.ops.check import StorePriceSource, run_check
     from msa.ops.journal import journal_dir
     from msa.vendor.scheduler import LastRunStore, RunTracker
@@ -1671,8 +1672,12 @@ def check(
                 else f" 전송 {res.sent} 실패 {res.failed}"
             )
         )
-        if not no_write:
-            tracker.mark_polled()
+        # 배달이 모자라면(`failed`·`partial`) 마지막 성공 시각을 기록하지 않는다 — 다음 실행이
+        # 이 구간을 다시 본다. 실패는 경고 + 종료 코드 3(제공자 오류)으로 알린다 (#41)
+        miss = record_check_poll(tracker, res)
+        if miss is not None:
+            typer.echo(f"경고: {miss}", err=True)
+            raise typer.Exit(code=3)
     if report.problems:
         raise typer.Exit(code=2)
 

@@ -67,7 +67,7 @@ from msa.l3.providers import make_provider
 from msa.l3.schema import ThesisRejected
 from msa.l4.picks import PicksResult, run_picks
 from msa.l5.run import PortfolioResult, run_portfolio
-from msa.ops.alerts import deliver
+from msa.ops.alerts import deliver, record_check_poll
 from msa.ops.check import CheckReport, StorePriceSource, run_check
 from msa.ops.ingest import IngestReport, ingest_round
 from msa.ops.journal import journal_dir
@@ -1657,7 +1657,9 @@ def run_cadence_check(
 
     Returns:
         (점검 리포트, 부가 정보). 부가 정보에는 `lookback_days` 가 늘 있고, 점검이
-        디렉터리를 썼으면 `alerts_json`·`telegram` 도 있다.
+        디렉터리를 썼으면 `alerts_json`·`telegram`·`poll_recorded` 도 있다. 알림 배달이
+        `failed`·`partial` 이면 마지막 성공 시각을 갱신하지 않고(`poll_recorded=False`) 그
+        사실을 리포트의 `problems` 에 덧붙인다 (`alerts.record_check_poll`).
     """
     from msa.data.store import Store
     from msa.vendor.scheduler import LastRunStore, RunTracker
@@ -1681,7 +1683,11 @@ def run_cadence_check(
         info["alerts_json"] = rel(dres.json_path)
         info["telegram"] = str(dres.status)
         if write:
-            tracker.mark_polled()
+            # 배달이 모자라면 기록하지 않고 문제로 올린다 — 호출자가 "사람이 할 것" 에 싣는다
+            miss = record_check_poll(tracker, dres)
+            info["poll_recorded"] = miss is None
+            if miss is not None:
+                rep.problems.append(miss)
     return rep, info
 
 
