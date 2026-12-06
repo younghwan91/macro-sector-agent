@@ -33,3 +33,34 @@ jobs:
       # 데이터/네트워크 의존 테스트는 마커로 제외한다 — 스킵되는 것이 정상이다.
       - name: pytest
         run: uv run pytest -m "not data and not net" -v
+
+  # README 빠른 시작을 Windows 에서 그대로 돌린다 (#19). 키·스토어 없이 되는 단계만 —
+  # 빠른 시작이 약속하는 범위가 그것이다. 린트·mypy 는 OS 와 무관해서 위 job 에만 둔다.
+  quickstart-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      # 한국어 출력이 cp1252 콘솔 코드페이지에서 UnicodeEncodeError 로 죽지 않는지는
+      # 이 변수 없이 확인해야 한다 — 그래서 PYTHONUTF8/PYTHONIOENCODING 을 설정하지 않는다.
+      FORCE_COLOR: "0"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: install uv
+        uses: astral-sh/setup-uv@v10.0.1
+        with:
+          enable-cache: true
+
+      - name: uv sync
+        run: uv sync --frozen
+
+      - name: msa doctor
+        run: uv run msa doctor
+
+      - name: demo
+        run: uv run python scripts/demo.py
+
+      - name: pytest
+        run: uv run pytest -m "not data and not net"
