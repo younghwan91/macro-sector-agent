@@ -247,6 +247,10 @@ check: {kind: price_above, ticker: CCJ, level: 60, days: 1}
 check: {kind: drawdown_from_high, ticker: CCJ, pct: 0.30, lookback_days: 252}
 ```
 
+가격 창은 점검할 포지션에 맞춘다 — 기본 400 달력일에서 진입일(러너 트레일 고점)·러너 이동평균·DSL 의
+가장 긴 `days`/`lookback_days` 를 담을 만큼 늘린다. 그래도 이력이 요구보다 짧으면(최근 상장 등) 그 조건은
+"평가 불가" 로 `manual` 이 되고, 러너 트레일은 종가가 진입일까지 닿지 않으면 판정하지 않고 문제로 적는다.
+
 `check:` 가 없으면 `manual` 이고 리포트가 사람 몫으로 나열한다. 현재 상태의 출처는 **가장 최근 점검 저널
 항목의 `after`** (없으면 스냅샷의 `status`). 기계는 저널을 쓰지 않는다 — `state/checks/<date>/journal-draft-<theme>.yaml`
 초안을 남기고 사람이 `msa journal new --from` 으로 확정한다. 사다리 3단의 "트리거 진행 중" 은
@@ -254,6 +258,9 @@ check: {kind: drawdown_from_high, ticker: CCJ, pct: 0.30, lookback_days: 252}
 
 **`state/checks/<date>/`**: `report.txt` · `alerts.json`(항상) · `positions.json` · `journal-draft-*.yaml`.
 `state/checks/last_run.json` 은 마지막 성공 점검 시각 (벤더링한 `fin-checkup` 스케줄러의 "놓친 구간" 로직).
+알림 배달이 `failed`·`partial` 이면 갱신하지 않는다 (`alerts.record_check_poll`) — `msa check` 는 경고와 종료
+코드 3, 일간·주간 점검 단계는 `problems` 로 알린다. `suppressed`·`not_configured` 는 의도한 미전송이라 갱신한다.
+알림 하나가 문구 검사에 걸리면 그 알림만 빼고 `problems` 에 적는다 — 나머지 알림과 `alerts.json` 은 남는다.
 `state/calibration/<date>.{txt,json}` · `state/rejections-summary.md` 도 생성물이다. 모두 `.gitignore`.
 
 **알림 종류**: §3 표의 6종 (`monthly_report` · `monthly_summary` · `invalidation_fired` ·

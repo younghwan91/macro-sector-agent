@@ -13,11 +13,15 @@ from msa.ops.alerts import (
     SIX_KINDS,
     Alert,
     AlertKind,
+    DeliveryResult,
     WordingViolation,
     assert_wording_ok,
     deliver,
     format_alert,
+    record_check_poll,
 )
+from msa.status import DeliveryStatus
+from msa.vendor.scheduler import LastRunStore, RunTracker
 from msa.vendor.telegram import TelegramConfig, telegram_config
 
 D = date(2026, 12, 15)
@@ -285,3 +289,36 @@ def test_agent_prose_is_not_scanned_but_code_template_still_is() -> None:
     facts["themes"][0]["head"] = "uranium — 매수 추천"  # type: ignore[index]
     with pytest.raises(WordingViolation):
         format_alert(Alert(AlertKind.DAILY_DIGEST, D, "-", None, facts))
+
+
+# ---------------------------------------------------------------- #41 배달 실패 → 폴링 기록 안 함
+
+
+@pytest.mark.parametrize(
+    ("status", "recorded"),
+    [
+        (DeliveryStatus.SENT, True),
+        (DeliveryStatus.NOTHING_TO_SEND, True),
+        (DeliveryStatus.SUPPRESSED, True),  # 호출자가 끈 발신 — 의도한 미전송
+        (DeliveryStatus.NOT_CONFIGURED, True),  # 텔레그램을 쓰지 않는 운영 — 기록은 파일
+        (DeliveryStatus.PARTIAL, False),
+        (DeliveryStatus.FAILED, False),
+    ],
+)
+def test_issue41_record_check_poll_only_when_delivery_did_not_fail(
+    tmp_path: Path, status: DeliveryStatus, recorded: bool
+) -> None:
+    """발신을 시도해 한 건이라도 못 보냈으면 마지막 성공 시각을 앞으로 옮기지 않는다 (#41).
+
+    `not_configured`·`suppressed` 는 의도한 미전송이라 기록한다 — 막으면 텔레그램을 쓰지 않는
+    운영에서 `last_run.json` 이 영영 멈춘다.
+    """
+    store = LastRunStore(tmp_path / "last_run.json")
+    tracker = RunTracker(store, key="check.daily")
+    res = DeliveryResult(tmp_path / "alerts.json", status, sent=1, failed=1)
+    msg = record_check_poll(tracker, res)
+    assert (store.get_meta("check.daily") is not None) is recorded
+    if recorded:
+        assert msg is None
+    else:
+        assert msg is not None and str(status) in msg and "last_run.json" in msg

@@ -852,3 +852,111 @@ def test_weekly_scan_step_says_when_asof_was_clamped(
     assert "스토어 2026-09-10" in weekly.reason and "2026-11-16" in weekly.reason
     assert weekly.details["asof_clamped"] is True
     assert weekly.reason == monthly.reason  # 같은 사실은 같은 문구로
+
+
+# ---------------------------------------------------------------- #41 배달 실패 → last_run 유지
+
+
+class _NullStore:
+    """`with Store(path) as store:` 자리 — 가짜 `run_check` 가 가격을 읽지 않는다."""
+
+    def __init__(self, *_: Any, **__: Any) -> None:
+        pass
+
+    def __enter__(self) -> _NullStore:
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        return None
+
+
+def _issue41_failing_telegram(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """알림 1건을 내는 가짜 점검 + 설정은 있으나 전송이 전부 실패하는 텔레그램.
+
+    Returns:
+        가짜 채널이 받은 문구 목록 (발신을 실제로 시도했는지 확인용).
+    """
+    from datetime import date as _d
+
+    import msa.data.store as store_mod
+    import msa.ops.alerts as alerts_mod
+    import msa.ops.check as check_mod
+    from msa.ops.alerts import Alert, AlertKind
+    from msa.ops.check import CheckReport
+
+    tried: list[str] = []
+
+    class _DownNotifier:
+        def __init__(self, *_: Any) -> None:
+            pass
+
+        def send_many_sync(self, chat_id: str, texts: Any) -> list[bool]:
+            tried.extend(texts)
+            return [False for _ in texts]
+
+    def fake_run_check(**kw: Any) -> CheckReport:
+        asof = kw["asof"]
+        out = kw["out_root"] / asof.isoformat()
+        out.mkdir(parents=True, exist_ok=True)
+        alert = Alert(
+            AlertKind.TIER2_STOP_HIT,
+            asof,
+            "uranium",
+            "CCJ",
+            {"close": 30.0, "stop_price": 32.5, "basis": "avg_minus_35"},
+        )
+        return CheckReport(
+            asof=_d.fromisoformat(str(asof)),
+            mode=kw["mode"],
+            positions=[],
+            alerts=[alert],
+            out_dir=out,
+            problems=[],
+        )
+
+    monkeypatch.setattr(store_mod, "Store", _NullStore)
+    monkeypatch.setattr(check_mod, "run_check", fake_run_check)
+    monkeypatch.setattr(R, "run_check", fake_run_check)
+    monkeypatch.setattr(alerts_mod, "TelegramNotifier", _DownNotifier)
+    monkeypatch.setenv("MSA_TELEGRAM_TOKEN", "t")
+    monkeypatch.setenv("MSA_TELEGRAM_CHAT_ID", "42")
+    return tried
+
+
+def test_issue41_cadence_check_keeps_last_run_when_telegram_fails(
+    fakes: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`deliver` 가 `failed` 면 `last_run.json` 이 바뀌지 않고 그 사실이 문제로 남는다 (#41)."""
+    tried = _issue41_failing_telegram(monkeypatch)
+    last_run = paths().checks / "last_run.json"
+    rep, info = R.run_cadence_check(ASOF, mode="daily", write=True, send=True)
+    assert tried, "발신을 시도해야 실패를 볼 수 있다"
+    assert info["telegram"] == "failed"
+    assert not last_run.exists(), "실패한 배달을 성공 점검으로 기록했다"
+    assert info["poll_recorded"] is False
+    assert any("last_run.json" in p for p in rep.problems)
+
+
+def test_issue41_cadence_check_records_last_run_when_send_is_off(
+    fakes: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--send` 없는 실행(suppressed)은 의도한 미전송이다 — 지금처럼 기록한다 (#41)."""
+    tried = _issue41_failing_telegram(monkeypatch)
+    rep, info = R.run_cadence_check(ASOF, mode="daily", write=True, send=False)
+    assert not tried and info["telegram"] == "suppressed" and info["poll_recorded"] is True
+    data = json.loads((paths().checks / "last_run.json").read_text(encoding="utf-8"))
+    assert "check.daily" in data and rep.problems == []
+
+
+def test_issue41_cli_check_keeps_last_run_and_exits_3_when_telegram_fails(
+    fakes: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`msa check` 도 같은 규칙 — 기록하지 않고, 경고와 종료 코드 3(제공자 오류)으로 알린다."""
+    from msa.cli import app
+
+    tried = _issue41_failing_telegram(monkeypatch)
+    r = CliRunner().invoke(app, ["check", "--daily", "--asof", ASOF])
+    assert tried
+    assert r.exit_code == 3, r.output
+    assert not (paths().checks / "last_run.json").exists()
+    assert "last_run.json" in r.output
