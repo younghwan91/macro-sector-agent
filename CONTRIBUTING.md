@@ -15,11 +15,13 @@ uv run pytest -m "not data and not net"    # 테스트 (스토어·네트워크�
 PR 전에 CI와 같은 검사를 돌립니다. `make`가 있으면 `make check` 한 줄이고, 없으면 아래 네 줄입니다.
 
 ```bash
-uv run ruff check src tests
-uv run ruff format --check src tests       # 고치려면 uv run ruff format src tests (make fmt)
+uv run ruff check src tests scripts
+uv run ruff format --check src tests scripts   # 고치려면 uv run ruff format src tests scripts (make fmt)
 uv run mypy src/
 uv run pytest -m "not data and not net"
 ```
+
+커밋할 때마다 같은 검사를 돌리고 싶으면 [pre-commit](https://pre-commit.com/) 설정(`.pre-commit-config.yaml`)을 씁니다. 설치는 선택입니다 — `uvx pre-commit install`, 또는 설치 없이 `uvx pre-commit run --all-files`. `journal/`의 기존 파일을 고친 커밋도 여기서 막힙니다.
 
 실제 DuckDB 스토어가 필요한 테스트에는 `@pytest.mark.data`를, 네트워크가 필요한 테스트에는 `@pytest.mark.net`을 붙입니다. CI는 두 마커를 제외하고 돌립니다.
 

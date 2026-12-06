@@ -1,0 +1,36 @@
+# 커밋 전에 CI 와 같은 검사를 돈다 — 설치는 선택이다 (`uvx pre-commit install`).
+# 도구 버전은 uv.lock 을 따른다: 원격 훅 저장소 대신 `uv run` 으로 같은 ruff·mypy 를 부른다.
+# 전역 core.hooksPath 를 쓰는 머신에서는 `pre-commit install` 이 거부된다 —
+# 그때는 `uvx pre-commit run --all-files` 로 손으로 돌린다.
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check
+        entry: uv run ruff check --fix
+        language: system
+        types: [python]
+        files: ^(src|tests|scripts)/
+
+      - id: ruff-format
+        name: ruff format
+        entry: uv run ruff format
+        language: system
+        types: [python]
+        files: ^(src|tests|scripts)/
+
+      - id: mypy
+        name: mypy (strict, src)
+        entry: uv run mypy src/
+        language: system
+        types: [python]
+        files: ^src/
+        pass_filenames: false
+
+      # journal/ 은 append-only (CLAUDE.md §6). 기존 항목의 수정·삭제가 인덱스에 있으면 막는다.
+      - id: journal-append-only
+        name: journal append-only
+        entry: uv run msa journal verify --staged
+        language: system
+        files: ^journal/
+        pass_filenames: false
