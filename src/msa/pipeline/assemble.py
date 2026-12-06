@@ -50,12 +50,24 @@ axis1_available, unit_series_source}`. 게이트 편입 불가(`contested`·`rej
 false`)인 테마는 **묶음에서 빠지고 사유가 남는다.**
 
 제외·건너뜀은 전부 **수와 사유**로 보고한다 (`CLAUDE.md` §2). 한 테마도 남지 않으면 예외다.
+
+## 다시 조립할 때 — 묶음은 이번 실행 하나다 (#40)
+
+같은 출력 디렉터리에 다시 조립하면 앞 실행의 `theses/<테마>.yaml` 이 남아 L5 가 그것까지
+읽었다 (`load_theses` 는 `theses/*.yaml` 전부를 읽는다). 그래서 묶음은 옆의 임시 디렉터리에 다
+쓰고 자기 재검증까지 통과한 뒤에 출력 디렉터리와 **통째로 바꾼다** (`_swap_in`). 실패하면
+앞 묶음은 그대로다. 묶음이 소유하는 항목(`BUNDLE_ENTRIES`)만 교체하고, 그 밖의 항목(사람이
+둔 `returns.csv` 등)은 새 묶음으로 옮겨 둔다. 사라진 옛 파일과 옮겨 둔 항목은
+`assemble_report.json` 의 `previous_bundle` 에 이름과 수로 남는다 (`CLAUDE.md` §2).
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import re
+import shutil
+import tempfile
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -131,6 +143,12 @@ OMITTED_COLUMNS: dict[str, str] = {
     "tp_p75_price": "테마 밸류 백분위 P75 회복가 — L4 가 아직 내지 않는다 (docs/07 구현 노트 8)",
     "prev_cycle_peak_price": "직전 사이클 고점가 — L4 특성 표에 없다",
 }
+
+#: 묶음이 소유하는 최상위 항목 — 다시 조립하면 이것들은 이번 실행의 것으로 **교체**된다.
+#: 이 밖의 항목(예: L5 가 읽는 선택 입력 `returns.csv`)은 지우지 않고 새 묶음으로 옮긴다.
+BUNDLE_ENTRIES: frozenset[str] = frozenset(
+    {"picks.csv", "theses", "report.txt", "assemble_report.json"}
+)
 
 #: `ranking.csv` 에서 없으면 안 되는 열. 나머지 내보내기 열은 없으면 빈 값 + 리포트 표기.
 _RANKING_REQUIRED: tuple[str, ...] = ("group", "rank", "composite")
@@ -634,6 +652,68 @@ def _asof_str(asof: str | date) -> str:
     return s
 
 
+def _previous_bundle(out: Path, new_files: set[str]) -> dict[str, Any]:
+    """출력 디렉터리에 이미 있는 묶음을 살펴, 교체로 사라질 파일과 옮겨 둘 항목을 센다.
+
+    Args:
+        out: 출력 디렉터리 (없어도 된다).
+        new_files: 이번 묶음이 쓸 파일의 `out` 기준 상대 경로 (`theses/uranium.yaml` 꼴).
+
+    Returns:
+        `{existed, removed, n_removed, kept}` — `removed` 는 묶음 소유 항목 안의 옛 파일 중
+        이번에 다시 쓰지 않는 것(정렬), `kept` 는 묶음 소유가 아니라 옮겨 둘 최상위 항목(정렬).
+    """
+    if not out.is_dir():
+        return {"existed": False, "removed": [], "n_removed": 0, "kept": []}
+    old: set[str] = set()
+    kept: list[str] = []
+    for entry in out.iterdir():
+        if entry.name not in BUNDLE_ENTRIES:
+            kept.append(entry.name)
+        elif entry.is_dir():
+            old |= {f.relative_to(out).as_posix() for f in entry.rglob("*") if not f.is_dir()}
+        else:
+            old.add(entry.name)
+    removed = sorted(old - new_files)
+    return {"existed": True, "removed": removed, "n_removed": len(removed), "kept": sorted(kept)}
+
+
+def _swap_in(staging: Path, out: Path, kept: Sequence[str]) -> None:
+    """검증을 마친 `staging` 을 `out` 자리에 놓는다. 앞 묶음은 지운다 — `out` 밖은 건드리지 않는다.
+
+    묶음 소유가 아닌 항목(`kept`)은 먼저 `staging` 으로 **복사**해 둔다 (교체 전까지 원본이
+    남는다). 그다음 `out` → 옆의 `.old` 이름, `staging` → `out` 순으로 이름을 바꾸고 `.old` 를
+    지운다. 두 번째 이름 바꾸기가 실패하면 `.old` 를 `out` 으로 되돌린다.
+
+    Args:
+        staging: 새 묶음이 다 쓰인 임시 디렉터리 (`out` 과 같은 부모 아래).
+        out: 출력 디렉터리.
+        kept: `out` 에서 새 묶음으로 옮길 최상위 항목 이름.
+
+    Raises:
+        OSError: 복사·이름 바꾸기가 실패할 때 (`out` 은 앞 묶음 그대로다), 또는 교체 뒤 옆으로
+            치운 앞 묶음을 지우지 못할 때 (`out` 은 새 묶음, `.old-*` 가 남는다).
+    """
+    if not out.exists():
+        os.replace(staging, out)
+        return
+    for name in kept:
+        src = out / name
+        if src.is_dir() and not src.is_symlink():
+            shutil.copytree(src, staging / name, symlinks=True)
+        else:
+            shutil.copy2(src, staging / name, follow_symlinks=False)
+    old = Path(tempfile.mkdtemp(prefix=f".{out.name}.old-", dir=out.parent))
+    old.rmdir()  # 이름만 확보 — os.replace 는 비어 있지 않은 대상 디렉터리로 옮기지 못한다
+    os.replace(out, old)
+    try:
+        os.replace(staging, out)
+    except OSError:
+        os.replace(old, out)
+        raise
+    shutil.rmtree(old)
+
+
 def assemble_inputs(
     *,
     asof: str | date,
@@ -661,6 +741,8 @@ def assemble_inputs(
     예외.
 
     쓰고 나서 `load_picks`·`load_theses` 로 **자기 산출물을 다시 읽어** 계약을 확인한다.
+    쓰기는 옆의 임시 디렉터리에서 하고, 재검증을 통과하면 출력 디렉터리와 바꾼다 — 같은
+    출력 디렉터리에 다시 조립해도 묶음은 이번 실행의 것뿐이다 (#40, 머리말 "다시 조립할 때").
     기본 경로: `Paths.picks` · `Paths.theses` · `Paths.portfolio_inputs/<asof>/`.
 
     Args:
@@ -679,8 +761,12 @@ def assemble_inputs(
 
     Raises:
         AssembleError: `asof` 형식이 틀렸거나, `human_theses_dir` 가 없거나, 테마가 0개거나,
-            포함될 테마가 하나도 남지 않을 때. `top_per_theme` 검사 실패도 여기로 온다.
-        InputError: `write` 후 자기 산출물을 다시 읽을 때 L5 계약을 어겼을 때.
+            포함될 테마가 하나도 남지 않을 때, `write` 인데 출력 경로가 디렉터리가 아닐 때.
+            `top_per_theme` 검사 실패도 여기로 온다.
+        InputError: `write` 후 자기 산출물을 다시 읽을 때 L5 계약을 어겼을 때. 이때 출력
+            디렉터리는 앞 묶음 그대로다.
+        OSError: 임시 디렉터리 쓰기나 교체가 실패할 때 (출력 디렉터리는 앞 묶음 그대로다 —
+            예외는 `_swap_in` 참고).
     """
     p = paths()
     asof_s = _asof_str(asof)
@@ -798,18 +884,41 @@ def assemble_inputs(
         "out_dir": str(out) if write else None,
         "next": f"msa portfolio --inputs {out}",
     }
+    if write:
+        new_files = {"picks.csv", "report.txt", "assemble_report.json"}
+        new_files |= {f"theses/{t}.yaml" for t in included}
+        report["previous_bundle"] = _previous_bundle(out, new_files)
     text = render_report(report)
 
     final_out: Path | None = None
     if write:
-        out.mkdir(parents=True, exist_ok=True)
-        pa.frame.to_csv(out / "picks.csv", index=False)
-        for t in included:
-            dump_thesis_yaml(out / "theses" / f"{t}.yaml", yamls[t])
-        write_snapshot(out, texts={"report.txt": text}, jsons={"assemble_report.json": report})
-        # 자기 산출물 재검증 — 계약을 어겼으면 여기서 터진다
-        load_picks(out / "picks.csv")
-        load_theses(out / "theses")
+        # 새 묶음은 옆의 임시 디렉터리에 다 쓰고 검증한 뒤 바꾼다 — 앞 실행의 theses/ 가 섞이지
+        # 않고, 실패하면 앞 묶음이 그대로 남는다 (#40)
+        if out.exists() and not out.is_dir():
+            raise AssembleError(f"출력 경로가 디렉터리가 아니다: {out}")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        prev = report["previous_bundle"]
+        staging = Path(tempfile.mkdtemp(prefix=f".{out.name}.staging-", dir=out.parent))
+        try:
+            pa.frame.to_csv(staging / "picks.csv", index=False)
+            for t in included:
+                dump_thesis_yaml(staging / "theses" / f"{t}.yaml", yamls[t])
+            write_snapshot(
+                staging, texts={"report.txt": text}, jsons={"assemble_report.json": report}
+            )
+            # 자기 산출물 재검증 — 계약을 어겼으면 여기서 터진다
+            load_picks(staging / "picks.csv")
+            load_theses(staging / "theses")
+            _swap_in(staging, out, prev["kept"])
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging)
+        if prev["n_removed"]:
+            log.warning(
+                "portfolio-inputs: 앞 묶음의 파일 %d개를 교체로 지웠다 — %s",
+                prev["n_removed"],
+                ", ".join(prev["removed"]),
+            )
         final_out = out
         log.info("portfolio-inputs: 저장 %s (테마 %d · 종목 %d)", out, len(included), pa.n_included)
     return AssembleResult(
@@ -877,6 +986,17 @@ def render_report(r: Mapping[str, Any]) -> str:
     for c, why in r["columns"]["omitted"].items():
         L.append(f"  {c}: {why}")
     L.append("")
+    prev = r.get("previous_bundle")
+    if prev and prev["existed"]:
+        L.append(
+            f"앞 묶음 교체 — 이번에 쓰지 않은 옛 파일 {prev['n_removed']}개 삭제"
+            f" · 묶음 밖 항목 {len(prev['kept'])}개 유지"
+        )
+        for f in prev["removed"]:
+            L.append(f"  삭제: {f}")
+        for f in prev["kept"]:
+            L.append(f"  유지: {f}")
+        L.append("")
     if r.get("out_dir"):
         L.append(f"다음: {r['next']}")
     L.append("이 묶음은 측정값의 이동이다. 주문은 내지 않는다 (CLAUDE.md §8).")
