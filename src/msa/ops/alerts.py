@@ -27,6 +27,7 @@ from msa.errors import RefusedInput
 from msa.fmt import pct
 from msa.io_schemas import AlertJson
 from msa.status import DeliveryStatus
+from msa.vendor.scheduler import RunTracker
 from msa.vendor.telegram import TelegramConfig, TelegramNotifier, telegram_config
 
 
@@ -151,7 +152,8 @@ def agent_prose(a: Alert) -> list[str]:
     기계가 쓴 템플릿과 통과시킨 원문을 가르는 유일한 지점이다. 여기 없는 것은 전부
     코드가 쓴 문구로 취급하고 `FORBIDDEN_WORDING` 을 그대로 들이댄다.
 
-    일간 다이제스트는 테마별 `thesis`·`invalidation`, 무효화 발동은 `observable`·`detail` 을
+    일간 다이제스트는 테마별 `thesis`·`invalidation`, 무효화 발동은 `observable`·`detail`,
+    TP 충족은 `condition`·`detail`(`positions.yaml` 에 사람이 쓴 TP 조건 문구를 싣는다)을
     원문으로 본다. 다른 종류는 원문이 없다.
 
     Args:
@@ -167,6 +169,10 @@ def agent_prose(a: Alert) -> list[str]:
             out += [str(b.get("thesis") or ""), str(b.get("invalidation") or "")]
     elif a.kind is AlertKind.INVALIDATION_FIRED:
         out += [str(f.get("observable") or ""), str(f.get("detail") or "")]
+    elif a.kind is AlertKind.TP_MET:
+        # `check.py` 가 `TpLevel.condition`(사람 문구)을 담아 넘긴다. 검사하면 사람이 조건에 쓴
+        # 낱말 하나가 점검 전체를 멈췄다 (#42)
+        out += [str(f.get("condition") or ""), str(f.get("detail") or "")]
     return [s for s in out if s]
 
 
@@ -431,3 +437,37 @@ def deliver(
     else:
         status = DeliveryStatus.PARTIAL if sent else DeliveryStatus.FAILED
     return DeliveryResult(path, status, sent, failed)
+
+
+#: 발신을 시도했는데 한 건이라도 못 보낸 상태 — 점검 폴링을 성공으로 기록하지 않는다.
+#: `not_configured`·`suppressed`·`nothing_to_send` 는 의도한 미전송(기록은 `alerts.json`)이라
+#: 여기 없다. 막으면 텔레그램을 쓰지 않는 운영에서 `last_run.json` 이 영영 멈춘다.
+DELIVERY_SHORTFALL: frozenset[DeliveryStatus] = frozenset(
+    {DeliveryStatus.FAILED, DeliveryStatus.PARTIAL}
+)
+
+
+def record_check_poll(tracker: RunTracker, res: DeliveryResult) -> str | None:
+    """점검의 마지막 성공 시각을 **배달이 모자라지 않았을 때만** 기록한다.
+
+    `msa check` 와 `run_cadence_check`(일간·주간 점검 단계)가 같은 규칙을 쓰도록 한 곳에 둔다.
+    예전에는 두 자리 모두 `deliver` 결과와 무관하게 `mark_polled()` 를 불러, 텔레그램이 죽은
+    날의 무효화 알림이 `alerts.json` 에만 남고 다음 실행의 조회 창(1일)이 그 구간을 건너뛰었다
+    (`vendor/scheduler.py` 머리말 "성공했을 때만 기록한다", `CLAUDE.md` §2).
+
+    Args:
+        tracker: 점검 케이던스의 실행 기록기 (`state/checks/last_run.json`).
+        res: 이번 점검 알림의 `deliver` 결과.
+
+    Returns:
+        기록했으면 None. 기록하지 않았으면 그 사실과 이유를 적은 문구 — 호출자가 리포트·
+        stdout 에 싣는다.
+    """
+    if res.status in DELIVERY_SHORTFALL:
+        return (
+            f"알림 배달 {res.status} (전송 {res.sent} · 실패 {res.failed}) — 마지막 성공 점검 "
+            f"시각(last_run.json)을 갱신하지 않았다. 다음 실행이 이 구간을 다시 본다. "
+            f"보내지 못한 알림은 {res.json_path} 에 있다"
+        )
+    tracker.mark_polled()
+    return None
