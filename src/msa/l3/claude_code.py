@@ -68,6 +68,7 @@ from msa.l3.providers import (
     _parse_json,
     enforce_api_credit_models,
 )
+from msa.settings import ANTHROPIC_KEY_ENVS, ENV_L3_MODEL_STANDARD, ENV_L3_MODEL_TOP, env_value
 
 log = logging.getLogger(__name__)
 
@@ -86,7 +87,7 @@ def _child_env(*, use_api_key: bool) -> dict[str, str]:
     """하위 `claude` 프로세스의 환경. 기본은 API 키를 **지운다** (모듈 docstring 참조)."""
     env = dict(os.environ)
     if not use_api_key:
-        for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+        for k in ANTHROPIC_KEY_ENVS:
             env.pop(k, None)
     return env
 
@@ -201,11 +202,8 @@ class ClaudeCodeProvider:
             # 구독 기본은 전부 sonnet. 환경변수를 준 경우에만 그것이 이긴다.
             env = ModelConfig.from_env()
             self.models = ModelConfig(
-                top=os.environ.get("MSA_L3_MODEL_TOP", "").strip() or SUBSCRIPTION_MODELS.top,
-                standard=(
-                    os.environ.get("MSA_L3_MODEL_STANDARD", "").strip()
-                    or SUBSCRIPTION_MODELS.standard
-                ),
+                top=env_value(ENV_L3_MODEL_TOP) or SUBSCRIPTION_MODELS.top,
+                standard=env_value(ENV_L3_MODEL_STANDARD) or SUBSCRIPTION_MODELS.standard,
                 effort_top=env.effort_top,
                 effort_standard=env.effort_standard,
             )

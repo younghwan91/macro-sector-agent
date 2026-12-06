@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import threading
 from collections import Counter
@@ -40,6 +39,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from msa import errors
+from msa.settings import ENV_L3_MODEL_STANDARD, ENV_L3_MODEL_TOP, env_value
 
 log = logging.getLogger(__name__)
 
@@ -320,8 +320,8 @@ class ModelConfig:
     @classmethod
     def from_env(cls) -> ModelConfig:
         return cls(
-            top=os.environ.get("MSA_L3_MODEL_TOP", cls.top).strip() or cls.top,
-            standard=os.environ.get("MSA_L3_MODEL_STANDARD", cls.standard).strip() or cls.standard,
+            top=env_value(ENV_L3_MODEL_TOP) or cls.top,
+            standard=env_value(ENV_L3_MODEL_STANDARD) or cls.standard,
         )
 
     def model_for(self, role: str) -> str:

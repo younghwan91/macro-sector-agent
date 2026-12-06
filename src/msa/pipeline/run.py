@@ -58,6 +58,7 @@ from msa.config import REPO_ROOT, paths, rel
 from msa.dates import parse_date
 from msa.errors import ProviderError
 from msa.io import write_snapshot
+from msa.io_schemas import RunJson
 from msa.l1.scan import ScanResult, asof_note, run_scan, scan_dirs
 from msa.l3.contracts import InputsError
 from msa.l3.contracts import assemble_inputs as l3_assemble_inputs
@@ -171,7 +172,7 @@ class RunReport:
     def exit_code(self) -> int:
         return 1 if self.stopped else 0
 
-    def as_dict(self) -> dict[str, Any]:
+    def as_dict(self) -> RunJson:
         return {
             "cadence": self.cadence,
             "asof": self.asof,

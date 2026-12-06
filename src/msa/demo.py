@@ -29,6 +29,8 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from msa.config import ENV_DUCKDB, ENV_FRED_API_KEY, ENV_SHARADAR_RAW, ENV_STATE
+
 DEMO_START = date(2008, 1, 2)
 DEMO_END = date(2026, 6, 30)
 _SEED = 20261206
@@ -274,17 +276,15 @@ def build_store(root: Path) -> tuple[Path, Path]:
 #: 데모 동안 덮거나 지우는 환경변수. `FRED_API_KEY` 는 **지운다** — 스캔은 CPI 가 캐시에
 #: 없으면 키로 FRED 를 부르는데, 데모는 네트워크를 쓰지 않는다고 약속한다
 #: (CPI 는 data_missing 으로 남는다).
-_ENV_KEYS = ("MSA_DUCKDB", "MSA_STATE", "MSA_SHARADAR_RAW", "FRED_API_KEY")
+_ENV_KEYS = (ENV_DUCKDB, ENV_STATE, ENV_SHARADAR_RAW, ENV_FRED_API_KEY)
 
 
 @contextmanager
 def _pointed_at(db: Path, state: Path, raw: Path) -> Iterator[None]:
     """경로 환경변수를 데모 디렉터리로 돌리고 FRED 키를 숨긴다. 끝나면 사용자 값으로 되돌린다."""
     saved = {k: os.environ.get(k) for k in _ENV_KEYS}
-    os.environ.pop("FRED_API_KEY", None)
-    os.environ.update(
-        {"MSA_DUCKDB": str(db), "MSA_STATE": str(state), "MSA_SHARADAR_RAW": str(raw)}
-    )
+    os.environ.pop(ENV_FRED_API_KEY, None)
+    os.environ.update({ENV_DUCKDB: str(db), ENV_STATE: str(state), ENV_SHARADAR_RAW: str(raw)})
     try:
         yield
     finally:
