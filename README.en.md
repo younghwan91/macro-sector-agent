@@ -29,10 +29,11 @@ Finds forgotten themes, separates cyclical troughs from structural decay, and or
 
 ## Getting Started
 
-Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). The commands below run without `make`.
+Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). The commands below run without `make`, and CI also runs them as-is on Windows (PowerShell) on every push.
 
 ```bash
-git clone https://github.com/younghwan91/macro-sector-agent && cd macro-sector-agent
+git clone https://github.com/younghwan91/macro-sector-agent
+cd macro-sector-agent
 uv sync                          # Install dependencies (make install)
 uv run msa doctor                # Check what this machine can run
 uv run python scripts/demo.py    # Replay one L3 research round with no keys or data (make demo)

@@ -40,7 +40,9 @@ jobs:
     runs-on: windows-latest
     defaults:
       run:
-        shell: pwsh
+        # Windows 기본 셸인 Windows PowerShell 5.1 — pwsh(7) 보다 처음 온 사람이 실제로 쓰는 쪽이다.
+        # 5.1 은 `&&` 를 모른다 — README 빠른 시작이 한 줄에 한 명령인 이유다.
+        shell: powershell
     env:
       # 한국어 출력이 cp1252 콘솔 코드페이지에서 UnicodeEncodeError 로 죽지 않는지는
       # 이 변수 없이 확인해야 한다 — 그래서 PYTHONUTF8/PYTHONIOENCODING 을 설정하지 않는다.
