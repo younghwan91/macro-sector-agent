@@ -3,7 +3,7 @@
 도는 것: `data status`·`data audit`·`data fred-lag`·`data fred-fetch`(M1) · `scan`(M3) ·
 `backtest l1`(M3.5) · `backtest l4`(docs/14) · `backtest l4-structures`(docs/15) ·
 `picks`(M5) · `portfolio`(M6) · `research`(M7) ·
-`check`·`journal *`·`ops *`(M8) · `portfolio-inputs`·`run *`(배선 W1·W4).
+`check`·`journal *`·`ops *`(M8) · `portfolio-inputs`·`run *`(배선 W1·W4) · `doctor`(환경 점검).
 남은 스텁은 없다. 새 스텁을 두게 되면 `--help` 에는 나오되 호출 시 `NotImplementedError` 를
 던지게 한다 — 있는 척하는 스텁이 조용히 빈 결과를 내는 것보다 낫다 (`CLAUDE.md` §2).
 """
@@ -21,6 +21,7 @@ from typing import Any
 import typer
 
 from msa import __version__
+from msa import doctor as _doctor
 from msa.config import REPO_ROOT, MissingApiKey, paths
 from msa.dates import asof_or_today
 from msa.errors import MsaError
@@ -120,6 +121,15 @@ def _main(verbose: bool = OPT_VERBOSE) -> None:
 def version() -> None:
     """버전."""
     typer.echo(f"msa {__version__}")
+
+
+@app.command()
+@cli_guard
+def doctor() -> None:
+    """환경 점검 — 스토어·LLM·FRED 키 중 무엇이 있고, 지금 무엇을 돌릴 수 있는지."""
+    rep = _doctor.diagnose()
+    typer.echo(_doctor.render(rep))
+    raise typer.Exit(code=rep.exit_code)
 
 
 @data_app.command("status")
@@ -339,11 +349,8 @@ def scan(
     _echo_saved(res.out_dir)
 
 
-#: `prices` 가 오늘보다 이만큼 넘게 뒤처지면 `msa data status` 가 적재를 권한다.
-#: 거래일 기준 3일(주말+공휴일 한 번)이면 정상 범위다 — 그 이상은 적재를 건너뛴 것이다.
-#: 이 저장소는 적재를 하지 않는다 (`docs/18` §6): 실제 적재는 `portfolio-research`
-#: (`~/git/portfolio-research`, 옛 이름 `opt_portfolio`)의 `opt-factor ingest` 가 한다.
-STORE_LAG_WARN_DAYS = 4
+#: 정의와 근거는 `msa.doctor` 에 있다 — `msa doctor` 와 같은 기준을 쓴다.
+STORE_LAG_WARN_DAYS = _doctor.STORE_LAG_WARN_DAYS
 
 
 def _echo_store_lag(stats: list[Any]) -> None:

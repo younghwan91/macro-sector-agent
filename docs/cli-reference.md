@@ -8,6 +8,9 @@
 ```bash
 make install          # uv sync
 make check            # ruff + mypy + pytest (data/net 마커 제외)
+msa doctor            # 환경 점검 — 스토어(경로·기준일)·L3 LLM(claude CLI / ANTHROPIC_API_KEY)·FRED 키·
+                      #   state/ 쓰기 권한을 보고, 지금 돌릴 수 있는 명령 목록을 찍는다. 아무것도 쓰지 않는다.
+                      #   종료코드: 없는 것(missing)은 0 · 있는데 망가진 것(fail: 스토어를 못 엶 · state 쓰기 불가)만 1
 msa data status       # 스토어 상태·결측률 (M1)
 msa data audit        # 커버리지 감사 — 데이터 부분 (M1)
 msa scan              # L1 사이클 스캐너 → 테마 스코어보드 (M3). --asof --force --no-vcp
