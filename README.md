@@ -103,6 +103,7 @@ uv run python scripts/demo.py    # 키·데이터 없이 L3 리서치 한 라운
 ## 기여 및 문의
 
 - **버그 제보 및 제안:** [GitHub Issues](https://github.com/younghwan91/macro-sector-agent/issues)에 남겨 주세요.
+- **코드 기여:** [기여 안내](CONTRIBUTING.md)에 개발 환경과 받지 않는 변경을 정리했습니다.
 - **만든 사람:** **채영환 (Younghwan Chae)** · [GitHub @younghwan91](https://github.com/younghwan91) · [LinkedIn](https://www.linkedin.com/in/younghwan-chae/)
 
 ## 라이선스

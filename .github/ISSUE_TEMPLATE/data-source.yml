@@ -1,0 +1,39 @@
+name: 데이터원 제안 (Data source)
+description: 다른(특히 무료) 데이터로 돌릴 수 있게 하자는 제안
+labels: [data]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        무료 데이터 백엔드 계획은 [접근성 로드맵 P2](https://github.com/younghwan91/macro-sector-agent/blob/main/docs/superpowers/plans/2026-12-06-accessibility-roadmap.md)에 있습니다.
+        이 저장소는 시점 기준(PIT) 적재를 요구합니다 — [PIT 규약](https://github.com/younghwan91/macro-sector-agent/blob/main/docs/rules.md). 아래 항목이 그 판단 재료입니다.
+  - type: dropdown
+    id: layer
+    attributes:
+      label: 어떤 데이터인가
+      multiple: true
+      options:
+        - 주가·시총
+        - 재무제표
+        - 업종 분류
+        - ETF 가격
+        - 거시·실물 시계열
+        - 기타
+    validations:
+      required: true
+  - type: input
+    id: source
+    attributes:
+      label: 데이터원 이름과 링크
+    validations:
+      required: true
+  - type: textarea
+    id: terms
+    attributes:
+      label: 약관 — 개인 사용·파생 지표 공개·재배포가 허용되나
+      description: 약관 원문 링크를 함께 주세요.
+  - type: textarea
+    id: coverage
+    attributes:
+      label: 커버리지
+      description: 시작 연도, 상장폐지 종목 포함 여부, 재무의 공시일(발표일) 제공 여부, 키 필요 여부·호출 한도

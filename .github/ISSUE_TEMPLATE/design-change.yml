@@ -1,0 +1,31 @@
+name: 설계 변경 제안 (Design change)
+description: 가중치·임계값·점수 구조를 바꾸자는 제안
+labels: [design]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        이 저장소는 **성과가 좋아지는 방향으로 값을 옮기지 않습니다** ([규칙 §1](https://github.com/younghwan91/macro-sector-agent/blob/main/docs/rules.md)).
+        구조를 바꾸려면 결과를 보기 **전에** 후보와 합격 기준을 문서로 고정합니다 — 예: [docs/12](https://github.com/younghwan91/macro-sector-agent/blob/main/docs/12-design-question-a-block.md).
+        이 템플릿은 그 사전 등록의 재료를 모읍니다. 백테스트 결과를 근거로 한 값 변경은 받지 않습니다.
+  - type: textarea
+    id: what
+    attributes:
+      label: 바꾸려는 것
+      description: 상수 이름이나 구조, 그리고 지금 값과 근거 (`uv run msa ops why <상수>`)
+    validations:
+      required: true
+  - type: textarea
+    id: basis
+    attributes:
+      label: 근거
+      description: 외부 1차 출처(인용과 링크) 또는 도메인 논리. 과거 성과는 근거가 아닙니다.
+    validations:
+      required: true
+  - type: textarea
+    id: criteria
+    attributes:
+      label: 결과를 보기 전에 고정할 합격 기준
+      description: 어떤 검정을, 어떤 창에서, 어떤 기준으로 합격·불합격을 가를지. 불합격이면 무엇을 하는지도.
+    validations:
+      required: true
