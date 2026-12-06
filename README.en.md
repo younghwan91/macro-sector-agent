@@ -16,7 +16,7 @@ Finds forgotten themes, separates cyclical troughs from structural decay, and or
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![LinkedIn](https://img.shields.io/badge/LinkedIn-younghwan--chae-0A66C2?logo=linkedin&logoColor=white)](https://www.linkedin.com/in/younghwan-chae/)
 
-[Guide](docs/guide.en.md) · [CLI Reference](docs/cli-reference.md) · [Daily Run](docs/18-daily-run.md) · [한국어](README.md)
+[Guide](docs/guide.en.md) · [CLI Reference](docs/cli-reference.md) · [Daily Run](docs/18-daily-run.en.md) · [한국어](README.md)
 
 </div>
 
@@ -89,7 +89,7 @@ Pre-registered gates run as declared, failures recorded as they came out. These 
 | [Guide](docs/guide.en.md) | 20,931-ticker funnel, full architecture, sample output, run cadences |
 | [Rules](docs/rules.md) | Full text of absolute rules §1–§8 and PIT conventions |
 | [CLI Reference](docs/cli-reference.md) | `msa` subcommands, flags, artifact paths, exit codes |
-| [Daily Run Guide](docs/18-daily-run.md) | Day-to-day operations and how to read the digest |
+| [Daily Run Guide](docs/18-daily-run.en.md) | Day-to-day operations and how to read the digest |
 | [Validation Gates](docs/10-validation.md) | DSR/PBO backtest gates and prospective verification |
 | [Basis Registry](docs/24-basis-registry.md) | Rationale for every declared threshold and weight |
 
