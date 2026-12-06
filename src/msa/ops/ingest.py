@@ -19,8 +19,11 @@
 그 이유" 를 담아야 하고(`docs/09` §2) 그건 사람의 결정이다. 초안은 `msa journal new --from` 이 받는
 모양 그대로이며 사람이 채워야 할 필드는 파일 머리 주석과 보고서에 나열한다.
 
-멱등: 기각 대장에 `(theme, rejected_at)` 행이 이미 있으면 건너뛰고 보고한다. 관찰 목록은 테마별
-upsert (기존 `added_at` 유지). 저널은 append-only — 기존 파일은 절대 고치지 않고, 같은 이름의 기각
+멱등: 기각 대장에 `(theme, rejected_at)` 행이 이미 있으면 건너뛰고 보고한다 — 단, 그 행이 가리키는
+저널 기각 항목이 없으면(대장 저장 뒤 저널을 쓰기 전에 끊긴 라운드) 저널 항목만 다시 쓰고
+`reject_journal_recovered` 로 보고한다. 대장 행은 건드리지 않는다(#36). 관찰 목록은 테마별
+upsert (기존 `added_at` 유지). 진입 초안이 이미 있으면 덮지 않고 `draft_kept` 로 보고한다 — 사람이
+채우는 중일 수 있다. 저널은 append-only — 기존 파일은 절대 고치지 않고, 같은 이름의 기각
 항목이 이미 있으면 그 경로를 대장 행에 쓴다. **조용히 빠지는 테마는 없다** — 읽지 못했거나 적재할 수
 없는 것도 `IngestReport` 에 이름과 이유가 남는다 (`CLAUDE.md` §2).
 """
@@ -38,7 +41,7 @@ import pandas as pd
 
 from msa.coerce import opt_float, opt_int
 from msa.config import paths, rel
-from msa.io import yaml_text
+from msa.io import atomic_write_text, yaml_text
 from msa.ops.journal import (
     BLOCKS,
     JournalImmutable,
@@ -81,16 +84,18 @@ class Ingested:
     Attributes:
         theme: 테마 키 (읽지 못한 파일이면 파일 이름에서 얻은 키).
         status: `gate_result.status` 또는 `unreadable`.
-        action: 한 일 (`reject_ingested`·`reject_skipped`·`reject_blocked`·
-            `watchlist_added`·`watchlist_updated`·`draft_written`·`unknown_status` 등).
+        action: 한 일 (`reject_ingested`·`reject_skipped`·`reject_journal_recovered`·
+            `reject_blocked`·`watchlist_added`·`watchlist_updated`·`draft_written`·
+            `draft_kept`·`unknown_status` 등).
         detail: 설명.
         paths: 쓴(또는 쓸) 파일 경로들.
     """
 
     theme: str
     status: str  # gate_result.status 또는 "unreadable"
-    action: str  # reject_ingested | reject_skipped | reject_blocked | watchlist_added |
-    #              watchlist_updated | draft_written | unknown_status
+    action: str  # reject_ingested | reject_skipped | reject_journal_recovered |
+    #              reject_blocked | watchlist_added | watchlist_updated | draft_written |
+    #              draft_kept | unknown_status
     detail: str = ""
     paths: list[str] = field(default_factory=list)
 
@@ -147,6 +152,11 @@ class IngestReport:
         return self.count("reject_skipped")
 
     @property
+    def n_reject_journal_recovered(self) -> int:
+        """대장 행은 있는데 빠져 있던 저널 기각 항목을 다시 쓴 수 (#36)."""
+        return self.count("reject_journal_recovered")
+
+    @property
     def n_rejected_blocked(self) -> int:
         """적재하지 못한 기각 수."""
         return self.count("reject_blocked")
@@ -161,6 +171,11 @@ class IngestReport:
         """쓴 진입 초안 수."""
         return self.count("draft_written")
 
+    @property
+    def n_drafts_kept(self) -> int:
+        """이미 있어 덮지 않은 진입 초안 수."""
+        return self.count("draft_kept")
+
     def render(self) -> str:
         """보고서를 마크다운 텍스트로 그린다.
 
@@ -173,11 +188,12 @@ class IngestReport:
             f"스캔: {self.scan_dir or '없음'} · thesis {self.n_theses}개",
             "",
             f"- 기각 → 저널+대장 {self.n_rejected_ingested} · 이미 대장에 있어 건너뜀 "
-            f"{self.n_rejected_skipped} · 적재 불가 {self.n_rejected_blocked}",
+            f"{self.n_rejected_skipped} · 저널만 복구 {self.n_reject_journal_recovered} · "
+            f"적재 불가 {self.n_rejected_blocked}",
             f"- 관찰 목록 upsert {self.n_watchlist_upserts} "
             f"(추가 {self.count('watchlist_added')} · 갱신 {self.count('watchlist_updated')})",
-            f"- 진입 초안 {self.n_drafts} (저널 항목이 아니다 — 사람이 채워 "
-            "`msa journal new --from`)",
+            f"- 진입 초안 {self.n_drafts} · 이미 있어 유지 {self.n_drafts_kept} (저널 항목이 "
+            "아니다 — 사람이 채워 `msa journal new --from`)",
         ]
         if self.missing_rank:
             L.append(f"- scoreboard_rank 없음: {', '.join(self.missing_rank)}")
@@ -591,6 +607,34 @@ def _journal_rel(p: Path) -> str:
     return rel(p)
 
 
+def _lost_reject_journal(
+    thesis: dict[str, Any], prior: Rejection | None, *, asof: date, journal_dir: Path
+) -> tuple[RejectRecord, Path] | None:
+    """대장 행이 가리키는 저널 기각 항목이 없으면, 다시 쓸 레코드와 그 경로 (#36).
+
+    대장을 저장한 뒤 저널을 쓰기 전에 끊긴 라운드가 남기는 모양이다. 레코드의 순위·스캔은
+    **대장 행의 값**을 쓴다 — 저널 항목이 대장 행과 어긋나지 않게.
+
+    Args:
+        thesis: 같은 라운드의 기각 thesis.
+        prior: 이미 대장에 있는 같은 `(theme, rejected_at)` 행. None 이면 행이 없다.
+        asof: 라운드 날짜.
+        journal_dir: 저널 디렉터리.
+
+    Returns:
+        `(레코드, 마크다운 경로)`. 대장 행이 없거나, 저널 항목이 이미 있거나, 대장 행의 `journal`
+        열이 이 라운드가 쓸 항목이 아닌 다른 것을 가리키면(사람이 적은 행 등) None — 그때는
+        아무것도 쓰지 않는다.
+    """
+    if prior is None:
+        return None
+    rec = reject_record(thesis, asof=asof, scoreboard_rank=prior.scoreboard_rank, scan=prior.scan)
+    md_path = journal_dir / entry_filename(rec)
+    if md_path.exists() or prior.journal != _journal_rel(md_path):
+        return None
+    return rec, md_path
+
+
 def ingest_round(
     theses_dir: Path,
     *,
@@ -612,7 +656,8 @@ def ingest_round(
     --provider none`)가 쓴다. 판정 규칙은 같다; 진입 초안은 `theses_dir` 에 쓴다.
 
     읽지 못한 thesis 는 `unreadable` 행으로 남기고 계속한다. 저널 기각 항목은 기각 대장이
-    저장된 뒤에 쓴다.
+    저장된 뒤에 쓴다. 그 사이에서 끊긴 라운드는 재실행이 빠진 저널 항목만 다시 쓴다
+    (`reject_journal_recovered`). 이미 있는 진입 초안은 덮지 않는다 (`draft_kept`).
 
     Args:
         theses_dir: 라운드 디렉터리 (`state/theses/<date>/`).
@@ -648,6 +693,7 @@ def ingest_round(
 
     ledger = load_rejections(rejections_path)
     ledger_keys = {r.key for r in ledger}
+    ledger_by_key = {r.key: r for r in ledger}  # 이번 실행 전에 저장돼 있던 행만
     watch = load_watchlist(watchlist_path)
     new_rows: list[Rejection] = []
     #: 대장이 저장된 **뒤에** 쓸 저널 기각 항목 (레코드, 그 결과 줄).
@@ -681,6 +727,33 @@ def ingest_round(
 
         if status == "rejected":
             key = (theme, asof.isoformat())
+            prior = ledger_by_key.get(key)  # 이번 실행이 더한 행은 없다 — 저장 전이다
+            lost = _lost_reject_journal(thesis, prior, asof=asof, journal_dir=journal_dir)
+            if lost is not None:
+                # 대장 저장 뒤 저널을 쓰기 전에 끊긴 라운드 — 저널 항목만 쓴다. 대장은 그대로
+                rec, md_path = lost
+                try:
+                    rec.validate()
+                except Exception as e:
+                    report.rows.append(
+                        Ingested(
+                            theme,
+                            status,
+                            "reject_blocked",
+                            f"대장 행이 가리키는 저널 항목이 없는데 다시 쓸 수 없다: {e}",
+                        )
+                    )
+                    continue
+                detail = "대장 행은 있는데 저널 기각 항목이 없다 — 저널 항목만 쓴다 (대장은 그대로)"
+                if not write:
+                    detail = f"(dry-run) {detail}"
+                ing = Ingested(
+                    theme, status, "reject_journal_recovered", detail, [_journal_rel(md_path)]
+                )
+                if write:
+                    deferred.append((rec, ing))
+                report.rows.append(ing)
+                continue
             if key in ledger_keys:
                 report.rows.append(
                     Ingested(
@@ -779,18 +852,24 @@ def ingest_round(
             blocks = sb.blocks(theme)
             d, todo = entry_draft(thesis, asof=asof, scan=scan, l1_blocks=blocks)
             draft_path = theses_dir / f"{DRAFT_PREFIX}{theme}.yaml"
-            if write:
-                draft_path.write_text(render_draft(d, todo), encoding="utf-8")
+            # 이미 있으면 덮지 않는다 — 사람이 채우는 중일 수 있다(#36). 배타적 쓰기라
+            # 확인과 쓰기 사이에 생긴 파일도 덮지 않는다
+            kept = draft_path.exists()
+            if write and not kept:
+                try:
+                    atomic_write_text(draft_path, render_draft(d, todo), exclusive=True)
+                except FileExistsError:
+                    kept = True
             report.human_todo[theme] = todo
-            report.rows.append(
-                Ingested(
-                    theme,
-                    status,
-                    "draft_written",
-                    "진입 초안 (저널 항목 아님 — 사람이 채운다)" + ("" if write else " (dry-run)"),
-                    [rel(draft_path)],
-                )
-            )
+            if kept:
+                action = "draft_kept"
+                detail = "진입 초안이 이미 있어 그대로 둔다 — 새로 만들려면 지우고 다시 돌려라"
+            else:
+                action = "draft_written"
+                detail = "진입 초안 (저널 항목 아님 — 사람이 채운다)"
+            if not write:
+                detail += " (dry-run)"
+            report.rows.append(Ingested(theme, status, action, detail, [rel(draft_path)]))
             continue
 
         report.rows.append(
