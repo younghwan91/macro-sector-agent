@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +41,18 @@ REGIME_TILT = {"tailwind": 1.00, "neutral": 0.85, "headwind": 0.70}
 #: `msa.basis` 의 `test_values_that_must_agree_have_one_source` 가 `is` 로 검사하는 것과
 #: 같은 규약이다 — 값이 같은 것으로는 부족하고 **같은 객체**여야 따로 옮길 수 없다.
 CYCLE_CLASSES = _THEME_CYCLE_CLASSES
+
+#: 레짐이 **낡았다**고 보는 나이(주). 고른 레짐 문서의 ISO 주가 기준일의 주보다 이만큼을
+#: **넘게** 앞서면 다이제스트에 경고를 단다. 계수는 그대로 곱하고 아무것도 자르지 않는다.
+#:
+#: 케이던스(`docs/25` §3 표 "주 1회")에서 나온다: 이번 주 판정을 아직 안 돌렸으면 지난주
+#: 것(나이 1)이 최신인 것이 정상이고, 나이 2 부터는 주간 실행을 한 번 이상 건너뛴 것이다.
+#: `msa.basis` 에 `Derived` 로 등록돼 있다 (`CLAUDE.md` §1).
+REGIME_STALE_WEEKS = 1
+
+#: 레짐 파일명·`week` 의 형식 — 0 을 채운 ISO 주 `YYYY-Www`. 이 형식이어야 사전순 = 시간순이다.
+#: `2026-W9` 를 받으면 `2026-W35` 뒤로 정렬돼 몇 달 동안 "최신" 이 된다 (#38).
+_WEEK = re.compile(r"^(\d{4})-W(\d{2})$")
 
 _URL = re.compile(r"^https?://\S+$")
 
@@ -117,11 +131,16 @@ def validate(doc: Mapping[str, Any]) -> None:
         doc: 레짐 문서. `week` 와 비지 않은 `classes` 매핑이 있어야 한다.
 
     Raises:
-        RegimeRejected: `week` 이 비었거나, `classes` 가 비었거나, 칸 하나라도
-            `_check_class` 를 통과하지 못할 때.
+        RegimeRejected: `week` 이 비었거나 0 을 채운 ISO 주(`YYYY-Www`)가 아니거나,
+            `classes` 가 비었거나, 칸 하나라도 `_check_class` 를 통과하지 못할 때.
     """
     if not str(doc.get("week") or "").strip():
         raise RegimeRejected("week 이 비었다 (예: 2026-W35)")
+    if week_monday(str(doc["week"])) is None:
+        raise RegimeRejected(
+            f"week 은 0 을 채운 ISO 주 YYYY-Www 여야 한다 (예: 2026-W09): {doc['week']!r} — "
+            "형식이 다르면 파일 사전순이 시간순이 아니게 된다"
+        )
     classes = doc.get("classes")
     if not isinstance(classes, Mapping) or not classes:
         raise RegimeRejected("classes 가 비었다 — 판정이 하나도 없는 문서는 저장하지 않는다")
@@ -180,23 +199,95 @@ def read(root: Path, week: str) -> dict[str, Any] | None:
     return dict(raw) if isinstance(raw, Mapping) else None
 
 
-def latest(root: Path) -> dict[str, Any] | None:
-    """가장 최근 주의 레짐. 파일명이 ISO 주(`YYYY-Www`)라 사전순 = 시간순이다.
+def week_monday(week: str) -> date | None:
+    """ISO 주 문자열 → 그 주의 월요일. 형식이 틀리거나 없는 주면 None.
+
+    Args:
+        week: `YYYY-Www` 문자열.
+
+    Returns:
+        그 주의 월요일. 0 을 채우지 않았거나(`2026-W9`) 그 해에 없는 주(`2026-W60`)면 None.
+    """
+    m = _WEEK.match(week)
+    if not m:
+        return None
+    try:
+        return date.fromisocalendar(int(m.group(1)), int(m.group(2)), 1)
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True)
+class Pick:
+    """기준일에 쓸 레짐 문서와 그 문서를 고른 경위.
+
+    Attributes:
+        doc: 고른 문서. 없으면 None — 계수가 전부 1.0 이 된다.
+        week: 고른 파일의 주 (파일명). 없으면 None.
+        age_weeks: 기준일의 주 − 고른 주 (주 단위). 기준일을 모르거나 문서가 없으면 None.
+        stale: `age_weeks` 가 `REGIME_STALE_WEEKS` 를 넘었는가.
+        after_asof: 기준일의 주보다 뒤라서 읽지 않은 파일 수 (look-ahead 방지).
+        skipped: 파일명이 ISO 주 형식이 아니라 건너뛴 파일 이름들.
+    """
+
+    doc: dict[str, Any] | None
+    week: str | None
+    age_weeks: int | None
+    stale: bool
+    after_asof: int
+    skipped: tuple[str, ...]
+
+
+def pick(root: Path, asof: date | None = None) -> Pick:
+    """기준일에 쓸 레짐 — **기준일의 주 이하**인 것 중 가장 최근 주의 문서.
+
+    과거 기준일로 다시 돌릴 때 그 뒤에 만든 레짐을 읽으면 look-ahead 다 (`CLAUDE.md` PIT
+    규약). 파일명이 0 을 채운 ISO 주가 아니면 시간 순서를 알 수 없으므로 고르지 않고,
+    건너뛴 것은 이름을 돌려준다 (`CLAUDE.md` §2).
 
     Args:
         root: 레짐 문서 디렉터리.
+        asof: 기준일. None 이면 주로 거르지 않고 나이도 재지 않는다.
 
     Returns:
-        사전순 마지막 `*.yaml` 의 내용. 디렉터리나 파일이 없거나 최상위가 매핑이 아니면 None.
+        고른 문서와 그 나이·낡음·건너뛴 파일. 디렉터리가 없으면 빈 `Pick`.
     """
     root = Path(root)
-    if not root.exists():
-        return None
-    files = sorted(root.glob("*.yaml"))
-    if not files:
-        return None
-    raw: Any = yaml.safe_load(files[-1].read_text(encoding="utf-8"))
-    return dict(raw) if isinstance(raw, Mapping) else None
+    files = sorted(root.glob("*.yaml")) if root.exists() else []
+    dated: list[tuple[date, Path]] = []
+    skipped: list[str] = []
+    for f in files:
+        monday = week_monday(f.stem)
+        if monday is None:
+            skipped.append(f.name)
+        else:
+            dated.append((monday, f))
+    dated.sort(key=lambda t: t[0])
+    # 기준일이 속한 주의 월요일 — 그 주의 판정까지는 쓴다
+    cutoff = asof - timedelta(days=asof.weekday()) if asof is not None else None
+    usable = [t for t in dated if cutoff is None or t[0] <= cutoff]
+    after = len(dated) - len(usable)
+    if not usable:
+        return Pick(None, None, None, False, after, tuple(skipped))
+    chosen, path = usable[-1]
+    raw: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
+    doc = dict(raw) if isinstance(raw, Mapping) else None
+    age = (cutoff - chosen).days // 7 if cutoff is not None else None
+    stale = age is not None and age > REGIME_STALE_WEEKS
+    return Pick(doc, path.stem, age, stale, after, tuple(skipped))
+
+
+def latest(root: Path, asof: date | None = None) -> dict[str, Any] | None:
+    """기준일의 주 이하에서 가장 최근 주의 레짐 문서 (`pick` 의 문서만).
+
+    Args:
+        root: 레짐 문서 디렉터리.
+        asof: 기준일. None 이면 주로 거르지 않는다.
+
+    Returns:
+        고른 문서. 디렉터리나 해당 파일이 없거나 최상위가 매핑이 아니면 None.
+    """
+    return pick(root, asof).doc
 
 
 def tilts_by_theme(
@@ -233,10 +324,12 @@ def declared_constants() -> dict[str, Any]:
     """이 모듈이 선언한 상수와 적용 범위를 한 딕셔너리로 돌려준다.
 
     Returns:
-        `regime_tilt`·`cycle_classes`·`cadence`·`applies_to`·`claim` 키를 가진 딕셔너리.
+        `regime_tilt`·`stale_weeks`·`cycle_classes`·`cadence`·`applies_to`·`claim` 키를
+        가진 딕셔너리.
     """
     return {
         "regime_tilt": dict(REGIME_TILT),
+        "stale_weeks": REGIME_STALE_WEEKS,
         "cycle_classes": list(CYCLE_CLASSES),
         "cadence": (
             "weekly — 매일 돌리지 않는다 (docs/25 §4.3: 같은 날 두 번 돌리면 재현성을 잃는다)"

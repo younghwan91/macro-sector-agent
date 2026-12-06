@@ -21,7 +21,8 @@
 | `path_for(root, week)` | `<root>/<week>.yaml` | `Path` | — | 내부 |
 | `write(root, doc)` | 검증 후 저장(덮어쓰기 허용) | `Path` | `RegimeRejected`, IO | `cli.py` |
 | `read(root, week)` | 그 주 문서, 없으면 None | `dict \| None` | YAML 오류 | 테스트 |
-| `latest(root)` | 사전순 마지막 파일 | `dict \| None` | YAML 오류 | `cli.py`(`--show`), `pipeline/daily.py` |
+| `pick(root, asof=None)` | 기준일의 주 이하에서 가장 최근 주 + 나이·낡음·건너뛴 파일 (#38) | `Pick` | YAML 오류 | `pipeline/daily.py` |
+| `latest(root, asof=None)` | `pick(...).doc` | `dict \| None` | YAML 오류 | `cli.py`(`--show`) |
 | `tilts_by_theme(doc, theme_classes)` | 테마 → 계수, 합성 문서는 무시 | `dict[str, float]` | `ValueError`(모르는 판정) | `pipeline/daily.py`, 테스트 |
 | `declared_constants()` | 리포트용 선언 묶음 | `dict` | — | `pipeline/daily.py`, 테스트 |
 
@@ -34,7 +35,8 @@
   `tilts_by_theme` — 문서에 `synthetic` 이 있으면 문서를 없는 것으로 보고, 테마 → `cycle_class` → 판정 → 계수.
 - 출력: YAML 파일, 또는 테마별 계수 dict.
 - PIT: 백테스트 경로가 없다(`docs/25` §4.1 "레짐 판정이 맞았는지 잴 수 없다" — 선택한 성질). 오늘의 판정만 다루며 `asof` 는
-  analyst 가 문서에 적는다. `latest()` 는 asof 를 보지 않고 파일명 사전순 마지막을 고른다.
+  analyst 가 문서에 적는다. 일간 실행은 `pick(root, asof)` 로 기준일의 주 이하 파일만 고르고 그 나이를 다이제스트에 적는다
+  (#38, `REGIME_STALE_WEEKS` 를 넘으면 경고). 리뷰 당시 `latest()` 는 asof 를 보지 않고 파일명 사전순 마지막을 골랐다.
 
 ## 불변식·규칙
 
