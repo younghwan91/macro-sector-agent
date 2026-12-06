@@ -54,13 +54,18 @@ jobs:
           enable-cache: true
 
       - name: uv sync
+        id: sync
         run: uv sync --frozen
 
+      # 앞 단계가 실패해도 나머지를 돌려 한 번에 전부 보이게 한다 — job 결과는 그대로 실패다.
       - name: msa doctor
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: uv run msa doctor
 
       - name: demo
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: uv run python scripts/demo.py
 
       - name: pytest
+        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
         run: uv run pytest -m "not data and not net"

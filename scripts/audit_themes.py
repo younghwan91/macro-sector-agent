@@ -46,7 +46,7 @@ MCAP_SQL = """
 
 
 def load_themes():
-    spec = yaml.safe_load(THEMES.read_text())
+    spec = yaml.safe_load(THEMES.read_text(encoding="utf-8"))
     return spec["themes"]
 
 

@@ -101,7 +101,7 @@ def build_from_panel() -> tuple[pd.DataFrame, dict[str, str]]:
     ret.index = pd.to_datetime(ret.index)
     mcap.index = pd.to_datetime(mcap.index)
 
-    themes = yaml.safe_load((ROOT / "state" / "themes.yaml").read_text())["themes"]
+    themes = yaml.safe_load((ROOT / "state" / "themes.yaml").read_text(encoding="utf-8"))["themes"]
     sector = {t["id"]: t["parent_sector"] for t in themes}
 
     # 행 선택: 전 기간 평균 시총 비중 상위 N (성과와 무관한 규칙)

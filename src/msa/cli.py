@@ -23,6 +23,7 @@ import typer
 from msa import __version__
 from msa import doctor as _doctor
 from msa.config import REPO_ROOT, MissingApiKey, paths
+from msa.console import ensure_utf8_stdio
 from msa.dates import asof_or_today
 from msa.errors import MsaError
 
@@ -1720,5 +1721,11 @@ def ops_reproduce(
         raise typer.Exit(code=1)
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """`msa` 실행 파일의 진입점 — 한국어 출력이 로캘 인코딩에서 죽지 않게 한 뒤 앱을 돈다."""
+    ensure_utf8_stdio()
     app()
+
+
+if __name__ == "__main__":
+    main()
