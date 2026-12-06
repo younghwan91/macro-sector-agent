@@ -1,13 +1,26 @@
 name: ci
 
+# PR 과 main 푸시에서만 돈다. 예전에는 모든 브랜치 푸시 + pull_request 로 같은 커밋을 두 번 돌렸다
+# (PR 하나에 check 가 둘씩 떴다). 머지 규칙(ruleset)이 보는 것은 PR 의 검사다.
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# 읽기만 한다 — 이 워크플로는 아무것도 쓰지 않는다.
+permissions:
+  contents: read
+
+# 같은 PR 에 새 커밋이 오면 앞 실행을 취소한다.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -38,6 +51,7 @@ jobs:
   # 빠른 시작이 약속하는 범위가 그것이다. 린트·mypy 는 OS 와 무관해서 위 job 에만 둔다.
   quickstart-windows:
     runs-on: windows-latest
+    timeout-minutes: 30
     defaults:
       run:
         # Windows 기본 셸인 Windows PowerShell 5.1 — pwsh(7) 보다 처음 온 사람이 실제로 쓰는 쪽이다.

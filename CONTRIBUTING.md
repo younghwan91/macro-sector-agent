@@ -21,6 +21,8 @@ uv run mypy src/
 uv run pytest -m "not data and not net"
 ```
 
+커밋할 때마다 같은 검사를 돌리고 싶으면 [pre-commit](https://pre-commit.com/) 설정(`.pre-commit-config.yaml`)을 씁니다. 설치는 선택입니다 — `uvx pre-commit install`, 또는 설치 없이 `uvx pre-commit run --all-files`. `journal/`의 기존 파일을 고친 커밋도 여기서 막힙니다.
+
 실제 DuckDB 스토어가 필요한 테스트에는 `@pytest.mark.data`를, 네트워크가 필요한 테스트에는 `@pytest.mark.net`을 붙입니다. CI는 두 마커를 제외하고 돌립니다.
 
 ## 어디서 시작하나
