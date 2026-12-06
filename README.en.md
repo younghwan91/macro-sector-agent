@@ -35,16 +35,16 @@ Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). The commands below r
 git clone https://github.com/younghwan91/macro-sector-agent && cd macro-sector-agent
 uv sync                          # Install dependencies (make install)
 uv run msa doctor                # Check what this machine can run
-uv run python scripts/demo.py    # Replay one L3 research round with no keys or data (make demo)
+uv run msa demo                  # Run the full daily pipeline on a synthetic store, no keys or data
 ```
 
-The demo prints a verdict report for the uranium theme (gate, 5-axis verdict, thesis, invalidations, bear case, sources) from a synthetic scan input and hand-written recorded responses. **Both input and responses are fake**; it only shows the output format. CLI messages and reports are in Korean.
+`msa demo` builds a synthetic store of 6 fake themes and 48 tickers and runs the same code as the real daily run (scan → top themes → hard exclusions → triage → digest), printing the digest. Only the LLM screening and network checks are off. `--out <dir>` keeps the synthetic store and outputs. `uv run python scripts/demo.py` shows the LLM screening report format from recorded responses. **Both demos use fake data** and only show the output format. CLI messages and reports are in Korean.
 
 ### What you can run with what you have
 
 | You have | You can run | Notes |
 |---|---|---|
-| Python and uv only | `msa doctor` · demo · tests (`uv run pytest -m "not data and not net"`) · `msa journal` | The demo's input and responses are fake |
+| Python and uv only | `msa doctor` · `msa demo` · L3 replay demo · tests (`uv run pytest -m "not data and not net"`) · `msa journal` | Demo data is all fake |
 | + DuckDB store | `msa scan` · `msa picks` · `msa run daily` · `msa backtest` | The store can currently be built only with a paid Sharadar subscription, ingested by `opt-factor ingest` from [portfolio-research](https://github.com/younghwan91/portfolio-research); steps in [data contract §6](docs/08-data-contract.md). Free-data ingestion is [planned](docs/superpowers/plans/2026-12-06-accessibility-roadmap.md) |
 | + `claude` CLI or `ANTHROPIC_API_KEY` | `msa research` · `msa run monthly` | Needs the store too. The default is the local `claude` CLI (no API credits) |
 | + `FRED_API_KEY` (free) | `msa data fred-fetch` | Without it, L1 Axis 1 FRED physical references and CPI stay `data_missing` |

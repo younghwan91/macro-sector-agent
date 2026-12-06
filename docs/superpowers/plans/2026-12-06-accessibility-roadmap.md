@@ -61,7 +61,11 @@ GitHub 이슈는 **0건**(열림·닫힘 모두), 스타·포크 0. 외부 사�
 설계 방향(초안):
 
 1. **스키마가 계약이다.** 새 인터페이스를 짜지 않고, `msa data ingest --source free` 가 지금 스토어와 **같은 테이블·컬럼·단위**
-   의 DuckDB 를 만든다. B4 의 원시 SQL 19곳은 그대로 둔다. 스토어에 `meta(source, built_at, survivorship_free)` 표를 추가한다.
+   의 DuckDB 를 만든다. B4 의 원시 SQL 19곳은 그대로 둔다. 계약은 `src/msa/data/schema.py` 의 `STORE_SCHEMA`(P1 에서 실측으로
+   고정, `data` 테스트가 실제 스토어와 대조)이고, 스토어 자기 선언은 `store_meta`(key·value) 표다 — P1 에서 `source`·`min_tickers`
+   를 넣었고, P2 는 `built_at`·`survivorship_free` 를 더한다.
+   - **ETF 가격은 지금 Sharadar 벌크 `funds.csv.zip` 에서만 읽힌다** (`store.etf_prices`, P1 에서 확인). 무료 스토어는 ETF 를
+     `prices` 에 넣으므로, `etf_prices` 가 스토어 `prices` 를 먼저 보게 바꿔야 한다 (`close_series` 는 이미 그 순서다).
 2. **재무: SEC EDGAR XBRL** (`companyfacts`, 키 불필요). 사실마다 `filed` 날짜가 있어 `datekey` 를 PIT 로 채울 수 있다.
    2009 이전은 없다 — 자기이력 백분위 창이 짧아지는 것을 적재 리포트에 적는다.
 3. **가격·시총: 공급자 플러그인.** 기본 공급자는 결정 필요(§4 질문 1). 시총 = 가격 × EDGAR `EntityCommonStockSharesOutstanding`.
@@ -103,3 +107,17 @@ GitHub Actions 가 주 1회 무료 데이터로 스캔·명단을 돌려 GitHub 
 2. **P4 공개 페이지를 할지.** 파생 지표 공개가 공급자 약관에 맞는지 먼저 확인해야 한다.
 3. **GitHub Discussions 를 켤지.** 질문을 이슈와 분리하려면 켠다.
 4. **Sharadar 파생물(업종 라벨 대응) 커밋 범위.** P2-4 의 대응표에 Sharadar 라벨 문자열을 넣는 것이 약관상 괜찮은지.
+
+## 5. 진행 기록
+
+| 날짜 | 단계 | PR | 결과 |
+|---|---|---|---|
+| 2026-12-06 | 계획 | #13 | 이 문서 |
+| 2026-12-06 | P0-1 | #14 | `msa doctor` |
+| 2026-12-06 | P0-2 | #15 | README "무엇이 있으면 무엇을 돌릴 수 있나" 표, `make` 없는 명령 |
+| 2026-12-06 | P0-3 | #16 | `CONTRIBUTING.md`, 이슈 양식 4종, 라벨 `data`·`design`, good first issue #17·#18·#19 |
+| 2026-12-06 | P1 | (이 PR) | `msa demo` — 합성 스토어(테마 6·종목 48)로 실제 일일 파이프라인. `STORE_SCHEMA`·`store_meta` 계약, 빈 ETF 요청 수정 |
+
+P1 중 발견한 기존 문제 (이번 변경과 무관, main 에서도 같음): `make test-all` 의 `test_store_data.py` 2건이 실패한다 —
+NVDA 2024-06-06 조정 종가 기대값 120.793 vs 현재 스토어 120.654, 가격 없는 폐지 종목 허용 1 vs 실제 2(`EZT`·`TPTA`).
+스토어 값이 테스트 작성 이후 바뀐 것으로 보인다.

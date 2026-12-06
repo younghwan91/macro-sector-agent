@@ -41,9 +41,6 @@ from msa.io import load_yaml_mapping
 
 log = logging.getLogger(__name__)
 
-#: `tickers` 메타를 읽을 때의 최소 행수 — 실측 43,919행. 이보다 적으면 스토어가 잘린 것이다.
-MEMBER_META_MIN_ROWS = 10_000
-
 #: 영업 실체가 없어 사이클이 정의되지 않는 industry 라벨. 어느 버킷에도 넣지 않는다.
 EXCLUDED_LABELS: frozenset[str] = frozenset({"Shell Companies"})
 
@@ -331,13 +328,15 @@ def assign_members(
 
 
 def membership_from_store(
-    store: Store, themes: ThemeSet, *, min_rows: int = MEMBER_META_MIN_ROWS
+    store: Store, themes: ThemeSet, *, min_rows: int | None = None
 ) -> Membership:
     """스토어의 `tickers` 메타를 읽어 배정한다 — L1·L3·L4 가 같은 프롤로그를 쓴다.
 
     읽은 메타는 `Membership.meta` 로 함께 돌려준다 (이름·섹터·미분류 시총 계산용).
+    `min_rows` 기본은 스토어의 하한 (`Store.tickers_min_rows` — 선언이 없으면 Sharadar 기준 10,000).
     """
-    return assign_members(themes, store.tickers_meta(min_rows=min_rows))
+    floor = store.tickers_min_rows() if min_rows is None else min_rows
+    return assign_members(themes, store.tickers_meta(min_rows=floor))
 
 
 #: `02-cycle-state.md` §7 — cycle_class 별 블록 가중치. **선언값이다. 데이터에 맞춰 바꾸지 않는다.**

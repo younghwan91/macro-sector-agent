@@ -83,7 +83,7 @@ def test_no_store_is_missing_not_failure_and_offers_demo(env: Path) -> None:
     assert _status(rep, "store") == "missing"
     assert rep.exit_code == 0
     cmds = _commands(rep)
-    assert "make demo" in cmds
+    assert "msa demo" in cmds
     assert "msa scan" not in cmds
     assert "msa research <theme>" not in cmds
 
@@ -169,7 +169,7 @@ def test_cli_exit_code_follows_report(env: Path) -> None:
     runner = CliRunner()
     ok = runner.invoke(app, ["doctor"])
     assert ok.exit_code == 0, ok.output
-    assert "make demo" in ok.output
+    assert "msa demo" in ok.output
 
     (env / "store.duckdb").write_text("not a database", encoding="utf-8")
     bad = runner.invoke(app, ["doctor"])
