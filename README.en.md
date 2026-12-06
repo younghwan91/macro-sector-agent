@@ -103,6 +103,7 @@ Pre-registered gates run as declared, failures recorded as they came out. These 
 ## Contributing & Support
 
 - **Bug reports and feature requests:** Open an issue on [GitHub Issues](https://github.com/younghwan91/macro-sector-agent/issues).
+- **Code contributions:** See [CONTRIBUTING.md](CONTRIBUTING.md) (Korean) for setup and the changes this repo does not accept.
 - **Author:** **Younghwan Chae** · [GitHub @younghwan91](https://github.com/younghwan91) · [LinkedIn](https://www.linkedin.com/in/younghwan-chae/)
 
 ## License
