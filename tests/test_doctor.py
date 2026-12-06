@@ -184,3 +184,25 @@ def test_declared_store_source_is_shown(env: Path, monkeypatch: pytest.MonkeyPat
     monkeypatch.setenv("MSA_DUCKDB", str(db))
     store = next(c for c in diagnose(today=TODAY, which=_not_found).checks if c.key == "store")
     assert "스토어 출처: synthetic" in store.detail
+
+
+@pytest.mark.parametrize(
+    "windows,expected",
+    [
+        (False, "export FRED_API_KEY=..."),
+        (True, '$env:FRED_API_KEY = "..."'),  # PowerShell — Windows 빠른 시작의 셸
+    ],
+)
+def test_fred_hint_uses_the_shell_syntax_of_this_os(
+    env: Path, monkeypatch: pytest.MonkeyPatch, windows: bool, expected: str
+) -> None:
+    """`export` 는 PowerShell 에서 명령을 못 찾는다 — Windows 에선 `$env:` 로 안내한다."""
+    import msa.doctor
+
+    monkeypatch.setattr(msa.doctor, "_WINDOWS", windows)
+    rep = diagnose(today=TODAY, which=_not_found)
+    fred = next(c for c in rep.checks if c.key == "fred")
+    assert fred.hint is not None
+    assert fred.hint.endswith(expected)
+    other = "export " if windows else "$env:"
+    assert other not in msa.doctor.render(rep)
