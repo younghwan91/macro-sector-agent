@@ -762,7 +762,9 @@ def balance(
     provider: str = typer.Option(
         "claude_code", "--provider", help="claude_code | anthropic | mock | fixture"
     ),
-    dry_run: bool = typer.Option(False, "--dry-run", help="MockProvider 로 경로만 검증"),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="MockProvider 로 경로만 검증 (저장하지 않는다 — --no-write 포함)"
+    ),
     no_write: bool = _no_write_option("state/balance/"),
     fixtures: str = typer.Option("", help="--provider fixture 의 루트"),
     show: bool = typer.Option(False, "--show", help="호출하지 않고 가진 조사만 보여준다"),
@@ -788,7 +790,8 @@ def balance(
         n: 회전 선정 시 한 번에 조사할 테마 수.
         unit: 실물 단위 힌트 (예: 온스·톤·TEU).
         provider: LLM 제공자 (`claude_code` | `anthropic` | `mock` | `fixture`).
-        dry_run: 참이면 `mock` 제공자로 경로만 검증한다.
+        dry_run: 참이면 `mock` 제공자로 경로만 검증한다. 합성 판정이 실제 조사를
+            덮어쓰지 않도록 `no_write` 를 함께 켠다 (#39).
         no_write: 참이면 `state/balance/` 에 저장하지 않는다.
         fixtures: `--provider fixture` 의 루트. 비면 제공자 기본값.
         show: 참이면 호출하지 않고 가진 조사만 보여준다.
@@ -837,6 +840,8 @@ def balance(
         typer.echo(f"회전 선정: {' · '.join(picked)}")
 
     kind = "mock" if dry_run else provider
+    # 합성 판정은 실제 조사를 덮어쓰면 안 된다 — 관문 ④·다이제스트가 거르지 않고 읽는다 (#39)
+    write = not (no_write or dry_run)
     fails = 0
     saved = 0
     for theme in picked:
@@ -853,13 +858,15 @@ def balance(
             fails += 1
             continue
         typer.echo("  " + _bal.summarize_theme(doc, today=today))
-        if not no_write:
+        if write:
             out = _bal.write(root, doc)
             out.with_suffix("").with_suffix(".report.md").write_text(
                 _ba.render_report(doc), encoding="utf-8"
             )
             saved += 1
-    if no_write:
+    if dry_run:
+        typer.echo("dry-run — 합성 판정이라 state/balance/ 에 쓰지 않았다")
+    elif no_write:
         typer.echo("no-write — state/balance/ 에 쓰지 않았다")
     if fails:
         tail = f"저장 {saved}건" if saved else "저장된 것 없음"
@@ -877,7 +884,9 @@ def stock_notes(
     provider: str = typer.Option(
         "claude_code", "--provider", help="claude_code | anthropic | mock | fixture"
     ),
-    dry_run: bool = typer.Option(False, "--dry-run", help="MockProvider 로 경로만 검증"),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="MockProvider 로 경로만 검증 (저장하지 않는다 — --no-write 포함)"
+    ),
     no_write: bool = _no_write_option("state/stock_notes/"),
     refresh: bool = typer.Option(
         False, "--refresh", help="노트가 이미 있어도 다시 부른다 (기본은 새 종목만)"
@@ -902,7 +911,8 @@ def stock_notes(
         asof: 기준일 (YYYY-MM-DD). 이 날짜 이하의 최신 다이제스트를 읽는다. 비면 최신.
         top_n: 구획 I-A 의 triage 상위 몇 종목에 분석가를 붙일지.
         provider: LLM 제공자 (`claude_code` | `anthropic` | `mock` | `fixture`).
-        dry_run: 참이면 `mock` 제공자로 경로만 검증한다.
+        dry_run: 참이면 `mock` 제공자로 경로만 검증한다. 합성 판정이 실제 노트를
+            덮어쓰지 않도록 `no_write` 를 함께 켠다 (#39).
         no_write: 참이면 `state/stock_notes/` 에 저장하지 않는다.
         refresh: 참이면 노트가 이미 있어도 다시 부른다. 기본은 새 종목만.
         fixtures: `--provider fixture` 의 루트. 비면 제공자 기본값.
@@ -955,6 +965,8 @@ def stock_notes(
         for x in (e.get("picks") or [])
     }
     kind = "mock" if dry_run else provider
+    # 합성 판정은 실제 노트를 덮어쓰면 안 된다 — 다음 daily 의 J 축이 읽는다 (#39)
+    write = not (no_write or dry_run)
     fails = 0
     saved = 0
     for c in cands:
@@ -967,10 +979,12 @@ def stock_notes(
             fails += 1
             continue
         typer.echo(f"  {c.ticker:8} {note['verdict']}")
-        if not no_write:
+        if write:
             _sa.write(root, note)
             saved += 1
-    if no_write:
+    if dry_run:
+        typer.echo("dry-run — 합성 판정이라 state/stock_notes/ 에 쓰지 않았다")
+    elif no_write:
         typer.echo("no-write — state/stock_notes/ 에 쓰지 않았다")
     if fails:
         # **"나머지는 저장했다" 를 무조건 쓰지 않는다** — 전부 실패했는데 그렇게 적으면
@@ -993,7 +1007,9 @@ def regime(
             "claude_code = 로컬 claude CLI 하위 프로세스 (구독 인증 — API 크레딧 0)"
         ),
     ),
-    dry_run: bool = typer.Option(False, "--dry-run", help="MockProvider 로 경로만 검증"),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="MockProvider 로 경로만 검증 (저장하지 않는다 — --no-write 포함)"
+    ),
     no_write: bool = _no_write_option("state/regime/"),
     fixtures: str = typer.Option("", help="--provider fixture 의 루트"),
     show: bool = typer.Option(False, "--show", help="호출하지 않고 최신 레짐만 보여준다"),
@@ -1013,7 +1029,8 @@ def regime(
         week: ISO 주 (YYYY-Www). 비면 `asof` 가 속한 주.
         asof: 기준일 (YYYY-MM-DD). 비면 오늘.
         provider: LLM 제공자 (`claude_code` | `anthropic` | `mock` | `fixture`).
-        dry_run: 참이면 `mock` 제공자로 경로만 검증한다.
+        dry_run: 참이면 `mock` 제공자로 경로만 검증한다. 합성 판정이 같은 주의 실제
+            레짐을 덮어쓰지 않도록 `no_write` 를 함께 켠다 (#39).
         no_write: 참이면 판정만 찍고 `state/regime/` 에 저장하지 않는다.
         fixtures: `--provider fixture` 의 루트. 비면 제공자 기본값.
         show: 참이면 호출하지 않고 최신 레짐만 보여준다.
@@ -1021,7 +1038,7 @@ def regime(
             (전역 `msa -v` 가 쓰인다).
 
     Raises:
-        typer.Exit: `--show` 나 `--no-write` 이면 종료 코드 0 으로 일찍 끝낸다.
+        typer.Exit: `--show`·`--no-write`·`--dry-run` 이면 종료 코드 0 으로 일찍 끝낸다.
     """
     from datetime import date as _date
 
@@ -1053,6 +1070,10 @@ def regime(
     # 검증은 저장 전에 — 무효화 조건·증거가 없으면 저장하지 않는다 (CLAUDE.md §3·§5)
     _regime.validate(doc)
     typer.echo(_analyst.summarize(doc))
+    # 합성 판정은 실제 레짐을 덮어쓰면 안 된다 — `latest()` 는 이름순으로만 고른다 (#39)
+    if dry_run:
+        typer.echo("dry-run — 합성 판정이라 state/regime/ 에 쓰지 않았다")
+        raise typer.Exit(0)
     if no_write:
         typer.echo("no-write — state/regime/ 에 쓰지 않았다")
         raise typer.Exit(0)
