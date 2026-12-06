@@ -53,7 +53,7 @@ from collections.abc import Container, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pandas as pd
 
@@ -88,6 +88,9 @@ from msa.pipeline.run import (
     write_run_files,
 )
 from msa.thesis import NO_THESIS_NOTE, all_theses, thesis_head
+
+if TYPE_CHECKING:
+    from msa.l2.regime import Pick
 
 log = logging.getLogger(__name__)
 
@@ -839,6 +842,8 @@ def render_digest_md(digest: dict[str, Any]) -> str:
         # 제목의 날짜는 요청한 날짜다 — 데이터가 그보다 이전이면 **바로 여기서** 말한다.
         *([f"> **{asof_note(digest['scan'])}**", ""] if digest["scan"].get("asof_clamped") else []),
         *([f"> {digest['scan']['store_note']}", ""] if digest["scan"].get("store_note") else []),
+        # 낡은 매크로 레짐을 오늘 판정처럼 R 축에 곱하고 있으면 여기서 말한다 (#38)
+        *regime_warning_md(digest),
         f"스캔 기준일 {digest['scan'].get('asof')} (스토어 {digest['scan'].get('store_end')}) · "
         "기준 다이제스트 "
         + (
@@ -1493,34 +1498,43 @@ TRIAGE_REFERENCE_COLUMNS = (
 
 
 def _regime_block(digest: dict[str, Any]) -> dict[str, Any]:
-    """최신 주간 레짐을 읽어 테마별 R 계수로 편다 (P2, `docs/25`).
+    """기준일의 주 이하에서 가장 최근 주간 레짐을 읽어 테마별 R 계수로 편다 (P2, `docs/25`).
 
     레짐이 없으면 `tilts` 가 비고 계수는 1.0 이 된다 — **없는 것을 중립이라 말하지 않는다.**
-    `note` 가 어느 쪽인지 적는다.
+    `note` 가 어느 쪽인지 적는다. 기준일 뒤 주의 레짐은 읽지 않고(look-ahead, #38), 고른
+    레짐이 몇 주 전 것인지와 `REGIME_STALE_WEEKS` 를 넘었는지를 `note` 에 적는다.
+    낡은 레짐도 계수는 그대로 곱한다 — 경고만 단다.
 
     Args:
-        digest: `themes` 와 (있으면) `balance.surveyed` 가 있는 다이제스트 — 계수를
-            만들 테마 모집단.
+        digest: `asof`(기준일 ISO 날짜)·`themes`·(있으면) `balance.surveyed` 가 있는
+            다이제스트. 테마는 계수를 만들 모집단이다. `asof` 가 없으면 주로 거르지 않고
+            나이를 재지 않는다고 `note` 에 적는다.
 
     Returns:
-        `week`·`note`·`declared`·`tilts`(계수가 1.0 이 아닌 테마 → R 계수) 키의 dict.
+        `week`·`age_weeks`·`stale`·`note`·`declared`·`tilts`(계수가 1.0 이 아닌 테마 →
+        R 계수) 키의 dict.
     """
     from msa.l2 import analyst as regime_analyst
     from msa.l2 import regime as regime_mod
     from msa.themes import load_themes
 
+    asof_raw = digest.get("asof")
     try:
-        doc = regime_mod.latest(paths().regime)
+        asof = date.fromisoformat(str(asof_raw)) if asof_raw else None
+        got = regime_mod.pick(paths().regime, asof)
         classes = regime_analyst.theme_classes(load_themes())
     except Exception as e:
         # 레짐은 **선택 사항**이다 — 없으면 계수 1.0 이고 다이제스트는 그대로 나간다.
         # 그러나 조용히 넘기지 않는다: 왜 못 읽었는지를 리포트가 든다 (`CLAUDE.md` §2).
         return {
             "week": None,
+            "age_weeks": None,
+            "stale": False,
             "note": f"매크로 레짐을 읽지 못했다 ({type(e).__name__}: {e}) — R 계수 전부 1.0",
             "declared": regime_mod.declared_constants(),
             "tilts": {},
         }
+    doc = got.doc
     # **관문⑤(`sector._macro`)가 평가하는 모집단과 같아야 한다** — `sector.evaluate` 는
     # 상위 K 밖이라도 수급 조사(L3.5)를 돌린 테마를 체인에 끌어들인다(§우주). 여기서
     # top-K 만 계수를 만들면 그 바깥 테마는 "레짐 계수 없음 — 막지 않는다" 로 읽히는데,
@@ -1529,12 +1543,64 @@ def _regime_block(digest: dict[str, Any]) -> dict[str, Any]:
     themes_now |= {str(t) for t in (digest.get("balance") or {}).get("surveyed") or []}
     tilts = regime_mod.tilts_by_theme(doc, {t: classes[t] for t in themes_now if t in classes})
     return {
-        "week": (doc or {}).get("week"),
-        "note": regime_analyst.summarize(doc),
+        "week": got.week if doc else None,
+        "age_weeks": got.age_weeks if doc else None,
+        "stale": got.stale if doc else False,
+        "note": _regime_note(regime_analyst.summarize(doc), got, asof, have_doc=bool(doc)),
         "declared": regime_mod.declared_constants(),
         # **1.0 인 것은 싣지 않는다** — 계수가 붙은 테마만 남겨야 무엇이 실제로 밀렸는지 보인다
         "tilts": {k: v for k, v in tilts.items() if v != 1.0},
     }
+
+
+def _regime_note(summary: str, got: Pick, asof: date | None, *, have_doc: bool) -> str:
+    """레짐 요약 한 줄에 **나이·낡음·건너뛴 파일**을 붙인다 — 숨기지 않는다 (#38).
+
+    Args:
+        summary: `analyst.summarize` 의 한 줄.
+        got: `regime.pick` 의 결과.
+        asof: 기준일. None 이면 나이를 재지 않았다고 적는다.
+        have_doc: 고른 문서가 있는가.
+
+    Returns:
+        다이제스트 `regime.note` 문장.
+    """
+    from msa.l2.regime import REGIME_STALE_WEEKS
+
+    parts = [summary]
+    if have_doc:
+        if asof is None:
+            parts.append("기준일을 몰라 레짐의 나이를 재지 않았다")
+        else:
+            parts.append(f"기준일 {asof.isoformat()} 기준 {got.age_weeks}주 전 판정")
+        if got.stale:
+            parts.append(
+                f"**낡음 — 선언 상한 REGIME_STALE_WEEKS={REGIME_STALE_WEEKS}주를 넘었다. "
+                "계수는 그대로 곱했다. `msa regime` 으로 이번 주 판정을 돌린다**"
+            )
+    if got.after_asof:
+        parts.append(f"기준일 뒤 주의 레짐 {got.after_asof}개는 읽지 않았다 (look-ahead 방지)")
+    if got.skipped:
+        parts.append(
+            f"파일명이 ISO 주(YYYY-Www)가 아니라 건너뛴 파일 {len(got.skipped)}개: "
+            + ", ".join(got.skipped)
+        )
+    return " · ".join(parts)
+
+
+def regime_warning_md(digest: dict[str, Any]) -> list[str]:
+    """레짐이 낡았으면 사람이 읽는 다이제스트 머리에 경고 한 줄을 단다 (#38).
+
+    Args:
+        digest: (있으면) `regime` 블록(`_regime_block` 산출)이 붙은 다이제스트.
+
+    Returns:
+        경고 인용 줄과 빈 줄. 레짐 블록이 없거나 낡지 않았으면 빈 목록.
+    """
+    block = digest.get("regime") or {}
+    if not block.get("stale"):
+        return []
+    return [f"> {block.get('note')}", ""]
 
 
 def _stock_notes_block(digest: dict[str, Any]) -> dict[str, float]:

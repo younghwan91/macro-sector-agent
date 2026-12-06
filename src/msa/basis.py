@@ -547,6 +547,22 @@ BASES: dict[str, Entry] = {
             searched="2026-08-29",
         ),
     ),
+    "REGIME_STALE_WEEKS": Entry(
+        "msa.l2.regime",
+        1,
+        role=(
+            "매크로 레짐이 낡았다고 보는 나이(주) — 넘으면 다이제스트에 경고만 단다. "
+            "계수는 그대로 곱하고 아무것도 자르지 않는다"
+        ),
+        basis=Derived(
+            frm="docs/25 §3 표의 케이던스 '주 1회'",
+            why=(
+                "주 1회 돌리면 이번 주 판정을 아직 안 돌린 날에는 지난주 것(나이 1)이 최신인 "
+                "것이 정상이다. 나이 2 부터는 주간 실행을 한 번 이상 건너뛴 것이므로 상한은 "
+                "케이던스 1주 그대로다 — 새 자유도가 아니다"
+            ),
+        ),
+    ),
     # ---------------------------------------------------------------- 트리아지 (2026-08-29)
     #
     # **이 값들은 아무것도 자르지 않는다.** 읽는 순서를 정할 뿐이므로 `hard`·`gate` 태그를
@@ -656,6 +672,7 @@ def missing() -> tuple[str, ...]:
 FILTER_CONSTANTS: tuple[str, ...] = (
     # 트리아지 — 읽는 순서만 정한다 (자르지 않는다, 2026-08-29)
     "REGIME_TILT",
+    "REGIME_STALE_WEEKS",
     "NOTE_TRUST",
     "BALANCE_STALE_DAYS",
     "CONCENTRATION_FRACTION",

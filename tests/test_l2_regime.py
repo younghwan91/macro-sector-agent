@@ -297,3 +297,92 @@ def test_daily_regime_block_omits_neutral_ones(tmp_path: Path, monkeypatch) -> N
     block = D._regime_block({"themes": [{"theme": picked[0]}, {"theme": other[0]}]})
     assert block["tilts"] == {picked[0]: 0.70}
     assert block["week"] == "2026-W35"
+
+
+# ---------------------------------------------------------------- 기준일과 나이 (#38)
+
+
+def _write_week(root: Path, week: str) -> None:
+    doc = {"asof": "2026-08-29", "week": week, "classes": {"credit_rate": _cls()}}
+    regime.write(root, doc)
+
+
+def test_unpadded_or_impossible_week_is_refused() -> None:
+    """`2026-W9` 는 `2026-W35` 뒤로 정렬돼 "최신" 이 된다 — 저장 전에 막는다 (#38 (c))."""
+    for bad in ("2026-W9", "2026-w35", "26-W35", "2026-W60", "2026-W35x"):
+        doc = {"week": bad, "classes": {"credit_rate": _cls()}}
+        with pytest.raises(regime.RegimeRejected, match="week"):
+            regime.validate(doc)
+
+
+def test_latest_does_not_read_a_week_after_asof(tmp_path: Path) -> None:
+    """과거 기준일로 다시 돌리면 그 뒤에 만든 레짐을 읽지 않는다 — look-ahead 금지 (#38 (b))."""
+    from datetime import date
+
+    _write_week(tmp_path, "2026-W33")
+    _write_week(tmp_path, "2026-W35")
+    got = regime.pick(tmp_path, date(2026, 8, 20))  # 2026-W34
+    assert got.week == "2026-W33"
+    assert got.after_asof == 1  # 건너뛴 것은 센다 (`CLAUDE.md` §2)
+    assert (regime.latest(tmp_path, date(2026, 8, 20)) or {}).get("week") == "2026-W33"
+    # 같은 주는 읽는다 — 주 안의 날짜는 그 주의 판정을 쓴다
+    assert regime.pick(tmp_path, date(2026, 8, 24)).week == "2026-W35"
+    # 기준일 이전 레짐이 하나도 없으면 없는 것이다
+    none = regime.pick(tmp_path, date(2026, 8, 1))
+    assert none.doc is None and none.week is None and none.after_asof == 2
+
+
+def test_pick_reports_age_and_staleness(tmp_path: Path) -> None:
+    """고른 레짐이 몇 주 전 것인지 잰다 — 석 달 전 레짐을 오늘 판정처럼 쓰지 않는다 (#38 (a))."""
+    from datetime import date
+
+    _write_week(tmp_path, "2026-W35")
+    old = regime.pick(tmp_path, date(2026, 12, 7))  # 2026-W50
+    assert old.age_weeks == 15
+    assert old.stale is True
+    fresh = regime.pick(tmp_path, date(2026, 9, 2))  # 2026-W36
+    assert fresh.age_weeks == 1
+    assert fresh.stale is False
+    assert regime.REGIME_STALE_WEEKS == 1
+    # 기준일을 모르면 나이도 모른다 — 0 으로 채우지 않는다
+    unknown = regime.pick(tmp_path)
+    assert unknown.week == "2026-W35" and unknown.age_weeks is None and unknown.stale is False
+
+
+def test_pick_orders_by_week_and_counts_malformed_files(tmp_path: Path) -> None:
+    """형식이 틀린 파일명은 "최신" 이 되지 못하고, 건너뛴 사실이 남는다 (#38 (c))."""
+    _write_week(tmp_path, "2026-W35")
+    (tmp_path / "2026-W9.yaml").write_text("week: 2026-W9\nclasses: {}\n", encoding="utf-8")
+    got = regime.pick(tmp_path)
+    assert got.week == "2026-W35"
+    assert got.skipped == ("2026-W9.yaml",)
+
+
+def test_daily_regime_block_reports_age_and_warns_when_stale(tmp_path: Path, monkeypatch) -> None:
+    """다이제스트의 레짐 블록이 주·나이를 싣고, 낡았으면 **경고 문장**을 단다 (#38)."""
+    import shutil
+
+    from msa.config import paths
+    from msa.pipeline import daily as D
+
+    real = paths().themes_yaml
+    monkeypatch.setenv("MSA_STATE", str(tmp_path))
+    shutil.copy(real, tmp_path / "themes.yaml")
+    _write_week(tmp_path / "regime", "2026-W35")
+
+    old = D._regime_block({"asof": "2026-12-07", "themes": []})
+    assert old["week"] == "2026-W35"
+    assert old["age_weeks"] == 15
+    assert old["stale"] is True
+    assert "15주" in old["note"] and "낡" in old["note"]
+    assert D.regime_warning_md({"regime": old})  # 사람이 읽는 다이제스트에도 뜬다
+
+    fresh = D._regime_block({"asof": "2026-09-02", "themes": []})
+    assert fresh["age_weeks"] == 1 and fresh["stale"] is False
+    assert "1주" in fresh["note"] and "낡" not in fresh["note"]
+    assert D.regime_warning_md({"regime": fresh}) == []
+
+    past = D._regime_block({"asof": "2026-08-20", "themes": []})
+    assert past["week"] is None  # 기준일 뒤 레짐은 읽지 않는다
+    assert past["tilts"] == {}
+    assert "기준일 뒤" in past["note"]
