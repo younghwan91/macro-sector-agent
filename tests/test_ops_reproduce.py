@@ -45,7 +45,7 @@ def _snapshot(d: Path) -> None:
     table.to_csv(d / "scoreboard.csv")
     ipct.to_csv(d / "indicator_pct.csv")
     cov.to_csv(d / "coverage.csv")
-    (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False))
+    (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
     (d / "report.txt").write_text(render_report(sb, cov, meta), encoding="utf-8")
 
 
@@ -63,6 +63,6 @@ def test_reproduce_from_snapshot_is_identical(tmp_path: Path) -> None:
 def test_reproduce_refuses_incomplete_snapshot(tmp_path: Path) -> None:
     d = tmp_path / "scans" / "2026-08-14"
     d.mkdir(parents=True)
-    (d / "meta.json").write_text("{}")
+    (d / "meta.json").write_text("{}", encoding="utf-8")
     with pytest.raises(FileNotFoundError, match="누락"):
         reproduce(d)

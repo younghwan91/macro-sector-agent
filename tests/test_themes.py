@@ -43,7 +43,7 @@ def _theme(**kw) -> dict:
 
 def _write(tmp_path: Path, spec: dict) -> Path:
     p = tmp_path / "themes.yaml"
-    p.write_text(yaml.safe_dump(spec, allow_unicode=True))
+    p.write_text(yaml.safe_dump(spec, allow_unicode=True), encoding="utf-8")
     return p
 
 

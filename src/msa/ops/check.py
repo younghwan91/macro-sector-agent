@@ -717,7 +717,7 @@ def run_check(
             jsons={"positions.json": [to_plain(pc, drop=_DROP_ALERTS) for pc in checks]},
         )
         rel_report = (
-            str((out_dir / "report.txt").relative_to(repo_root))
+            (out_dir / "report.txt").relative_to(repo_root).as_posix()
             if out_dir.is_relative_to(repo_root)
             else str(out_dir / "report.txt")
         )

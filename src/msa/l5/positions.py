@@ -76,6 +76,10 @@ class ProposalError(RefusedInput, ValueError):
     """제안을 만들 수 없다 — 조용히 기본값을 넣지 않는다 (`CLAUDE.md` §2)."""
 
 
+def _posix(p: Path | str) -> str:
+    return p.as_posix() if isinstance(p, Path) else p
+
+
 def _role(plan_role: str) -> Role:
     return "anchor" if plan_role in _ANCHOR_ROLES else "torque"
 
@@ -202,8 +206,9 @@ def proposal_from_portfolio(
     `note` 가 채울 것을 적는다.
     """
     d = asof or result.asof
-    snaps = {k: str(v) for k, v in (thesis_snapshots or {}).items()}
-    entries = {k: str(v) for k, v in (journal_entries or {}).items()}
+    # 커밋되는 산출물이라 Path 는 OS 와 무관하게 `/` 로 적는다 (#19).
+    snaps = {k: _posix(v) for k, v in (thesis_snapshots or {}).items()}
+    entries = {k: _posix(v) for k, v in (journal_entries or {}).items()}
     plans = [p for p in result.positions if p.target_weight > 0]
     missing = [p.ticker for p in plans if p.entry_price is None or p.entry_price <= 0]
     if missing:

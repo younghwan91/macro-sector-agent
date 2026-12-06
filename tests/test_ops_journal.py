@@ -195,9 +195,9 @@ def test_entry_writes_markdown_and_thesis_snapshot_and_refuses_overwrite(tmp_pat
     w = write_record(_entry(), tmp_path)
     assert w.markdown.name == "2026-09-01-uranium-entry.md"
     assert w.thesis_snapshot is not None and w.thesis_snapshot.name.endswith(".thesis.yaml")
-    snap = yaml.safe_load(w.thesis_snapshot.read_text())
+    snap = yaml.safe_load(w.thesis_snapshot.read_text(encoding="utf-8"))
     assert snap["cycle_confidence"] == 0.80
-    text = w.markdown.read_text()
+    text = w.markdown.read_text(encoding="utf-8")
     assert "기계 권고와 다르게 결정했다면 그 이유" in text and "bear_case 원문" in text
     fm = read_front_matter(w.markdown)
     assert fm["type"] == "entry" and fm["confidence_provenance"] == "human"
@@ -284,7 +284,7 @@ def test_verify_passes_on_clean_and_on_new_files_only(repo: Path) -> None:
 
 def test_verify_fails_when_committed_entry_modified_or_deleted(repo: Path) -> None:
     f = repo / "journal" / "2026-09-01-uranium-entry.md"
-    f.write_text(f.read_text() + "\n사후 편집\n")
+    f.write_text(f.read_text(encoding="utf-8") + "\n사후 편집\n", encoding="utf-8")
     v = verify_append_only(repo)
     assert len(v) == 1 and v[0].status.startswith("M") and v[0].path.endswith("entry.md")
     _git(repo, "add", "journal")
@@ -303,7 +303,7 @@ def test_precommit_hook_blocks_edit(repo: Path) -> None:
     with pytest.raises(FileExistsError):
         install_hook(repo)
     f = repo / "journal" / "2026-09-01-uranium-entry.thesis.yaml"
-    f.write_text(f.read_text().replace("0.8", "0.9"))
+    f.write_text(f.read_text(encoding="utf-8").replace("0.8", "0.9"), encoding="utf-8")
     _git(repo, "add", "journal")
     assert verify_append_only(repo, staged_only=True)
 

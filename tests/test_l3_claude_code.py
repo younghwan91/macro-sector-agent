@@ -312,31 +312,31 @@ def test_credit_path_refuses_an_explicit_top_model(monkeypatch: pytest.MonkeyPat
 # ---------------------------------------------------------------- 라운드 파일 잠금
 
 
+def _rejection_worker(d: Path, theme: str) -> None:
+    """모듈 수준이어야 한다 — Windows 에는 fork 가 없어 spawn 이 대상을 피클한다."""
+    from msa.io import dir_lock
+
+    rp = d / "rejections-pending.yaml"
+    with dir_lock(d):
+        rows = yaml.safe_load(rp.read_text(encoding="utf-8")) if rp.exists() else []
+        rows = [r for r in (rows or []) if r.get("theme") != theme]
+        rows.append({"theme": theme})
+        rp.write_text(yaml.safe_dump(rows, allow_unicode=True), encoding="utf-8")
+
+
 def test_parallel_rejections_do_not_clobber_each_other(tmp_path: Path) -> None:
     """테마를 병렬로 돌리면 `rejections-pending.yaml` 이 읽고→고쳐→쓰기로 경합한다.
 
     잠금이 없으면 늦게 끝난 테마가 먼저 끝난 테마의 기각 행을 **오류 없이** 지운다.
     여기서는 여러 프로세스가 같은 파일을 누적 갱신해도 행이 모두 남는지 본다.
+    POSIX 는 `flock`, Windows 는 `msvcrt.locking` 경로를 탄다.
     """
     import multiprocessing as mp
 
-    import yaml as _yaml
-
-    from msa.io import dir_lock
-
     d = tmp_path / "round"
-
-    def worker(theme: str) -> None:
-        rp = d / "rejections-pending.yaml"
-        with dir_lock(d):
-            rows = _yaml.safe_load(rp.read_text(encoding="utf-8")) if rp.exists() else []
-            rows = [r for r in (rows or []) if r.get("theme") != theme]
-            rows.append({"theme": theme})
-            rp.write_text(_yaml.safe_dump(rows, allow_unicode=True), encoding="utf-8")
-
     themes = [f"theme_{i}" for i in range(8)]
-    ctx = mp.get_context("fork")
-    procs = [ctx.Process(target=worker, args=(t,)) for t in themes]
+    ctx = mp.get_context("fork" if "fork" in mp.get_all_start_methods() else "spawn")
+    procs = [ctx.Process(target=_rejection_worker, args=(d, t)) for t in themes]
     for p in procs:
         p.start()
     for p in procs:

@@ -29,7 +29,7 @@ import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from msa.config import REPO_ROOT
 
@@ -127,7 +127,8 @@ def job_path(which: Callable[[str], str | None] = shutil.which) -> tuple[str, li
         if found is None:
             missing.append(exe)
             continue
-        d = str(Path(found).parent)
+        # cron·systemd 는 POSIX 전용이다 — 실행 중인 OS 의 구분자(`\\`)로 바꾸지 않는다.
+        d = str(PurePosixPath(found).parent)
         if d not in dirs:
             dirs.append(d)
     dirs += [d for d in BASE_PATH if d not in dirs]
