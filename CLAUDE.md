@@ -103,6 +103,6 @@ uv run msa <cmd> --help
 | 운영·저널·케이던스 | `docs/09-operations.md` |
 | 검증 관문(DSR·PBO) | `docs/10-validation.md` |
 | 상수의 근거 | `docs/24-basis-registry.md` |
-| 설계 질문 | `docs/19`~`docs/23`, `docs/25`(매크로 regime), `docs/26`(수급), `docs/27` |
+| 설계 질문 | `docs/19`~`docs/23`, `docs/25`(매크로 regime), `docs/26`(수급), `docs/27`, `docs/28`(무료 데이터 스토어) |
 | 헤지펀드 구조·triage 설계 | `docs/superpowers/specs/2026-08-29-hedge-fund-evolution-design.md` |
 | 모듈 감사 후속 | `docs/16-module-audit-2026-08-24.md` |
