@@ -348,6 +348,10 @@ positions.yaml 이 있으면 `run_cadence_check(mode="daily")`(= `msa check --da
 것" + 테마 요약을 `daily_digest` 알림으로 기존 `deliver` 에 태운다 (≤4000자, 넘치면 자른 개수를 명시 —
 조용한 절단 금지 `CLAUDE.md` §2; 문구 규약은 `assert_wording_ok`). `--no-write` 는 파일을 쓰지 않고
 (`--send` 도 무효 — `deliver` 는 `alerts.json` 을 쓰는 계약이다) 화면 출력만 한다. 스캔 실패만 exit 1, 테마별 실패·점검 실패는 격리·보고.
+트리아지 뒤 블록(수급·레짐·종목 노트·트리아지·리스크·`scan_all`·관문 체인)과 다이제스트 알림도 하나씩 격리한다(#34):
+실패한 블록은 단계 표에 `failed`(트리아지는 `triage` 단계, 알림은 `send` 단계)로, `digest.json` 에는 사유를 든 빈 값과
+`failed_blocks` 로 남고, 그 블록을 읽는 뒤 블록(리스크 ← 트리아지, 관문 체인 ← 앞 블록 전부)은 `skipped` 로 사유를 적는다.
+단계 표 `daily-run.json` 은 예상 밖 예외로 끝나도 남는다(`finally`, 그때는 `stopped` · exit 1).
 `state/daily/` 는 `.gitignore`.
 
 ## 5. 실패 시 동작

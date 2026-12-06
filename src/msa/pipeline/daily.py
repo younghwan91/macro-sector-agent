@@ -34,9 +34,12 @@
 `ops/alerts.assert_wording_ok` 의 규약을 따른다.
 
 실패 규약은 월간과 같다: 스캔 실패 = 중단(exit 1), 테마별 picks 실패는 격리·보고,
-점검 실패는 보고. `write=False` 면 `state/` 에 아무것도 쓰지 않는다 — 이 파이프라인의
-모든 단계가 `write=False` 로 돌 수 있어 샌드박스가 필요 없다. diff 의 기준(직전
-다이제스트)은 어느 경우든 실제 `state/daily/` 에서 읽는다 (읽기는 부작용이 아니다).
+점검 실패는 보고. 트리아지 뒤 블록(수급·레짐·종목 노트·트리아지·리스크·관문 체인)과
+다이제스트 알림도 하나씩 격리하고, 실패는 단계 행과 `digest["failed_blocks"]` 에 남는다
+(#34). 단계 표는 어떻게 끝나든 쓴다. `write=False` 면 `state/` 에 아무것도 쓰지
+않는다 — 이 파이프라인의 모든 단계가 `write=False` 로 돌 수 있어 샌드박스가 필요 없다.
+diff 의 기준(직전 다이제스트)은 어느 경우든 실제 `state/daily/` 에서 읽는다 (읽기는
+부작용이 아니다).
 
 텔레그램: **`send` 가 이 실행의 모든 발신을 지배한다** — 다이제스트 요약뿐 아니라 보유 점검이
 만든 알림(무효화·사다리·TP·시간스탑·Tier-2)까지다. `send=False`(CLI 기본 = `--send` 없음)면
@@ -49,7 +52,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Container, Sequence
+from collections.abc import Callable, Container, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -58,7 +61,7 @@ from typing import Any
 import pandas as pd
 
 from msa import triage as triage_mod
-from msa.config import REPO_ROOT, paths, rel
+from msa.config import REPO_ROOT, Paths, paths, rel
 from msa.io import write_snapshot
 from msa.l1.scan import ScanResult, asof_note, run_scan, scan_dirs, write_scan_snapshot
 from msa.l1.scoreboard import BLOCKS
@@ -744,13 +747,17 @@ def balance_section_md(digest: dict[str, Any]) -> list[str]:
         digest: `balance` 블록(`_balance_block` 산출)이 붙은 다이제스트.
 
     Returns:
-        수급 절 마크다운 줄 목록. 요약 줄도 누락 목록도 없으면 빈 목록.
+        수급 절 마크다운 줄 목록. 요약 줄·누락 목록·읽지 못한 조사가 모두 없으면 빈 목록.
     """
     block = digest.get("balance") or {}
-    if not (block.get("lines") or block.get("missing")):
+    if not (block.get("lines") or block.get("missing") or block.get("unreadable")):
         return []
     out = ["", "## 수급 균형 — 수요 나누기 공급 (읽는 문서 · 점수 아님)", ""]
     out += [f"- {ln}" for ln in (block.get("lines") or [])]
+    out += [
+        f"- **`{t}` 조사를 읽지 못했다** ({why}) — 조사가 없는 것이 아니라 파일이 깨졌다."
+        for t, why in sorted((block.get("unreadable") or {}).items())
+    ]
     if block.get("missing"):
         names = " · ".join(f"`{t}`" for t in block["missing"])
         out += [
@@ -816,6 +823,28 @@ def triage_section_md(digest: dict[str, Any]) -> list[str]:
     return out
 
 
+def failed_blocks_md(digest: dict[str, Any]) -> list[str]:
+    """만들지 못한 블록의 경고 — **빈 절이 "해당 없음" 으로 읽히지 않게** (#34).
+
+    Args:
+        digest: `failed_blocks`(블록 이름 → 사유)가 있을 수 있는 다이제스트.
+
+    Returns:
+        인용 블록 경고 줄 목록. 실패한 블록이 없으면 빈 목록.
+    """
+    failed = digest.get("failed_blocks") or {}
+    if not failed:
+        return []
+    out = [
+        "",
+        "> ⚠ **다음 블록을 만들지 못했다 — 아래의 빈 절은 해당 없음이 아니라 못 만든 것이다.** "
+        "사유는 `state/runs/<asof>/daily-run.json` 에도 있다.",
+        ">",
+    ]
+    out += [f"> - `{k}`: {v}" for k, v in failed.items()]
+    return [*out, ""]
+
+
 def render_digest_md(digest: dict[str, Any]) -> str:
     """사람용 다이제스트 — 머리에 정직성 한 줄, 상위 K 표, 테마별 상위 N 한 줄씩, 새로 올라온
     것, 보유 점검 요약, "고르면 다음".
@@ -846,6 +875,7 @@ def render_digest_md(digest: dict[str, Any]) -> str:
             if diff.get("baseline_broken")
             else (diff.get("prev_asof") or "없음 (첫 실행 — 전부 신규)")
         ),
+        *failed_blocks_md(digest),
         # **투자 판단이 맨 앞이다.** 관문 체인이 결론이고 아래 표들은 그 근거다 —
         # 근거를 먼저 놓으면 투자자가 결론을 스스로 조립해야 한다.
         *sector_verdict_md(digest),
@@ -1635,7 +1665,8 @@ def _balance_block(digest: dict[str, Any]) -> dict[str, Any]:
 
     Returns:
         `surveyed`(조사가 있는 테마)·`missing`(편입 가능인데 조사 없음)·
-        `lines`(요약 줄)·`verdicts`(테마 → 수급 판정) 키의 dict.
+        `lines`(요약 줄)·`verdicts`(테마 → 수급 판정)·`unreadable`(읽지 못한 조사 →
+        사유) 키의 dict.
     """
     from datetime import date as _date
 
@@ -1660,27 +1691,38 @@ def _balance_block(digest: dict[str, Any]) -> dict[str, Any]:
 
     lines: list[str] = []
     surveyed: list[str] = []
+    # 관문 체인(`msa.sector`)이 읽는 판정 지도. 요약 문장에서 다시 파싱하지 않게 따로 싣는다.
+    verdicts: dict[str, str] = {}
+    # 읽지 못한 조사 — **세어서 싣는다** (`CLAUDE.md` §2). 예전에는 조용히 건너뛰었고,
+    # 판정 지도를 만드는 두 번째 루프가 같은 파일을 가드 없이 다시 읽어 그 사이 파일이
+    # 깨지면 실행 전체가 죽었다 (#34). 이제 한 번만 읽고 그 문서를 두 용도에 쓴다.
+    unreadable: dict[str, str] = {}
     for theme in have:
         try:
             doc = balance_mod.read(root, theme)
-        except Exception:
+        except Exception as e:
+            log.warning("수급 조사 %s 를 읽지 못했다 — %s", theme, _err(e))
+            unreadable[theme] = _err(e)
             continue
         if doc is None:
             continue
         surveyed.append(theme)
         mark = "" if theme in eligible else " *(오늘 편입 가능 테마는 아니다)*"
         lines.append(balance_mod.summarize_theme(doc, today=today) + mark)
-
-    # 편입 가능인데 조사가 없는 것 — 이 목록이 다음에 `msa balance` 를 돌릴 대상이다
-    missing = sorted(eligible - set(surveyed))
-    # 관문 체인(`msa.sector`)이 읽는 판정 지도. 요약 문장에서 다시 파싱하지 않게 따로 싣는다.
-    verdicts: dict[str, str] = {}
-    for theme in surveyed:
-        doc = balance_mod.read(root, theme)
-        v = ((doc or {}).get("balance") or {}).get("verdict")
+        v = (doc.get("balance") or {}).get("verdict")
         if v:
             verdicts[theme] = str(v)
-    return {"surveyed": surveyed, "missing": missing, "lines": lines, "verdicts": verdicts}
+
+    # 편입 가능인데 조사가 없는 것 — 이 목록이 다음에 `msa balance` 를 돌릴 대상이다.
+    # 읽지 못한 조사는 "없음" 이 아니다 — `unreadable` 에 따로 있다.
+    missing = sorted(eligible - set(surveyed) - set(unreadable))
+    return {
+        "surveyed": surveyed,
+        "missing": missing,
+        "lines": lines,
+        "verdicts": verdicts,
+        "unreadable": unreadable,
+    }
 
 
 def _risk_block(digest: dict[str, Any]) -> dict[str, Any]:
@@ -1792,6 +1834,186 @@ def render_triage_csv(
     return "\n".join(out) + "\n"
 
 
+# ---------------------------------------------------------------- 블록 격리 (#34)
+
+
+def _guarded_block[T](
+    report: RunReport,
+    failed: dict[str, str],
+    name: str,
+    build: Callable[[], T],
+    empty: Callable[[str], T],
+    *,
+    needs: Sequence[str] = (),
+    uses: Sequence[str] = (),
+    step: bool = True,
+) -> T:
+    """트리아지 뒤 블록 하나를 격리해 돌린다 — 실패는 **표시된 빈 값**과 단계 행으로 남는다.
+
+    앞 단계(scan·picks·check …)와 같은 규약이다: 예외를 삼키되 `StepResult(name, "failed",
+    사유)` 로 세고, 다이제스트에는 사유를 든 빈 값을 둔다. 조용한 빈 값은 "할 게 없었다" 와
+    구분되지 않는다 (`CLAUDE.md` §2). 성공한 블록은 단계 행을 따로 만들지 않는다 — 그 결과는
+    다이제스트에 있고 `triage` 단계가 사슬 전체를 대표한다.
+
+    Args:
+        report: 단계 장부. 실패·건너뜀 행과 비고를 여기에 더한다.
+        failed: 블록 이름 → 실패 사유. 실패하거나 건너뛴 블록을 여기에 적는다 —
+            뒤 블록의 `needs`·`uses` 가 이것을 본다.
+        name: 블록 이름 (다이제스트 키이자 단계 이름).
+        build: 블록 값을 만드는 함수.
+        empty: 실패 사유 → 표시된 빈 값.
+        needs: 반드시 있어야 하는 앞 블록. 하나라도 실패했으면 돌리지 않고 `skipped` 로 적는다.
+        uses: 없어도 도는 앞 블록. 실패했으면 돌리되 블록의 `inputs_failed` 와 비고에 적는다.
+        step: 거짓이면 단계 행을 더하지 않는다 (호출자가 같은 이름의 단계를 따로 더할 때).
+
+    Returns:
+        블록 값. 실패했거나 건너뛰었으면 `empty(사유)`.
+    """
+    t = _Timer()
+    missing = [n for n in needs if n in failed]
+    if missing:
+        why = "입력 블록 실패 — " + ", ".join(missing) + " — 건너뛰었다"
+        failed[name] = why
+        if step:
+            report.add(StepResult(name, "skipped", why, seconds=t.seconds))
+        return empty(why)
+    try:
+        value = build()
+    except Exception as e:
+        log.warning("run daily: %s 블록 실패 — %s", name, _err(e))
+        failed[name] = _err(e)
+        if step:
+            report.add(StepResult(name, "failed", _err(e), seconds=t.seconds))
+        return empty(_err(e))
+    soft = {n: failed[n] for n in uses if n in failed}
+    if soft:
+        report.notes.append(f"{name}: 입력 블록 실패 — {', '.join(soft)} — 그 입력 없이 계산했다")
+        if isinstance(value, dict):
+            value["inputs_failed"] = soft
+    return value
+
+
+def _failed_balance(why: str) -> dict[str, Any]:
+    """수급 블록이 실패했을 때의 표시된 빈 값 (`_balance_block` 과 같은 키 + `failed`).
+
+    Args:
+        why: 실패 사유.
+
+    Returns:
+        빈 수급 블록.
+    """
+    return {
+        "surveyed": [],
+        "missing": [],
+        "lines": [],
+        "verdicts": {},
+        "unreadable": {},
+        "failed": why,
+    }
+
+
+def _failed_regime(why: str) -> dict[str, Any]:
+    """레짐 블록이 실패했을 때의 표시된 빈 값 — 계수는 전부 1.0 이라고 적는다.
+
+    Args:
+        why: 실패 사유.
+
+    Returns:
+        빈 레짐 블록 (`_regime_block` 과 같은 키 + `failed`).
+    """
+    return {
+        "week": None,
+        "note": f"매크로 레짐 블록 실패 ({why}) — R 계수 전부 1.0",
+        "declared": {},
+        "tilts": {},
+        "failed": why,
+    }
+
+
+def _failed_triage(why: str) -> dict[str, Any]:
+    """트리아지 블록이 실패했을 때의 표시된 빈 값.
+
+    Args:
+        why: 실패 사유.
+
+    Returns:
+        빈 트리아지 블록 (`build_triage_block` 과 같은 키 + `failed`).
+    """
+    return {
+        "declared": {},
+        "claim_note": triage_mod.CLAIM_NOTE,
+        "resolutions": None,
+        "rows": [],
+        "failed": why,
+    }
+
+
+def _failed_risk(why: str) -> dict[str, Any]:
+    """리스크 블록이 실패했거나 건너뛰었을 때의 표시된 빈 값.
+
+    Args:
+        why: 실패 사유.
+
+    Returns:
+        빈 리스크 블록 (`_risk_block` 과 같은 키 + `failed`).
+    """
+    return {
+        "note": f"리스크 블록을 만들지 못했다 ({why}) — 집중 경고 없음",
+        "declared": {},
+        "partitions": {},
+        "failed": why,
+    }
+
+
+def _failed_sector(why: str) -> dict[str, Any]:
+    """관문 체인이 실패했거나 건너뛰었을 때의 표시된 빈 값.
+
+    `headline` 에 사유를 싣는다 — README 결론이 이 줄을 끌어올리므로, "통과 0개" 가 아니라
+    "체인을 만들지 못했다" 가 보여야 한다.
+
+    Args:
+        why: 실패 사유.
+
+    Returns:
+        빈 관문 블록 (`_sector_block` 과 같은 키 + `failed`).
+    """
+    return {
+        "declared": {},
+        "headline": f"**관문 체인을 만들지 못했다** — {why}",
+        "cleared": [],
+        "rows": [],
+        "failed": why,
+    }
+
+
+def _triage_step_reason(
+    digest: dict[str, Any], failed: dict[str, str], n_ia: int
+) -> tuple[str, str]:
+    """`triage` 단계의 상태와 사유.
+
+    Args:
+        digest: `triage` 블록이 붙은 다이제스트.
+        failed: 블록 이름 → 실패 사유 (`failed_blocks`).
+        n_ia: 구획 I-A 종목 수.
+
+    Returns:
+        (상태, 사유). 트리아지나 `triage.csv` 가 실패했으면 `failed`.
+    """
+    if "triage" in failed:
+        return "failed", f"트리아지 실패 — {failed['triage']}"
+    if "triage_csv" in failed:
+        return (
+            "failed",
+            f"구획 I-A {n_ia}종목 · triage.csv 를 만들지 못했다 — {failed['triage_csv']}",
+        )
+    reason = f"구획 I-A {n_ia}종목"
+    soft = (digest.get("triage") or {}).get("inputs_failed") or {}
+    if soft:
+        reason += f" · 입력 블록 실패 — {', '.join(soft)} (그 입력 없이 계산했다)"
+    return "ok", reason
+
+
+
 #: "오늘의 결론" 블록(`<!-- MSA:LATEST -->`)이 있는 문서.
 #: decaa58(2026-11-24)의 README 재구성이 블록을 `docs/guide.md` 로 옮겼는데
 #: 여기는 `README.md` 를 가리켜, 그 뒤 매일 이 단계가 `skipped` 였다 (AUDIT_MASTER H3).
@@ -1865,6 +2087,8 @@ def run_daily(
 
     Raises:
         RunError: `top_k` 가 음수이거나 `picks_per_theme` 가 1 미만일 때.
+        Exception: 격리하지 않은 곳에서 난 예상 밖 예외는 그대로 올린다 — 그 전에 장부를
+            `stopped` 로 표시하고 단계 표를 쓴다.
     """
     if top_k < 0:
         raise RunError(f"top_k 는 0 이상: {top_k}")
@@ -1888,6 +2112,69 @@ def run_daily(
         },
     )
     result = DailyResult(report=report)
+    # 단계 표는 **어떻게 끝나든** 남긴다 (#34). 가드 밖에서 예상 못 한 예외가 나도
+    # 그날 무엇이 돌았고 어디서 멈췄는지를 기계가 읽을 수 있어야 한다. 예외는 삼키지 않는다.
+    try:
+        _daily_steps(
+            report,
+            result,
+            p=p,
+            top_k=top_k,
+            extra_themes=extra_themes,
+            picks_per_theme=picks_per_theme,
+            write=write,
+            send=send,
+            audit=audit,
+            research=research,
+            update_readme=update_readme,
+            readme=readme,
+        )
+    except Exception as e:
+        log.exception("run daily: 예상 밖 예외 — 중단")
+        report.stopped = True
+        report.stopped_reason = f"예상 밖 예외 — {_err(e)}"
+        _skip_rest(report, DAILY_STEPS, f"예상 밖 예외로 중단 — {_err(e)}")
+        raise
+    finally:
+        _write_daily_run(report, write=write)
+    return result
+
+
+def _daily_steps(
+    report: RunReport,
+    result: DailyResult,
+    *,
+    p: Paths,
+    top_k: int,
+    extra_themes: Sequence[str],
+    picks_per_theme: int,
+    write: bool,
+    send: bool,
+    audit: bool,
+    research: bool,
+    update_readme: bool,
+    readme: Path | None,
+) -> None:
+    """`run_daily` 의 단계 본체. 단계 장부(`report`)와 결과(`result`)를 채운다.
+
+    단계 표를 쓰는 일은 호출자(`run_daily`)의 `finally` 가 한다 — 여기서 어떤 예외가
+    나도 표는 남는다.
+
+    Args:
+        report: 단계 장부. `asof` 가 기준일이다.
+        result: 채울 실행 결과.
+        p: 경로 묶음 (`paths()`).
+        top_k: 스코어보드 상위 K 테마 수.
+        extra_themes: 순위와 무관하게 넣을 지정 테마.
+        picks_per_theme: diff 의 "상위 N 신규" 가 보는 종목 수.
+        write: 거짓이면 `state/` 에 아무것도 쓰지 않는다.
+        send: 텔레그램 발신 여부.
+        audit: 근거 실사를 돌릴지.
+        research: 미판별 테마의 L3 판별을 돌릴지.
+        update_readme: "오늘의 결론" 블록을 다시 쓸지.
+        readme: 블록을 쓸 문서 경로. None 이면 `LATEST_BLOCK_PATH`.
+    """
+    asof_s = report.asof
 
     # 1) scan — 경성. 실패면 중단 (부분 데이터로 후보를 내지 않는다, CLAUDE.md §2)
     t = _Timer()
@@ -1899,8 +2186,7 @@ def run_daily(
         report.stopped = True
         report.stopped_reason = f"scan 실패 — {_err(e)}"
         _skip_rest(report, DAILY_STEPS, "scan 실패로 중단")
-        _write_daily_run(report, write=write)  # 중단도 기록한다 — 다이제스트는 쓰지 않는다
-        return result
+        return  # 중단도 기록한다(`run_daily` 의 finally) — 다이제스트는 쓰지 않는다
     result.scan = scan
     sb = scan.scoreboard.table
     report.add(scan_step_result(scan, t.seconds))
@@ -2113,56 +2399,103 @@ def run_daily(
     # 트리아지 — **실사 뒤에 돈다.** J 축이 `evidence_audit` 을 읽으므로 순서가 규칙의
     # 일부다: 앞에 두면 오늘 실사한 결과가 오늘 점수에 안 들어간다.
     t = _Timer()
+    # 트리아지 뒤 블록은 **하나씩 격리한다** (#34). 예전에는 가드가 없어 블록 하나의 예외가
+    # 실행 전체를 죽였고 단계 표·README·텔레그램이 통째로 사라졌다. 이제 실패한 블록은
+    # 단계 표에 `failed` 로, 다이제스트에는 사유를 든 빈 값으로 남고(`failed_blocks`),
+    # 그 블록을 읽는 뒤 블록은 건너뛴 사실을 적는다. 실패가 없어도 칸은 있다 — "안 읽었다"
+    # 와 "실패 0건" 은 다른 말이다 (`CLAUDE.md` §2).
+    failed: dict[str, str] = {}
+    digest["failed_blocks"] = failed
     # 수급 조사(L3.5) — **읽기만 한다.** 트리아지에 전달하지 않는다 (`docs/26` §3.5).
     # **레짐보다 먼저 돈다** — 레짐의 tilts 모집단이 수급 조사 대상(top-K 밖 포함)을
     # 알아야 관문⑤ 가 평가하는 모집단과 일치한다 (2026-09 리뷰).
-    digest["balance"] = _balance_block(digest)
+    digest["balance"] = _guarded_block(
+        report, failed, "balance", lambda: _balance_block(digest), _failed_balance
+    )
     # 매크로 레짐(P2) — **읽기만 한다. 여기서 분석가를 부르지 않는다.** 주간 케이던스를
     # 일간이 대신 돌리면 크레딧이 매일 들고 같은 날 두 번 돌렸을 때 값이 갈린다
     # (`docs/25` §4.3). 없으면 계수가 전부 1.0 이고, 그 사실을 리포트가 적는다.
-    digest["regime"] = _regime_block(digest)
+    # 수급 블록이 실패하면 모집단이 상위 K 로 줄 뿐 계수 자체는 맞다 — 돌리되 적는다.
+    digest["regime"] = _guarded_block(
+        report,
+        failed,
+        "regime",
+        lambda: _regime_block(digest),
+        _failed_regime,
+        uses=("balance",),
+    )
     digest["regime_tilts"] = digest["regime"]["tilts"]
     # 종목 노트(P3) — **읽기만 한다. 여기서 분석가를 부르지 않는다.** 온디맨드 케이던스를
     # 일간이 대신 돌리면 같은 종목의 판정이 매일 흔들려 사람이 무엇을 믿을지 모르게 된다.
-    digest["stock_notes"] = _stock_notes_block(digest)
-    digest["triage"] = build_triage_block(digest, resolutions_root=paths().evidence_resolutions)
+    digest["stock_notes"] = _guarded_block(
+        report, failed, "stock_notes", lambda: _stock_notes_block(digest), lambda why: {}
+    )
+    # 레짐·종목 노트는 트리아지의 **선택** 입력이다(없으면 R 1.0 · J = J_theme — 각 블록의
+    # 기존 규약). 그 블록이 실패해도 트리아지는 돌고, 단계 사유와 블록에 그 사실이 남는다.
+    # 단계 행은 아래 `triage` 단계 하나가 맡는다(`step=False`).
+    digest["triage"] = _guarded_block(
+        report,
+        failed,
+        "triage",
+        lambda: build_triage_block(digest, resolutions_root=paths().evidence_resolutions),
+        _failed_triage,
+        uses=("regime", "stock_notes"),
+        step=False,
+    )
     # 리스크·PM(P4) — **점수 뒤에 붙는다. 점수를 바꾸지 않는다.** 경고를 달고 표시 슬롯을
     # 나눌 뿐이고, 자를지는 사람이 정한다 (설계 §9.3).
-    digest["risk"] = _risk_block(digest)
+    digest["risk"] = _guarded_block(
+        report, failed, "risk", lambda: _risk_block(digest), _failed_risk, needs=("triage",)
+    )
     # 스캔 전체의 pool — 상위 K 밖인데 수급 조사가 있는 테마의 ① 관문을 채운다.
     # **조사한 테마가 관문표에서 사라지지 않게** 하는 것이 목적이다 (`msa.sector` §우주).
-    digest["scan_all"] = _scan_pools(sb)
+    digest["scan_all"] = _guarded_block(
+        report, failed, "scan_all", lambda: _scan_pools(sb), lambda why: {}
+    )
     # 관문 체인 — **맨 마지막이다.** 앞의 모든 블록을 읽어야 하므로 순서가 규칙이다.
-    digest["sector"] = _sector_block(digest)
+    # 앞 블록 하나라도 실패했으면 돌리지 않는다: 빈 수급은 "조사 없음", 빈 레짐은
+    # "역풍 아님", 빈 트리아지는 "명단 없음" 으로 읽혀 관문이 거짓 판정을 낸다.
+    digest["sector"] = _guarded_block(
+        report,
+        failed,
+        "sector",
+        lambda: _sector_block(digest),
+        _failed_sector,
+        needs=("balance", "regime", "triage", "scan_all"),
+    )
+    triage_rows: list[dict[str, Any]] = digest["triage"]["rows"]
     picks_by_ticker = {
         str(pk.get("ticker")): pk
         for e in (digest.get("themes") or [])
         for pk in (e.get("picks") or [])
     }
-    triage_csv = render_triage_csv(digest["triage"]["rows"], picks_by_ticker)
+    triage_csv: str | None = None
+    if "triage" not in failed:
+        try:
+            triage_csv = render_triage_csv(triage_rows, picks_by_ticker)
+        except Exception as e:
+            # 반쯤 쓴 CSV 를 남기지 않는다 — 없는 파일이 "0행" 보다 정직하다
+            log.warning("run daily: triage.csv 실패 — %s", _err(e))
+            failed["triage_csv"] = _err(e)
     result.digest_md = render_digest_md(digest)
-    n_ia = sum(1 for r in digest["triage"]["rows"] if r["partition"] == triage_mod.PARTITION_IA)
+    n_ia = sum(1 for r in triage_rows if r.get("partition") == triage_mod.PARTITION_IA)
+    tri_status, tri_reason = _triage_step_reason(digest, failed, n_ia)
     if write and out_dir is not None:
-        write_snapshot(
-            out_dir,
-            texts={
-                "digest.md": result.digest_md,
-                "report.txt": result.digest_md,
-                "triage.csv": triage_csv,
-            },
-            jsons={"digest.json": digest},
-        )
+        texts = {"digest.md": result.digest_md, "report.txt": result.digest_md}
+        if triage_csv is not None:
+            texts["triage.csv"] = triage_csv
+        write_snapshot(out_dir, texts=texts, jsons={"digest.json": digest})
         report.add(
             StepResult(
                 "triage",
-                "ok",
-                f"구획 I-A {n_ia}종목",
-                [rel(out_dir / "triage.csv")],
+                tri_status,
+                tri_reason,
+                [rel(out_dir / "triage.csv")] if triage_csv is not None else [],
                 t.seconds,
             )
         )
     else:
-        report.add(StepResult("triage", "ok", f"no-write — 구획 I-A {n_ia}종목", seconds=t.seconds))
+        report.add(StepResult("triage", tri_status, f"no-write — {tri_reason}", seconds=t.seconds))
 
     # README 블록 — 건너뛰어도 **단계로 보고한다.** 단계가 통째로 사라지면 "안 돌았다" 와
     # "돌았는데 할 게 없었다" 를 구분할 수 없다 (`CLAUDE.md` §2).
@@ -2178,12 +2511,20 @@ def run_daily(
         if out_dir is None:
             report.notes.append("--send 는 no-write 와 함께 쓸 수 없다 — 보내지 않았다")
         else:
-            alert = build_digest_alert(digest, date.fromisoformat(asof_s))
-            dres = deliver([alert], out_dir, use_env=True)
-            result.telegram = str(dres.status)
-            report.notes.append(f"텔레그램: {dres.status}")
-    _write_daily_run(report, write=write)
-    return result
+            t = _Timer()
+            try:
+                alert = build_digest_alert(digest, date.fromisoformat(asof_s))
+                dres = deliver([alert], out_dir, use_env=True)
+            except Exception as e:
+                # 알림 문구 위반·발신 사고가 단계 표를 지우지 않게 (#34). 다이제스트 파일은
+                # 이미 다 썼다 — 못 나간 것은 텔레그램 하나다.
+                log.warning("run daily: 다이제스트 알림 실패 — %s", _err(e))
+                result.telegram = "failed"
+                report.notes.append(f"텔레그램: failed — {_err(e)}")
+                report.add(StepResult("send", "failed", _err(e), seconds=t.seconds))
+            else:
+                result.telegram = str(dres.status)
+                report.notes.append(f"텔레그램: {dres.status}")
 
 
 def _write_daily_run(report: RunReport, *, write: bool) -> None:
