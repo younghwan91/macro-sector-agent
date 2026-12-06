@@ -242,7 +242,17 @@ ByTicker = Mapping[str, pd.DataFrame]
 
 @dataclass(frozen=True)
 class FeatureSet:
-    """테마 한 개의 종목 특성. `frame` 은 **상장** 구성원만, `universe` 는 전 구성원."""
+    """테마 한 개의 종목 특성. `frame` 은 **상장** 구성원만, `universe` 는 전 구성원.
+
+    Attributes:
+        theme: 테마 id.
+        asof: 기준일. 이 날짜 이후에 공시·거래된 데이터는 보지 않는다.
+        store_end: 스토어 마지막 거래일.
+        frame: 상장 구성원의 특성 표 (index ticker · 열 `FEATURE_COLUMNS`).
+        universe: 전 구성원 표 (index ticker · `is_delisted`·`listed`·`last_price_date`·`name`).
+        theme_stats: 테마 단위 통계 (마진 이력 분위·참조가 국면·RS 유니버스 크기 등).
+        inputs_unavailable: 문서가 요구하나 스토어에 없는 입력 → 사유.
+    """
 
     theme: str
     asof: pd.Timestamp
@@ -254,10 +264,12 @@ class FeatureSet:
 
     @property
     def n_members(self) -> int:
+        """테마 전 구성원 수 (상장폐지 포함)."""
         return len(self.universe)
 
     @property
     def n_listed(self) -> int:
+        """기준일에 상장 상태인 구성원 수."""
         return int(self.universe["listed"].sum())
 
 
@@ -265,7 +277,18 @@ class FeatureSet:
 
 
 def pit_quarterly(fund: pd.DataFrame, asof: pd.Timestamp) -> pd.DataFrame:
-    """`datekey ≤ asof` · ARQ · 같은 `calendardate` 는 최초 보고분만 (`msa.data.pit`)."""
+    """`datekey ≤ asof` · ARQ · 같은 `calendardate` 는 최초 보고분만 (`msa.data.pit`).
+
+    Args:
+        fund: 분기 재무 원천 표 (`ticker`·`calendardate`·`datekey` + 재무 필드).
+        asof: 기준일. 이 날짜 이후에 보고된 행은 버린다.
+
+    Returns:
+        `msa.data.pit.pit_quarterly` 의 출력 (ticker·calendardate 오름차순).
+
+    Raises:
+        KeyError: 키 열이 빠졌을 때 (`msa.data.pit.pit_quarterly` 가 던진다).
+    """
     return pit.pit_quarterly(fund, asof)
 
 
@@ -274,6 +297,13 @@ def add_ttm(q: pd.DataFrame, fields: tuple[str, ...] = TTM_FIELDS) -> pd.DataFra
 
     `fcf_q` 는 `fcf` 가 결측이면 `ncfo + capex` 로 대체한 분기 FCF 다 (L4 고유) — 그 뒤의 TTM 은
     `msa.data.pit.add_ttm(span_days=TTM_MAX_SPAN_DAYS)` 다.
+
+    Args:
+        q: `pit_quarterly` 출력 (ticker·calendardate 오름차순).
+        fields: TTM 을 만들 열. 표에 없는 열은 전부 NaN 인 `<field>_ttm` 이 된다.
+
+    Returns:
+        `fcf_q` 와 `<field>_ttm` 열을 더한 복사본. `fcf` 열이 없으면 `fcf_q` 는 전부 NaN.
     """
     out = q.copy()
     if "fcf" in out.columns:
@@ -285,16 +315,41 @@ def add_ttm(q: pd.DataFrame, fields: tuple[str, ...] = TTM_FIELDS) -> pd.DataFra
 
 
 def latest_rows(qt: pd.DataFrame, asof: pd.Timestamp) -> pd.DataFrame:
-    """ticker 별 최신 분기(신선도 15개월 이내). index ticker."""
+    """ticker 별 최신 분기(신선도 15개월 이내). index ticker.
+
+    Args:
+        qt: TTM 을 붙인 PIT 분기 표 (ticker 안에서 calendardate 오름차순).
+        asof: 기준일. `calendardate` 가 이보다 `STALE_MONTHS` 넘게 오래된 종목은 빠진다.
+
+    Returns:
+        신선한 종목마다 최신 분기 한 행 (index ticker).
+    """
     return pit.latest_fresh_rows(qt, asof, stale_months=STALE_MONTHS)
 
 
 def _by_ticker(qt: pd.DataFrame) -> dict[str, pd.DataFrame]:
-    """ticker → 분기 부분 프레임. 종목별 도우미들이 전체 표를 매번 마스킹하지 않게 한 번 만든다."""
+    """ticker → 분기 부분 프레임. 종목별 도우미들이 전체 표를 매번 마스킹하지 않게 한 번 만든다.
+
+    Args:
+        qt: `ticker` 열을 가진 분기 표.
+
+    Returns:
+        ticker 문자열 → 그 종목의 행 (원래 순서).
+    """
     return {str(k): g for k, g in qt.groupby("ticker", sort=False)}
 
 
 def _row_near(tq: pd.DataFrame, target: pd.Timestamp, tol_days: int) -> pd.Series | None:
+    """`calendardate` 가 목표일에 가장 가까운 분기 행.
+
+    Args:
+        tq: 한 종목의 분기 표.
+        target: 목표 `calendardate`.
+        tol_days: 허용 오차(일). 가장 가까운 행도 이보다 멀면 없음으로 본다.
+
+    Returns:
+        가장 가까운 행. 표가 비었거나 오차를 넘으면 `None`.
+    """
     d = (tq["calendardate"] - target).abs()
     if d.empty:
         return None
@@ -311,7 +366,17 @@ def dilution_3y(
 ) -> pd.DataFrame:
     """주식수 3년 CAGR. 36개월(±60일) 전 행을 날짜로 찾는다.
 
-    열: shares, shares_3y_ago, dilution_3y."""
+    열: shares, shares_3y_ago, dilution_3y.
+
+    Args:
+        qt: TTM 을 붙인 PIT 분기 표.
+        latest: `latest_rows` 출력 (index ticker).
+        by_tk: 미리 만든 ticker → 분기 표. 없으면 `qt` 에서 만든다.
+
+    Returns:
+        index ticker 표. 3년 전 행이 없거나 주식수가 0 이하이면 `dilution_3y` 는 NaN
+        (연율 CAGR, 소수).
+    """
     by_tk = _by_ticker(qt) if by_tk is None else by_tk
     rows: dict[str, dict[str, float]] = {}
     for tk, cur in latest.iterrows():
@@ -331,7 +396,19 @@ def dilution_3y(
 def regression_features(
     qt: pd.DataFrame, latest: pd.DataFrame, *, by_tk: ByTicker | None = None
 ) -> pd.DataFrame:
-    """12분기 QoQ ΔEBITDA_ttm ~ Δrevenue_ttm 회귀 기울기(`incremental_margin`)와 `opleverage`."""
+    """12분기 QoQ ΔEBITDA_ttm ~ Δrevenue_ttm 회귀 기울기(`incremental_margin`)와 `opleverage`.
+
+    Args:
+        qt: TTM 을 붙인 PIT 분기 표.
+        latest: `latest_rows` 출력 (index ticker).
+        by_tk: 미리 만든 ticker → 분기 표. 없으면 `qt` 에서 만든다.
+
+    Returns:
+        index ticker 표 (`incremental_margin`·`opleverage`·`reg_pairs`). 차분 쌍이
+        `REG_MIN_PAIRS` 미만이거나 매출 차분의 분산이 사실상 0 이면 기울기는 NaN.
+        `opleverage` 는 기울기 / max(|EBITDA 마진|, `OPLEV_MARGIN_FLOOR`) 이고, 마진을 못 구하면
+        분모는 `OPLEV_MARGIN_FLOOR`.
+    """
     by_tk = _by_ticker(qt) if by_tk is None else by_tk
     rows: dict[str, dict[str, float]] = {}
     for tk, cur in latest.iterrows():
@@ -356,7 +433,16 @@ def regression_features(
 
 
 def theme_margin_history(qt: pd.DataFrame, asof: pd.Timestamp) -> pd.Series:
-    """테마 Σebitda_ttm / Σrevenue_ttm 분기 시계열 (최근 40분기, 분기당 구성원 ≥ 2)."""
+    """테마 Σebitda_ttm / Σrevenue_ttm 분기 시계열 (최근 40분기, 분기당 구성원 ≥ 2).
+
+    Args:
+        qt: 테마 구성원의 TTM 분기 표 (PIT).
+        asof: 기준일. 이보다 `MARGIN_HIST_QUARTERS` 분기 넘게 앞선 분기는 뺀다.
+
+    Returns:
+        `calendardate` → 테마 합산 EBITDA 마진. 매출 > 0 이고 EBITDA 가 있는 행만 합산하며,
+        쓸 행이 없으면 빈 Series.
+    """
     ok = qt.loc[(qt["revenue_ttm"] > 0) & qt["ebitda_ttm"].notna()]
     ok = ok.loc[
         ok["calendardate"] > pd.Timestamp(asof) - pd.DateOffset(months=3 * MARGIN_HIST_QUARTERS)
@@ -373,7 +459,17 @@ def theme_margin_history(qt: pd.DataFrame, asof: pd.Timestamp) -> pd.Series:
 def annual_rows_for(
     qt: pd.DataFrame, ticker: str, latest_cd: pd.Timestamp, *, by_tk: ByTicker | None = None
 ) -> list[AnnualRow]:
-    """레드플래그 입력 — TTM 을 12개월 간격(±60일)으로 최대 4개 뽑아 '연도' 행으로 만든다."""
+    """레드플래그 입력 — TTM 을 12개월 간격(±60일)으로 최대 4개 뽑아 '연도' 행으로 만든다.
+
+    Args:
+        qt: TTM 을 붙인 PIT 분기 표.
+        ticker: 대상 티커.
+        latest_cd: 그 종목 최신 분기의 `calendardate`.
+        by_tk: 미리 만든 ticker → 분기 표. 없으면 `qt` 를 티커로 거른다.
+
+    Returns:
+        오래된 해부터 최신 해 순서의 `AnnualRow` 목록. 해당 시점 행이 없는 해는 건너뛴다.
+    """
     tq = by_tk[ticker] if by_tk is not None else qt.loc[qt["ticker"] == ticker]
     out: list[AnnualRow] = []
     for k in range(3, -1, -1):
@@ -409,6 +505,16 @@ def fundamental_features(
 
     반환: (index ticker 표, 테마 통계 dict). 최신 분기가 없는(신선도 탈락) 종목은 표에 **없다** —
     호출자(`picks`)가 "재무 없음" 으로 제외 사유를 적는다.
+
+    Args:
+        qt: `add_ttm(pit_quarterly(...))` 출력.
+        asof: 기준일 (신선도·마진 이력 창의 기준).
+        mcap: ticker → 달러 시총.
+        sectors: ticker → 섹터. 금융업 레드플래그 판정과 `sector` 열에 쓴다. 없으면 빈 문자열.
+
+    Returns:
+        `(특성 표, 테마 통계)`. 통계는 마진 이력 분기 수·p75, 단면 마진 p25·표본 수.
+        신선한 분기가 하나도 없으면 `FEATURE_COLUMNS` 열의 빈 표.
     """
     latest = latest_rows(qt, asof)
     by_tk = _by_ticker(qt)
@@ -524,7 +630,18 @@ def fundamental_features(
 def price_beta_hist(
     qt: pd.DataFrame, ref: pd.Series, asof: pd.Timestamp
 ) -> tuple[pd.Series, dict[str, Any]]:
-    """직전 상승 국면(10년 저점 → 그 후 고점)에서의 EBITDA 변화(매출 정규화) / log 가격 변화."""
+    """직전 상승 국면(10년 저점 → 그 후 고점)에서의 EBITDA 변화(매출 정규화) / log 가격 변화.
+
+    Args:
+        qt: 테마 구성원의 TTM 분기 표 (PIT).
+        ref: 참조 상품가 월별 시계열 (index 날짜).
+        asof: 기준일. 이후 참조가는 보지 않는다.
+
+    Returns:
+        `(ticker → 베타, 국면 정보)`. 참조가가 24개월 미만이거나 상승 국면이
+        `BETA_MIN_UPTURN_MONTHS` 미만이면 빈 Series 와 사유. 저점·고점 ±95일 분기가 없거나
+        EBITDA·매출이 결측인 종목은 NaN.
+    """
     s = ref.dropna().sort_index()
     s = s.loc[
         (s.index > pd.Timestamp(asof) - pd.DateOffset(years=BETA_LOOKBACK_YEARS))
@@ -562,7 +679,15 @@ def price_beta_hist(
 def load_reference_series(theme: Theme, *, allow_fetch: bool) -> PhysicalSeries | None:
     """테마 `physical_ref` 를 월말 시계열로. 없으면 None.
 
-    `kind` 가 price 가 아니어도 쓰되 기록한다."""
+    `kind` 가 price 가 아니어도 쓰되 기록한다.
+
+    Args:
+        theme: 테마 선언.
+        allow_fetch: 캐시에 없을 때 원천에서 내려받아도 되는가.
+
+    Returns:
+        `msa.l1.physical.load_ref` 결과. 테마에 `physical_ref` 가 없으면 `None`.
+    """
     ref = theme.physical_ref
     if ref is None:
         return None
@@ -577,6 +702,12 @@ def _nanmean(seg: np.ndarray) -> float:
 
     groupby·rolling·reduceat 의 합은 누적 순서가 달라 마지막 비트가 어긋난다 (테스트가 잰다).
     pandas `nanmean` 이 (bottleneck 없이) 하는 계산을 그대로 적었다 — 비어 있으면 NaN.
+
+    Args:
+        seg: 1차원 float 배열.
+
+    Returns:
+        NaN 을 뺀 산술 평균. 유효 값이 없으면 NaN.
     """
     m = np.isnan(seg)
     cnt = seg.size - int(m.sum())
@@ -586,6 +717,14 @@ def _nanmean(seg: np.ndarray) -> float:
 
 
 def _nan_minmax(seg: np.ndarray) -> tuple[float, float]:
+    """NaN 을 뺀 최솟값과 최댓값.
+
+    Args:
+        seg: 1차원 float 배열.
+
+    Returns:
+        `(최솟값, 최댓값)`. 유효 값이 없으면 `(NaN, NaN)`.
+    """
     ok = seg[~np.isnan(seg)]
     return (float(ok.min()), float(ok.max())) if ok.size else (np.nan, np.nan)
 
@@ -595,6 +734,14 @@ def price_features(px: pd.DataFrame, asof: pd.Timestamp) -> pd.DataFrame:
 
     반환 index ticker(오름차순): `PRICE_FEATURE_COLUMNS`. 종목별 루프는 numpy 슬라이스만 만진다
     (프레임 마스킹·Series 생성 없음) — 값은 종목별 `Series.tail(k).mean()` 과 비트 단위로 같다.
+
+    Args:
+        px: 가격 표 (`ticker`·`date`·`close`·`closeunadj`·`volume`·`mcap`).
+        asof: 기준일. 이후 날짜의 행은 버리고, 종목마다 최근 252 거래일만 본다.
+
+    Returns:
+        index ticker 표 (`PRICE_FEATURE_COLUMNS`). 각 지표는 필요한 봉 수(5·50·221·252)가
+        모자라면 NaN 또는 `None`. 마지막 보고 시총이 0 이하이면 `mcap` 은 NaN.
     """
     p = px.assign(date=pd.to_datetime(px["date"]))
     p = p.loc[p["date"] <= pd.Timestamp(asof)].sort_values(["ticker", "date"])
@@ -699,6 +846,17 @@ def vcp_base(
 
     그래서 `picks.VCP_DEFECT_NOTE` 는 계속 붙는다. M 축은 여전히 관찰 지표이고 선정에
     쓰이지 않는다 (`docs/06` §6.1).
+
+    Args:
+        close: 조정 종가 시계열 (시간 오름차순). 결측은 버린다.
+        volume: 거래량 시계열 (같은 순서). 최근 10일·50일 평균만 본다.
+        left: 피벗 판정의 왼쪽 봉 수.
+        right: 피벗 판정의 오른쪽 봉 수.
+        max_cons: 볼 최근 수축의 최대 개수.
+
+    Returns:
+        수축 ≥ 2 · 수축폭 단조 감소 · 거래량 dry-up · 종가 ≥ 마지막 수축 저점을 모두
+        만족하면 True.
     """
     c = close.dropna()
     piv = compress_pivots(find_pivots(c, left=left, right=right))
@@ -717,7 +875,14 @@ def vcp_base(
 
 
 def rs_rating_from_universe(universe_rs_raw: pd.Series) -> pd.Series:
-    """전체 유니버스 RS 원값 → 1~99 백분위 (동률 평균 순위)."""
+    """전체 유니버스 RS 원값 → 1~99 백분위 (동률 평균 순위).
+
+    Args:
+        universe_rs_raw: ticker → RS 원값 (`universe_rs` 출력). 결측은 버린다.
+
+    Returns:
+        ticker → 1~99 로 반올림한 RS 등급.
+    """
     return (xs_pct(universe_rs_raw.dropna(), +1) * 98 + 1).round().clip(1, 99)
 
 
@@ -725,7 +890,18 @@ def rs_rating_from_universe(universe_rs_raw: pd.Series) -> pd.Series:
 
 
 def _trading_dates(store: Store, asof: pd.Timestamp) -> pd.DatetimeIndex:
-    """SPY 달력 — asof 이전 430일 창. 200일 미만이면 달력이 아니다 (조용히 진행하지 않는다)."""
+    """SPY 달력 — asof 이전 430일 창. 200일 미만이면 달력이 아니다 (조용히 진행하지 않는다).
+
+    Args:
+        store: 가격 스토어.
+        asof: 기준일 (창의 끝, 포함).
+
+    Returns:
+        `asof − PRICE_LOOKBACK_DAYS` ~ `asof` 의 SPY 거래일.
+
+    Raises:
+        StoreError: SPY 거래일이 200일 미만일 때.
+    """
     spy = store.close_series(
         "SPY", start=(asof - pd.Timedelta(days=PRICE_LOOKBACK_DAYS)).date(), end=asof.date()
     )
@@ -735,7 +911,19 @@ def _trading_dates(store: Store, asof: pd.Timestamp) -> pd.DatetimeIndex:
 
 
 def universe_rs(store: Store, trading_dates: pd.DatetimeIndex) -> pd.Series:
-    """전체 유니버스의 RS 원값 — 5개 거래일 슬라이스만 읽는다 (45M 행 전체 스캔 아님)."""
+    """전체 유니버스의 RS 원값 — 5개 거래일 슬라이스만 읽는다 (45M 행 전체 스캔 아님).
+
+    Args:
+        store: 가격 스토어.
+        trading_dates: 거래일 달력. 마지막 날이 기준일이다.
+
+    Returns:
+        ticker → `RS_WEIGHTS` 가중 수익률 합 (63·126·189·252 거래일 전 대비 조정 종가).
+        기준일 종가가 없거나 어느 과거 시점 종가가 없는 종목은 빠진다.
+
+    Raises:
+        StoreError: 달력이 253일 미만이거나 슬라이스 질의가 0행일 때.
+    """
     if len(trading_dates) < 253:
         raise StoreError(f"거래일 달력이 {len(trading_dates)}일 — RS(252일) 에 부족하다")
     d0 = trading_dates[-1]
@@ -767,6 +955,18 @@ def universe_rs_cached(
     경로도 쓴다.
     쓰기는 임시 파일 + `os.replace` 다. 백테스트가 테마별 프로세스로 병렬로 도는데 같은 asof 를
     여러 워커가 동시에 만나므로, 직접 쓰면 반쯤 쓰인 parquet 을 다른 워커가 읽을 수 있다.
+
+    Args:
+        store: 가격 스토어 (캐시가 없을 때만 읽는다).
+        trading_dates: `asof` 까지의 거래일 달력.
+        asof: 기준일 (캐시 키).
+        store_end: 스토어 마지막 거래일 (캐시 키).
+
+    Returns:
+        `universe_rs` 와 같은 Series (캐시에서 읽으면 이름이 `rs`).
+
+    Raises:
+        StoreError: 캐시가 없고 `universe_rs` 가 실패할 때.
     """
     fp = code_fingerprint("msa.l4.features")
     path = paths().cache / f"rs_universe_{asof.date()}_{store_end.date()}_{fp}.parquet"
@@ -785,6 +985,14 @@ def _sf1_covered(store: Store, tickers: list[str], asof: pd.Timestamp) -> set[st
 
     재무 질의를 `FUND_LOOKBACK_YEARS` 로 자르기 때문에 "행 0개(none)" 와 "오래됨(stale)" 의 구분은
     하한 없는 이 질의로 센다.
+
+    Args:
+        store: 재무 스토어.
+        tickers: 대상 티커 (비어 있지 않아야 질의가 성립한다).
+        asof: 기준일. `datekey ≤ asof` 인 행만 센다.
+
+    Returns:
+        조건을 만족하는 행이 있는 티커 집합.
     """
     sql = (
         "select distinct ticker from fundamentals where dimension = 'ARQ' and datekey <= ? "
@@ -806,6 +1014,22 @@ def build_features(
     """스토어에서 테마 구성원의 특성 표를 만든다. `asof` 기본 = 스토어 최종일.
 
     티커 메타는 `membership.meta`(배정에 쓴 것) 를 다시 쓴다 — 비어 있을 때만 스토어를 읽는다.
+
+    Args:
+        store: 가격·재무 스토어.
+        theme: 대상 테마.
+        membership: 테마 배정 (폐지 종목 포함).
+        asof: 기준일. 스토어 최종일보다 늦으면 최종일로 자른다. `None` 이면 스토어 최종일.
+        allow_fetch: 참조 상품가를 원천에서 내려받아도 되는가.
+        with_physical: 상품가 탄력성(`price_beta_hist`)을 계산할지. 끄면 그 사실을
+            `inputs_unavailable` 에 적는다.
+
+    Returns:
+        테마의 `FeatureSet`. 최근 `LISTED_WINDOW_TD` 거래일 안에 가격이 없는 구성원은
+        `frame` 에서 빠지고 `universe` 에만 남는다. 상장 구성원이 없으면 `frame` 은 빈 표.
+
+    Raises:
+        StoreError: 구성원이 0개이거나, SPY 달력·RS 유니버스 슬라이스가 부족할 때.
     """
     se = store.store_end()
     store_end = pd.Timestamp(se) if se else pd.Timestamp.today().normalize()

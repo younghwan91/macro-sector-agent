@@ -77,20 +77,51 @@ class ProposalError(RefusedInput, ValueError):
 
 
 def _posix(p: Path | str) -> str:
+    """경로를 `/` 구분자 문자열로. 문자열은 그대로 둔다.
+
+    Args:
+        p: 경로 또는 문자열.
+
+    Returns:
+        `/` 구분 경로 문자열.
+    """
     return p.as_posix() if isinstance(p, Path) else p
 
 
 def _role(plan_role: str) -> Role:
+    """계획의 role → `positions.yaml` 의 role (`anchor`·`torque`).
+
+    Args:
+        plan_role: `PositionPlan.role`.
+
+    Returns:
+        앵커 묶음(anchor·royalty·midstream)이면 `anchor`, 아니면 `torque`.
+    """
     return "anchor" if plan_role in _ANCHOR_ROLES else "torque"
 
 
 def _min_price(*xs: float | None) -> float | None:
+    """None 을 뺀 값 중 가장 낮은 가격.
+
+    Args:
+        *xs: 가격 후보.
+
+    Returns:
+        최솟값, 전부 None 이면 None.
+    """
     vals = [x for x in xs if x is not None]
     return min(vals) if vals else None
 
 
 def _tp_levels(p: PositionPlan) -> list[TpLevel]:
-    """07 §5 의 세 단계. 가격 조건은 "또는" 이므로 먼저 오는(낮은) 쪽을 기계 조건으로 둔다."""
+    """07 §5 의 세 단계. 가격 조건은 "또는" 이므로 먼저 오는(낮은) 쪽을 기계 조건으로 둔다.
+
+    Args:
+        p: 종목 매매계획.
+
+    Returns:
+        `tp1`·`tp2`·`runner` 세 단계 (각 1/3). 러너는 가격이 없다.
+    """
     tp1_cond = f"밸류 P50 회복 또는 +2R (+2R = {p.tp1_price:.2f}" if p.tp1_price is not None else ""
     if p.tp1_p50_price is not None:
         tp1_cond += f", P50 = {p.tp1_p50_price:.2f}"
@@ -113,7 +144,16 @@ def _tp_levels(p: PositionPlan) -> list[TpLevel]:
 
 
 def _note(p: PositionPlan, *, has_snapshot: bool, has_journal: bool) -> str:
-    """사람이 `open` 으로 올리기 전에 채워야 할 것과, 계획서의 맥락(완납 Tier-2·원 role·Tier-1)."""
+    """사람이 `open` 으로 올리기 전에 채워야 할 것과, 계획서의 맥락(완납 Tier-2·원 role·Tier-1).
+
+    Args:
+        p: 종목 매매계획.
+        has_snapshot: 논지 스냅샷 경로가 있는가.
+        has_journal: 저널 항목 경로가 있는가.
+
+    Returns:
+        ` · ` 로 이은 메모 한 줄.
+    """
     todo: list[str] = []
     if not has_snapshot:
         todo.append("thesis_snapshot")
@@ -152,7 +192,22 @@ def position_from_plan(
     thesis_snapshot: str | None = None,
     journal_entry: str | None = None,
 ) -> Position:
-    """계획 한 건 → `status: proposed` 포지션 한 건. `entry_price` 가 없으면 거부."""
+    """계획 한 건 → `status: proposed` 포지션 한 건. `entry_price` 가 없으면 거부.
+
+    Tier-2 는 1단만 체결된 시점(평단 = 진입가, 비중 = 목표 × 1단 비율) 기준으로 적는다.
+
+    Args:
+        p: 종목 매매계획.
+        asof: 제안 날짜 (`opened_at`).
+        thesis_snapshot: 저널 논지 스냅샷 경로.
+        journal_entry: 진입 저널 항목 경로.
+
+    Returns:
+        `status: proposed` 포지션.
+
+    Raises:
+        ProposalError: `entry_price` 가 없거나 0 이하일 때.
+    """
     e = p.entry_price
     if e is None or e <= 0:
         raise ProposalError(
@@ -204,6 +259,18 @@ def proposal_from_portfolio(
 
     `thesis_snapshots`·`journal_entries` 는 테마 → 저널 경로(상대). 모르면 None 으로 남고
     `note` 가 채울 것을 적는다.
+
+    Args:
+        result: L5 실행 결과.
+        asof: 제안 날짜. None 이면 `result.asof`.
+        thesis_snapshots: 테마 → 논지 스냅샷 경로.
+        journal_entries: 테마 → 진입 저널 항목 경로.
+
+    Returns:
+        제안 포지션 파일.
+
+    Raises:
+        ProposalError: 비중 > 0 인 종목 중 `entry_price` 가 없는 것이 있을 때.
     """
     d = asof or result.asof
     # 커밋되는 산출물이라 Path 는 OS 와 무관하게 `/` 로 적는다 (#19).
@@ -226,6 +293,15 @@ def proposal_from_portfolio(
 
 
 def _checklist(pf: PositionsFile, yaml_name: str) -> str:
+    """제안 옆에 두는 마크다운 체크리스트 — 행 요약 표·체결 전 확인·open 절차.
+
+    Args:
+        pf: 제안 포지션 파일.
+        yaml_name: 제안 YAML 파일 이름 (본문에 적는다).
+
+    Returns:
+        마크다운 전문.
+    """
     L = [
         f"# positions 제안 · {pf.asof} — 미체결 · 집행은 사람이 (CLAUDE.md §8)",
         "",
@@ -282,7 +358,18 @@ def _checklist(pf: PositionsFile, yaml_name: str) -> str:
 
 def write_positions_proposal(pf: PositionsFile, out_dir: Path | str) -> Path:
     """`<out_dir>/positions-proposal.yaml` (+ `.md` 체크리스트). `state/positions.yaml` 은 쓰지
-    않는다."""
+    않는다.
+
+    Args:
+        pf: 제안 포지션 파일.
+        out_dir: 스냅샷 디렉터리 (`state/portfolio/<date>/`).
+
+    Returns:
+        쓴 YAML 경로.
+
+    Raises:
+        ProposalError: `out_dir` 가 `state` 이거나 `positions.yaml` 이 있는 디렉터리일 때.
+    """
     d = Path(out_dir)
     if d.name == "state" or (d / "positions.yaml").exists():
         # 제안은 스냅샷 디렉터리(state/portfolio/<date>/)에만 둔다 — 실제 포지션 파일 옆에 두면
@@ -300,7 +387,20 @@ def emit_positions_proposal(
     thesis_snapshots: Mapping[str, Path | str] | None = None,
     journal_entries: Mapping[str, Path | str] | None = None,
 ) -> Path:
-    """`run_portfolio(..., emit_positions=True)` 의 훅 — 제안 생성 + 쓰기."""
+    """`run_portfolio(..., emit_positions=True)` 의 훅 — 제안 생성 + 쓰기.
+
+    Args:
+        result: L5 실행 결과.
+        out_dir: 스냅샷 디렉터리.
+        thesis_snapshots: 테마 → 논지 스냅샷 경로.
+        journal_entries: 테마 → 진입 저널 항목 경로.
+
+    Returns:
+        쓴 YAML 경로.
+
+    Raises:
+        ProposalError: 제안을 만들거나 쓸 수 없을 때.
+    """
     pf = proposal_from_portfolio(
         result, thesis_snapshots=thesis_snapshots, journal_entries=journal_entries
     )

@@ -179,6 +179,10 @@ def count_trials() -> dict[str, int]:
       차 계열에도 1M DSR 칸을 쓴다. 들여다본 칸이므로 센다 (2026-09-06 코드 리뷰).
 
     선언만 세면 **4** 다 — 주 창·12M 의 `X − B3` 셋과 `B0 − B1` 하나 (§4.3). 둘 다 적는다.
+
+    Returns:
+        식의 각 항 · `docs/14` 정산값 · `docs/15` 소계 · 이 구현이 더한 칸 · `declared_only` ·
+        `total` 을 담은 사전.
     """
     b, h, w = len(CANDIDATES), len(HORIZONS), len(WINDOWS)
     levels = b * h * w
@@ -222,6 +226,17 @@ def monthly_mcap(store: Store, tickers: list[str], dates: pd.DatetimeIndex) -> p
     달마다 그 달의 마지막 non-null `prices.mcap` 을 집고, 격자에 맞춘 뒤 **앞으로 채운다**(ffill).
     ffill 이 곧 "`asof` 이하 마지막 non-null" 이다. `Store.latest_mcap()` 은 스토어 전체에서 가장
     최근 값을 집으므로 **PIT 가 아니고 이 경로에서 쓰지 않는다.**
+
+    Args:
+        store: 가격 스토어.
+        tickers: 대상 티커 (중복은 무시, 열은 정렬).
+        dates: 월말 격자.
+
+    Returns:
+        index `dates` × 열 ticker 의 시총 표. 그 달까지 값이 한 번도 없던 칸은 NaN.
+
+    Raises:
+        StoreError: 질의 결과가 0행일 때 (`min_rows=1`).
     """
     sql = (
         "select p.ticker as ticker, last_day(p.date) as m, arg_max(p.mcap, p.date) as mcap "
@@ -242,7 +257,15 @@ def monthly_mcap(store: Store, tickers: list[str], dates: pd.DatetimeIndex) -> p
 
 
 def _order_desc(values: np.ndarray, tickers: np.ndarray) -> np.ndarray:
-    """값 내림차순 → 티커 오름차순 (§2.1 동률 처리). NaN 은 넣기 전에 걸러 낸다."""
+    """값 내림차순 → 티커 오름차순 (§2.1 동률 처리). NaN 은 넣기 전에 걸러 낸다.
+
+    Args:
+        values: 정렬 값 (NaN 없음).
+        tickers: 같은 길이의 티커 배열 (동률 처리용).
+
+    Returns:
+        정렬 순서의 위치 배열.
+    """
     return np.lexsort((tickers, -values))
 
 
@@ -250,7 +273,17 @@ def select_b0(
     tickers: np.ndarray, s_pct: np.ndarray, t_pct: np.ndarray, marginal: np.ndarray
 ) -> barbell.Barbell:
     """B0 — `barbell.classify(scored, top=K)` **그대로**. 규칙의 정본은 `barbell.py` 이고
-    여기서 다시 쓰지 않는다 (§2.2)."""
+    여기서 다시 쓰지 않는다 (§2.2).
+
+    Args:
+        tickers: 풀의 티커.
+        s_pct: S 축 백분위.
+        t_pct: T 축 백분위.
+        marginal: 한계생산자 0/1 (NaN 은 결측).
+
+    Returns:
+        `K` 종목 바벨 (앵커 1 · 토크 2, 후보가 모자라면 빈자리).
+    """
     scored = pd.DataFrame(
         {
             "s_pct": np.asarray(s_pct, dtype=float),
@@ -266,21 +299,44 @@ def select_b0(
 
 def select_b1(tickers: np.ndarray, mcap: np.ndarray) -> list[str]:
     """B1 — PIT 시총 상위 K. `mcap` 이 없는 종목은 **풀에서 빠지고 사유별로 센다** (§2.2).
-    결측을 0 이나 대용값으로 메우지 않는다."""
+    결측을 0 이나 대용값으로 메우지 않는다.
+
+    Args:
+        tickers: 풀의 티커.
+        mcap: 같은 길이의 PIT 시총 (NaN 은 풀에서 뺀다).
+
+    Returns:
+        시총 내림차순(동률은 티커 오름차순) 상위 `K` 티커. 풀이 작으면 더 적다.
+    """
     ok = ~np.isnan(mcap)
     tk, v = np.asarray(tickers)[ok], np.asarray(mcap, dtype=float)[ok]
     return [str(x) for x in tk[_order_desc(v, tk.astype(str))][:K]]
 
 
 def select_b2(tickers: np.ndarray, t_pct: np.ndarray) -> list[str]:
-    """B2 — `t_pct` 상위 K (NaN 제외). `s_pct` 조건도 한계생산자 제외도 없다 (§2.2)."""
+    """B2 — `t_pct` 상위 K (NaN 제외). `s_pct` 조건도 한계생산자 제외도 없다 (§2.2).
+
+    Args:
+        tickers: 풀의 티커.
+        t_pct: 같은 길이의 T 축 백분위 (NaN 은 풀에서 뺀다).
+
+    Returns:
+        `t_pct` 내림차순(동률은 티커 오름차순) 상위 `K` 티커. 풀이 작으면 더 적다.
+    """
     ok = ~np.isnan(t_pct)
     tk, v = np.asarray(tickers)[ok], np.asarray(t_pct, dtype=float)[ok]
     return [str(x) for x in tk[_order_desc(v, tk.astype(str))][:K]]
 
 
 def select_b3(tickers: np.ndarray) -> list[str]:
-    """B3 — 적격 전부. K 를 쓰지 않는다 (§2.2). **주 판정의 기준선**이다 (§2.3)."""
+    """B3 — 적격 전부. K 를 쓰지 않는다 (§2.2). **주 판정의 기준선**이다 (§2.3).
+
+    Args:
+        tickers: 풀의 티커.
+
+    Returns:
+        풀 전부 (입력 순서).
+    """
     return [str(x) for x in np.asarray(tickers)]
 
 
@@ -289,6 +345,16 @@ def select_b3(tickers: np.ndarray) -> list[str]:
 
 @dataclass(frozen=True)
 class ThemeMonthSelection:
+    """`theme_month_selection` 이 내는 테마 하나의 테마-월 긴 표와 계수.
+
+    Attributes:
+        excess: 후보·지평별 테마 EW 초과수익과 선정 수익률.
+        mortality: 관문 지평에서 후보별 선정 종목의 사망률.
+        composition: 관문 지평에서 B0 의 앵커/토크 구성과 빈자리.
+        turnover: 관문 지평에서 후보별 전월 대비 회전율.
+        counts: 테마-월·종목-월 제외와 K 미달 사유 계수.
+    """
+
     excess: pd.DataFrame  # date, theme, candidate, horizon, excess, ret, n_selected, n
     mortality: pd.DataFrame  # date, theme, candidate, horizon, death_rate, n
     composition: pd.DataFrame  # date, theme, n_anchor, n_torque, anchor_share, n_empty_slots
@@ -297,6 +363,11 @@ class ThemeMonthSelection:
 
 
 def _zero_counts() -> dict[str, Any]:
+    """모든 계수 키를 0 으로 채운 빈 계수 사전.
+
+    Returns:
+        테마-월·종목-월 계수, `short_<사유>`, 후보별 K 미달·빈 선정 키가 전부 0 인 사전.
+    """
     z: dict[str, Any] = {
         "theme_months": 0,
         "theme_months_below_min_n": 0,
@@ -323,6 +394,16 @@ def theme_month_selection(
 
     풀 = `eligible` ∧ 그 호라이즌의 전진 수익률 있음 (모듈 docstring 의 선언). `n < min_n` 인
     테마-월은 값을 만들지 않고 센다 (`CLAUDE.md` §2).
+
+    Args:
+        panel: 한 테마의 캐시 특성 패널 (`theme` 열 포함).
+        fwd: 종목 전진 수익률.
+        mcap: 월말 PIT 시총 (date × ticker).
+        horizons: 지평 (개월). 계수·구성·회전율·사망률은 관문 지평에서만 잰다.
+        min_n: 테마-월 풀 최소 종목 수.
+
+    Returns:
+        초과수익 · 사망률 · 구성 · 회전율 표와 계수. 패널이 비면 빈 표와 0 계수.
     """
     empty = pd.DataFrame()
     if panel.empty:
@@ -464,6 +545,13 @@ def pairwise_theme_month(excess: pd.DataFrame) -> pd.DataFrame:
     **차를 테마-월에서 먼저 만들고** 그 뒤에 테마 동일가중 평균한다 — 두 후보가 같은 테마-월에서만
     비교되도록 짝을 맞춘 것이다. 한쪽이 비어 있는 테마-월(예: B0 가 0개)은 차가 NaN 이 되고,
     `_summarize` 의 `n_months_dropped` 로 드러난다.
+
+    Args:
+        excess: 후보별 테마-월 초과수익 긴 표 (`date`·`theme`·`horizon`·`candidate`·`excess`).
+
+    Returns:
+        `date`·`theme`·`horizon`·`excess`(차)·`pair`·`n`(NaN) 열의 긴 표. 입력이 비거나 짝을
+        이룰 후보가 없으면 빈 표.
     """
     if excess.empty:
         return pd.DataFrame()
@@ -490,7 +578,18 @@ def pairwise_theme_month(excess: pd.DataFrame) -> pd.DataFrame:
 def _pbo(
     level_monthly: pd.DataFrame, *, window: str, horizon: int, max_splits: int
 ) -> dict[str, Any]:
-    """CSCV PBO — 열("전략") = **4 후보의 초과수익** (§4.3). S=16, 전수 조합 C(16,8)=12,870."""
+    """CSCV PBO — 열("전략") = **4 후보의 초과수익** (§4.3). S=16, 전수 조합 C(16,8)=12,870.
+
+    Args:
+        level_monthly: 후보별 테마 동일가중 월별 초과수익.
+        window: 창 이름.
+        horizon: 지평 (개월).
+        max_splits: CSCV 분할 수 상한.
+
+    Returns:
+        창·지평·전략·관측 개월 수와 PBO 결과. 시계열이 없거나 후보가 빠졌거나 관측이
+        `PBO_BLOCKS × 2` 미만이면 `pbo` 는 NaN 이고 `note` 에 사유.
+    """
     rec: dict[str, Any] = {
         "window": window,
         "horizon": horizon,
@@ -534,7 +633,18 @@ def overfitting_summary(
     *,
     pbo_max_splits: int = PBO_MAX_SPLITS,
 ) -> dict[str, Any]:
-    """DSR(선언 4 · 전 시도) · PBO. **합격 기준이 아니다** (§4.3) — 계산해서 반드시 싣는다."""
+    """DSR(선언 4 · 전 시도) · PBO. **합격 기준이 아니다** (§4.3) — 계산해서 반드시 싣는다.
+
+    Args:
+        level_monthly: 후보별 테마 동일가중 월별 초과수익 (`partition` 열 포함).
+        pair_monthly: 짝별 테마 동일가중 월별 차.
+        trials: `count_trials()` 결과.
+        pbo_max_splits: CSCV 분할 수 상한.
+
+    Returns:
+        `trials`·임계·`dsr`(창·계열·이름·지평별, 값이 없는 칸은 빠진다)·`pbo`(창 × 1M·12M)·
+        `note` 사전.
+    """
     out: dict[str, Any] = {
         "trials": trials,
         "dsr_threshold": DSR_THRESHOLD,
@@ -602,7 +712,17 @@ def _call(lo: float, hi: float, better: str, worse: str) -> str:
 
     CI 경계가 NaN 이면 (`block_bootstrap_mean` 이 비중첩 관측 4개 미만에서 NaN 을 낸다)
     "0 을 포함한다" 가 아니라 **재지 못했다** 이다 — `indistinguishable` 로 접으면 못 잰 칸이
-    잰 칸으로 계상되어 `nobody_beats_b3` 가 켜진다 (`CLAUDE.md` §2)."""
+    잰 칸으로 계상되어 `nobody_beats_b3` 가 켜진다 (`CLAUDE.md` §2).
+
+    Args:
+        lo: CI 하한.
+        hi: CI 상한.
+        better: 하한 > 0 일 때 돌려줄 판정.
+        worse: 상한 < 0 일 때 돌려줄 판정.
+
+    Returns:
+        `better` · `worse` · `"indistinguishable"` · `"undetermined"`(경계가 NaN) 중 하나.
+    """
     if pd.isna(lo) or pd.isna(hi):
         return "undetermined"
     if lo > 0:
@@ -613,7 +733,15 @@ def _call(lo: float, hi: float, better: str, worse: str) -> str:
 
 
 def _cell(summ: pd.DataFrame, **where: Any) -> pd.Series | None:
-    """요약 표에서 정확히 한 칸. 없으면 None (그 칸을 재지 않았다는 뜻)."""
+    """요약 표에서 정확히 한 칸. 없으면 None (그 칸을 재지 않았다는 뜻).
+
+    Args:
+        summ: 요약 표.
+        **where: 열 이름 → 일치해야 할 값.
+
+    Returns:
+        조건을 만족하는 첫 행, 또는 `None` (표가 비었거나 열이 없거나 행이 없을 때).
+    """
     if summ.empty or any(k not in summ.columns for k in where):
         return None
     m = pd.Series(True, index=summ.index)
@@ -626,7 +754,17 @@ def _cell(summ: pd.DataFrame, **where: Any) -> pd.Series | None:
 def verdict(
     level_summary: pd.DataFrame, pair_summary: pd.DataFrame, overfit: dict[str, Any]
 ) -> dict[str, Any]:
-    """`docs/15` §4.1 · §4.2 의 표를 그대로 코드로. 기준선은 B3 이고 관문은 차의 CI 하한이다."""
+    """`docs/15` §4.1 · §4.2 의 표를 그대로 코드로. 기준선은 B3 이고 관문은 차의 CI 하한이다.
+
+    Args:
+        level_summary: 후보별 초과수익 요약 표.
+        pair_summary: 짝별 차 요약 표.
+        overfit: `overfitting_summary` 결과.
+
+    Returns:
+        규칙 문구 · 후보별 수준 · 주 판정(`X − B3`) · `beating_b3` · `nobody_beats_b3`(전 쌍을
+        잰 경우에만 참) · 부 판정 · DSR·PBO(관문 밖) · §5 조치 표를 담은 사전.
+    """
     out: dict[str, Any] = {
         "preregistration": "docs/15-l4-selection-structure-preregistration.md",
         "k": K,
@@ -754,6 +892,24 @@ def verdict(
 
 @dataclass(frozen=True)
 class L4StructureResult:
+    """L4 선정 구조 비교 산출 묶음 — `write_outputs` 가 파일로 쓰는 것 전부.
+
+    Attributes:
+        theme_month: 관문 지평의 후보별 테마-월 초과수익 원시.
+        level_monthly: 후보별 테마 동일가중 월별 초과수익.
+        level_summary: 후보별 초과수익 요약.
+        pair_monthly: 짝별 월별 차.
+        pair_summary: 짝별 차 요약.
+        mortality_summary: 후보별 사망률 요약.
+        turnover_summary: 후보별 회전율 요약.
+        composition: B0 의 테마-월 앵커/토크 구성.
+        overfitting: DSR·PBO 정산.
+        verdict: §4 판정.
+        exclusions: 제외·K 미달 계수.
+        meta: 실행 설정·선언값·한계.
+        out_dir: 저장 디렉터리. 저장하지 않았으면 `None`.
+    """
+
     theme_month: pd.DataFrame
     level_monthly: pd.DataFrame
     level_summary: pd.DataFrame
@@ -777,7 +933,18 @@ def run_structures_frames(
     horizons: tuple[int, ...] = HORIZONS,
     pbo_max_splits: int = PBO_MAX_SPLITS,
 ) -> L4StructureResult:
-    """이미 만들어진 패널·전진 수익률·PIT 시총으로 §2~§4 를 돈다 (스토어 불필요 — 테스트 공용)."""
+    """이미 만들어진 패널·전진 수익률·PIT 시총으로 §2~§4 를 돈다 (스토어 불필요 — 테스트 공용).
+
+    Args:
+        panel: 전 테마 캐시 특성 패널 (`theme` 열 포함).
+        fwd: 종목 전진 수익률 (1M 과 `horizons` 를 모두 담아야 한다).
+        mcap: 월말 PIT 시총 (date × ticker).
+        horizons: 판정 지평. 1M 은 PBO 입력으로 더해진다.
+        pbo_max_splits: CSCV 분할 수 상한.
+
+    Returns:
+        `out_dir` 가 없는 `L4StructureResult`.
+    """
     hs = (PBO_HORIZON, *horizons)
     ex_parts: list[pd.DataFrame] = []
     mo_parts: list[pd.DataFrame] = []
@@ -877,6 +1044,12 @@ def run_structures_frames(
 
 
 def _extra(g: pd.DataFrame, rec: dict[str, Any]) -> None:
+    """요약 한 칸에 평균 테마 수·평균 종목 수를 덧붙인다 (`_summarize` 의 추가 열 콜백).
+
+    Args:
+        g: 그 칸의 월별 시계열 (`n_themes`·`n_mean` 열).
+        rec: 채울 요약 레코드. 제자리에서 고친다. 시계열이 비면 NaN.
+    """
     rec["mean_n_themes"] = float(g["n_themes"].mean()) if len(g) else float("nan")
     rec["mean_n_stocks"] = float(g["n_mean"].mean()) if len(g) else float("nan")
 
@@ -885,10 +1058,29 @@ def _extra(g: pd.DataFrame, rec: dict[str, Any]) -> None:
 
 
 def _pct(x: Any, w: int = 7, p: int = 2) -> str:
+    """비율을 백분율(%p) 칸으로 맞춘다.
+
+    Args:
+        x: 소수 비율. `None`·NaN 은 결측.
+        w: 칸 폭.
+        p: 소수 자릿수.
+
+    Returns:
+        `msa.fmt.num` 으로 맞춘 문자열 (결측은 그 함수의 결측 표기).
+    """
     return _fmt(float(x) * 100.0 if x is not None and pd.notna(x) else float("nan"), w, p)
 
 
 def render_report(res: L4StructureResult) -> str:
+    """L4 선정 구조 비교의 사람용 리포트 (`report.txt`).
+
+    Args:
+        res: 구조 비교 결과.
+
+    Returns:
+        주·부 판정 머리와 [1]~[6] 표·한계를 줄바꿈으로 이은 텍스트. §5 조치 문구는 스모크가
+        아니고 판정 불가한 쌍이 없을 때만 붙는다.
+    """
     m, v = res.meta, res.verdict
     L: list[str] = []
     L.append("L4 선정 구조 비교 — docs/15 사전 등록의 집행.")
@@ -976,6 +1168,14 @@ def render_report(res: L4StructureResult) -> str:
 
 
 def _level_table(res: L4StructureResult) -> list[str]:
+    """[1] 후보별 초과수익 수준 표와 후보 설명.
+
+    Args:
+        res: 구조 비교 결과.
+
+    Returns:
+        리포트 줄 목록. 요약이 비면 머리줄과 `—`.
+    """
     out = [
         "[1] 후보별 테마 EW 지수 초과수익 (수준) — 판정은 [2] 의 차로 한다",
         f"{'window':<8}{'h':>3} {'cand':<5}{'N':>5}{'N_eff':>7}{'mean%p':>9}{'ci_lo':>9}"
@@ -998,6 +1198,14 @@ def _level_table(res: L4StructureResult) -> list[str]:
 
 
 def _pair_table(res: L4StructureResult) -> list[str]:
+    """[2] 짝별 차 표 — 판정의 근거.
+
+    Args:
+        res: 구조 비교 결과.
+
+    Returns:
+        리포트 줄 목록. 요약이 비면 머리줄과 `—`.
+    """
     out = [
         "[2] 차 (X − Y) — 테마-월에서 차를 만들고 테마 동일가중 평균. **여기가 판정이다**",
         f"{'window':<8}{'h':>3} {'pair':<8}{'N':>5}{'drop':>5}{'N_eff':>7}{'mean%p':>9}"
@@ -1019,6 +1227,14 @@ def _pair_table(res: L4StructureResult) -> list[str]:
 
 
 def _secondary_table(res: L4StructureResult) -> list[str]:
+    """[3] 부차 표 — 사망률 · 회전율 · B0 구성. 비어 있는 부분은 빠진다.
+
+    Args:
+        res: 구조 비교 결과.
+
+    Returns:
+        리포트 줄 목록.
+    """
     out = ["[3] 부차 — 사망률 · 회전율 · B0 앵커/토크 구성 (판정에 들어가지 않는다, docs/15 §3.3)"]
     mo = res.mortality_summary
     if not mo.empty:
@@ -1052,6 +1268,14 @@ def _secondary_table(res: L4StructureResult) -> list[str]:
 
 
 def _overfit_lines(res: L4StructureResult) -> list[str]:
+    """[4] 과최적화 정산 — 시도 수 · 주 창 12M DSR · PBO.
+
+    Args:
+        res: 구조 비교 결과.
+
+    Returns:
+        리포트 줄 목록.
+    """
     t = res.overfitting["trials"]
     out = ["[4] 과최적화 정산 (docs/15 §4.3) — **합격 기준에 들어가지 않는다**"]
     out.append(
@@ -1091,6 +1315,14 @@ def _overfit_lines(res: L4StructureResult) -> list[str]:
 
 
 def _exclusion_lines(res: L4StructureResult) -> list[str]:
+    """[5] 제외 요약 — 테마-월 · 종목-월 · 후보별 K 미달 · 사유 · 전진 수익률 제외.
+
+    Args:
+        res: 구조 비교 결과.
+
+    Returns:
+        리포트 줄 목록.
+    """
     t = res.exclusions.get("totals", {})
     out = ["[5] 제외 (CLAUDE.md §2 · docs/15 §2.1) — 전문은 exclusions.json"]
     if t:
@@ -1129,6 +1361,14 @@ def _exclusion_lines(res: L4StructureResult) -> list[str]:
 
 
 def _limitation_lines(res: L4StructureResult) -> list[str]:
+    """[6] 한계 — `meta.limitations` 를 그대로 늘어놓는다.
+
+    Args:
+        res: 구조 비교 결과.
+
+    Returns:
+        리포트 줄 목록.
+    """
     out = ["[6] 이 검정이 못 재는 것 (docs/15 §6) — 결과를 운용 성과로 옮겨 적지 않는다"]
     for line in res.meta.get("limitations", []):
         out.append(f"  - {line}")
@@ -1143,6 +1383,15 @@ _ORDER = {
 
 
 def _sorted(df: pd.DataFrame, key: str) -> pd.DataFrame:
+    """요약 표를 창 → 지평 → `key` 순으로 정렬한다 (창·후보·짝은 선언 순서, 모르는 값은 뒤).
+
+    Args:
+        df: `window`·`horizon`·`key` 열을 가진 요약 표.
+        key: 세 번째 정렬 열 (`candidate` 또는 `pair`).
+
+    Returns:
+        정렬된 표.
+    """
     return df.sort_values(
         ["window", "horizon", key],
         key=lambda c: c.map(lambda x: _ORDER.get(x, 99)) if c.name in ("window", key) else c,
@@ -1168,6 +1417,24 @@ def run_structures(
     캐시는 `state/backtests/l4/<store_end>/cache/` (§7 "같은 캐시를 재사용한다"). 캐시가 있으면
     `build_features` 는 한 번도 불리지 않는다. `themes_filter`·`max_months` 는 **스모크 전용**이며
     주면 산출물이 `-smoke` 로 갈리고 판정에 `smoke` 표시가 붙는다.
+
+    Args:
+        out_root: 저장 루트. `None` 이면 `paths().backtests_l4_structures`.
+        cache_root: 패널 캐시 루트. `None` 이면 `paths().backtests_l4`.
+        write: True 면 `<root>/<store_end>[-smoke]/` 에 산출물을 쓴다.
+        force: True 면 공유 패널 캐시를 지우고 다시 만든다. 스모크에서는 경고만 남기고 무시한다.
+        jobs: 테마 단위 병렬 프로세스 수. `None` 이면 `default_jobs()`.
+        themes_filter: 스모크 전용 — 이 테마들만.
+        max_months: 스모크 전용 — 격자 마지막 N 개월만.
+        progress: True 면 RS 캐시·테마 패널 진행 상황을 INFO 로그로 남긴다.
+
+    Returns:
+        구조 비교 결과. 저장했으면 `out_dir` 가 채워진다.
+
+    Raises:
+        BacktestStoreRefused: 스토어가 생존 편향 없는 스토어가 아닐 때.
+        StoreError: `--themes` 로 남은 테마가 0개이거나 패널이 비었을 때, 또는 스토어 질의가
+            실패할 때.
     """
     p = paths()
     require_backtest_store(p.duckdb)
@@ -1275,6 +1542,15 @@ def run_structures(
 
 
 def write_outputs(res: L4StructureResult, out_dir: Path) -> Path:
+    """구조 비교 산출물을 쓴다 — report·verdict·overfitting·exclusions·meta, 요약·시계열 CSV.
+
+    Args:
+        res: 구조 비교 결과.
+        out_dir: 저장 디렉터리.
+
+    Returns:
+        `write_snapshot` 이 돌려준 실제 저장 디렉터리.
+    """
     d = write_snapshot(
         out_dir,
         frames={},

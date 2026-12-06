@@ -27,6 +27,17 @@ def find_pivots(close: pd.Series, left: int = 3, right: int = 3) -> list[Pivot]:
 
     pivot high: close[t] is max in [t-left .. t+right]
     pivot low : close[t] is min in [t-left .. t+right]
+
+    양 끝 `left`·`right` 개 구간은 창이 다 차지 않아 보지 않는다. 창이 평평하면 한 시점이
+    고점이자 저점으로 둘 다 들어갈 수 있다.
+
+    Args:
+        close: 종가(또는 지수 레벨) 시계열. 인덱스 오름차순을 전제한다.
+        left: 왼쪽 비교 창 길이 (관측 수).
+        right: 오른쪽 비교 창 길이 (관측 수).
+
+    Returns:
+        `(시점, "H" 또는 "L", 값)` 튜플 목록, 시점 오름차순.
     """
     n = len(close)
     vals = close.to_numpy(dtype=float)
@@ -43,7 +54,16 @@ def find_pivots(close: pd.Series, left: int = 3, right: int = 3) -> list[Pivot]:
 
 
 def compress_pivots(pivots: list[Pivot]) -> list[Pivot]:
-    """연속된 같은 타입(H 연속, L 연속)은 H 는 더 높은 것, L 은 더 낮은 것만 남긴다 → H/L/H/L…"""
+    """연속된 같은 타입(H 연속, L 연속)은 H 는 더 높은 것, L 은 더 낮은 것만 남긴다 → H/L/H/L…
+
+    값이 같으면 뒤의 것을 남긴다.
+
+    Args:
+        pivots: `find_pivots` 의 결과 (시점 오름차순).
+
+    Returns:
+        H 와 L 이 번갈아 나오는 피벗 목록. 입력이 비면 빈 리스트.
+    """
     if not pivots:
         return []
     out = [pivots[0]]
@@ -59,7 +79,19 @@ def compress_pivots(pivots: list[Pivot]) -> list[Pivot]:
 def build_contractions(
     pivots: list[Pivot], ref_level: float, tol: float = 0.1, max_drop_from_ref: float = 0.60
 ) -> list[dict[str, Any]]:
-    """H→L 쌍을 수축으로 만든다. H 가 `ref_level` 근처(tol 이내)일 때만 인정한다."""
+    """H→L 쌍을 수축으로 만든다. H 가 `ref_level` 근처(tol 이내)일 때만 인정한다.
+
+    Args:
+        pivots: 압축된 피벗 목록 (`compress_pivots` 결과, 시점 오름차순).
+        ref_level: 기준 레벨. H 가 `ref_level * (1 - tol)` 미만이면 버린다.
+        tol: 기준 레벨 대비 허용 하락 비율 (0.1 = 10%).
+        max_drop_from_ref: L 이 `ref_level * (1 - max_drop_from_ref)` 미만이면
+            `warning="TOO_DEEP"` 을 붙인다 (버리지는 않는다).
+
+    Returns:
+        수축 기록 목록. 각 dict 는 `peak_t`·`peak`·`trough_t`·`trough`·`depth`
+        (= (peak − trough) / peak) 와, 너무 깊으면 `warning` 키를 가진다.
+    """
     cons: list[dict[str, Any]] = []
     for i in range(len(pivots) - 1):
         t1, typ1, p1 = pivots[i]

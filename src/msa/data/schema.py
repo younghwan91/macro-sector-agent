@@ -155,7 +155,13 @@ STORE_META_TABLE = "store_meta"
 
 
 def create_tables(con: Any, *, with_meta: bool) -> None:
-    """빈 테이블을 `STORE_SCHEMA` 그대로 만든다. `with_meta` 면 `store_meta` 도."""
+    """빈 테이블을 `STORE_SCHEMA` 그대로 만든다. `with_meta` 면 `store_meta` 도.
+
+    Args:
+        con: DuckDB 연결(`execute` 를 가진 객체). 테이블이 이미 있으면 DuckDB 오류가 그대로
+            올라온다.
+        with_meta: 참이면 `store_meta(key VARCHAR, value VARCHAR)` 테이블도 만든다.
+    """
     for table, cols in STORE_SCHEMA.items():
         body = ", ".join(f'"{c}" {t}' for c, t in cols)
         con.execute(f"create table {table} ({body})")

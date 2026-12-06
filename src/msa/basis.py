@@ -51,7 +51,16 @@ __all__ = [
 
 @dataclass(frozen=True)
 class Citation:
-    """외부 1차 출처. `quote` 는 **원문 그대로**, `match` 는 값이 왜 그 값인지."""
+    """외부 1차 출처. `quote` 는 **원문 그대로**, `match` 는 값이 왜 그 값인지.
+
+    Attributes:
+        source: 출처 이름.
+        url: 원문 URL.
+        quote: 원문 인용 그대로.
+        match: 인용과 값의 대조 설명.
+        exact: 인용의 값과 우리 값이 정확히 같은가.
+        verified: 원문에서 인용을 확인한 날. 비면 대조 안 함.
+    """
 
     source: str
     url: str
@@ -68,7 +77,12 @@ class Citation:
 
 @dataclass(frozen=True)
 class Derived:
-    """다른 선언값에서 산술로 나온 값 — 새 자유도가 아니다."""
+    """다른 선언값에서 산술로 나온 값 — 새 자유도가 아니다.
+
+    Attributes:
+        frm: 이 값이 나온 선언값 (이름·식).
+        why: 산술 관계 설명.
+    """
 
     frm: str
     why: str
@@ -76,7 +90,12 @@ class Derived:
 
 @dataclass(frozen=True)
 class NoBasis:
-    """근거가 없다. **찾아봤고 없었다**는 기록이지 미완료 표시가 아니다."""
+    """근거가 없다. **찾아봤고 없었다**는 기록이지 미완료 표시가 아니다.
+
+    Attributes:
+        note: 찾아본 내용과 결과.
+        searched: 찾아본 날. 비면 아직 조사 안 함.
+    """
 
     note: str
     #: 찾아본 날. 안 찾아본 것과 찾아도 없는 것은 다르다.
@@ -88,7 +107,15 @@ Basis = Citation | Derived | NoBasis
 
 @dataclass(frozen=True)
 class Entry:
-    """근거 한 건 — 어느 상수의, 어떤 값에 대한, 무슨 근거인가."""
+    """근거 한 건 — 어느 상수의, 어떤 값에 대한, 무슨 근거인가.
+
+    Attributes:
+        module: 상수가 사는 모듈 (점 표기).
+        value: 레지스트리가 적은 값 — 살아 있는 값과 같아야 한다.
+        basis: 근거 (`Citation`·`Derived`·`NoBasis`).
+        role: 이 상수가 실제로 하는 일.
+        tags: 판별 태그 (`hard`·`gate`·`off`).
+    """
 
     module: str
     value: Any
@@ -102,7 +129,19 @@ class Entry:
 
 
 def live_value(module: str, name: str) -> Any:
-    """살아 있는 상수 값 — 레지스트리가 적은 값과 대조하기 위한 것."""
+    """살아 있는 상수 값 — 레지스트리가 적은 값과 대조하기 위한 것.
+
+    Args:
+        module: 모듈 이름 (점 표기). 임포트한다.
+        name: 상수 이름.
+
+    Returns:
+        모듈의 그 속성 값.
+
+    Raises:
+        ImportError: 모듈을 임포트하지 못했을 때.
+        AttributeError: 모듈에 그 이름이 없을 때.
+    """
     return getattr(importlib.import_module(module), name)
 
 
@@ -591,11 +630,23 @@ BASES: dict[str, Entry] = {
 
 
 def resolve(name: str) -> Entry | None:
+    """상수 이름으로 근거 항목을 찾는다.
+
+    Args:
+        name: 상수 이름 (대소문자 그대로).
+
+    Returns:
+        근거 항목, 등록되지 않았으면 None.
+    """
     return BASES.get(name)
 
 
 def missing() -> tuple[str, ...]:
-    """근거 항목이 없는 필터 상수 — 테스트가 이것이 비어 있기를 요구한다."""
+    """근거 항목이 없는 필터 상수 — 테스트가 이것이 비어 있기를 요구한다.
+
+    Returns:
+        `FILTER_CONSTANTS` 중 `BASES` 에 없는 이름 (정렬).
+    """
     return tuple(sorted(n for n in FILTER_CONSTANTS if n not in BASES))
 
 
@@ -658,7 +709,14 @@ FILTER_CONSTANTS: tuple[str, ...] = (
 
 
 def render(name: str) -> str:
-    """상수 하나의 근거 — `msa ops why <NAME>` 이 그대로 찍는다."""
+    """상수 하나의 근거 — `msa ops why <NAME>` 이 그대로 찍는다.
+
+    Args:
+        name: 상수 이름.
+
+    Returns:
+        여러 줄 텍스트. 등록되지 않은 이름이면 안내 한 줄 (비슷한 이름 포함).
+    """
     e = resolve(name)
     if e is None:
         near = [n for n in FILTER_CONSTANTS if name.upper() in n]
@@ -685,7 +743,14 @@ def render(name: str) -> str:
 
 
 def render_table() -> str:
-    """전체 현황 — 무엇이 인용이고 무엇이 근거 없는지 한 화면에."""
+    """전체 현황 — 무엇이 인용이고 무엇이 근거 없는지 한 화면에.
+
+    Returns:
+        머리 줄과 `FILTER_CONSTANTS` 각각의 한 줄 요약 표 텍스트.
+
+    Raises:
+        KeyError: `FILTER_CONSTANTS` 에 있는 이름이 `BASES` 에 없을 때.
+    """
     rows, counts = [], {"인용": 0, "유도": 0, "근거없음": 0, "미조사": 0}
     for name in FILTER_CONSTANTS:
         e = BASES[name]
@@ -717,6 +782,9 @@ def weakest_links() -> tuple[str, ...]:
     아니지만(§1 후자 절), **자르는 값이 근거가 없는 것**과 표시만 하는 값이 그런 것은 무게가
     다르다. 2026-08-27 조사에서 나온 지적이기도 하다 — 확신도 산식이 근거 있는 항과 없는 항을
     똑같이 더하면, 근거의 강도를 실제보다 높게 보게 된다.
+
+    Returns:
+        `NoBasis` 이면서 `hard`·`gate` 태그가 붙은 상수 이름 (`BASES` 순서).
     """
     return tuple(
         n

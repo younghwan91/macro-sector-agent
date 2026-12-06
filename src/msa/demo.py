@@ -45,6 +45,15 @@ Path_ = Callable[[np.ndarray], np.ndarray]
 
 @dataclass(frozen=True)
 class Story:
+    """합성 테마 하나의 이야기 — 테마 정의와 공통 로그 수준 경로.
+
+    Attributes:
+        id: 테마 id (`themes.yaml` 의 `id`).
+        name_ko: 테마 한국어 이름.
+        cycle_class: 사이클 분류 (`docs/01`).
+        level: 경과 연수 배열 → 테마 공통 로그 수준 배열.
+    """
+
     id: str
     name_ko: str
     cycle_class: str
@@ -77,6 +86,15 @@ STORIES: tuple[Story, ...] = (
 
 
 def _theme_record(i: int, s: Story) -> dict[str, Any]:
+    """합성 테마 하나의 `themes.yaml` 레코드를 만든다.
+
+    Args:
+        i: 테마 순번 — 합성 산업 이름(`Synthetic Industry {i}`)에 쓴다.
+        s: 테마 이야기.
+
+    Returns:
+        `themes.yaml` 의 테마 항목 dict.
+    """
     return {
         "id": s.id,
         "name_ko": s.name_ko,
@@ -96,6 +114,22 @@ def _theme_record(i: int, s: Story) -> dict[str, Any]:
 def _quarter_row(
     tk: str, q: pd.Timestamp, lvl: float, up: bool, j: int, shares: float
 ) -> dict[str, Any]:
+    """합성 종목의 분기(ARQ) 재무 행 하나를 만든다.
+
+    `datekey` 는 분기말 40일 뒤다 (PIT 공시일 흉내). `j == 0` 은 부채 과다,
+    `j == 1` 은 현금 부족·영업 적자로 만들어 하드 제외 예시가 되게 한다.
+
+    Args:
+        tk: 티커.
+        q: 분기말 날짜 (`calendardate`).
+        lvl: 테마 수준 배수 (`exp(로그 수준)`) — 매출에 곱한다.
+        up: 확장기면 True — capex 가 D&A 보다 크다.
+        j: 테마 안 종목 순번.
+        shares: 주식 수.
+
+    Returns:
+        `fundamentals` 스키마 열 이름을 키로 하는 dict (값 단위는 달러).
+    """
     rev = 100e6 * (1 + 0.3 * j) * lvl
     dep = 8e6 * (1 + 0.3 * j)
     capex = dep * (1.6 if up else 0.6)  # 확장기엔 capex > D&A, 침체기엔 < D&A
@@ -155,6 +189,14 @@ def _quarter_row(
 
 
 def _frames() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, list[dict[str, Any]]]:
+    """고정 시드로 합성 스토어의 표 세 개와 테마 레코드를 만든다.
+
+    테마마다 `_PER_THEME` 종목을 영업일 격자(`DEMO_START`~`DEMO_END`)로 만들고, 시장 기준
+    `SPY` 를 덧붙인다.
+
+    Returns:
+        `(tickers, prices, fundamentals, themes)` — 테마는 `themes.yaml` 레코드 목록.
+    """
     rng = np.random.default_rng(_SEED)
     days = pd.bdate_range(DEMO_START, DEMO_END)
     t = np.arange(len(days)) / 252.0
@@ -234,7 +276,16 @@ def _frames() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, list[dict[str, 
 
 
 def build_store(root: Path) -> tuple[Path, Path]:
-    """`root/store.duckdb` 와 `root/state/themes.yaml` 을 만든다 → (스토어, state 디렉터리)."""
+    """`root/store.duckdb` 와 `root/state/themes.yaml` 을 만든다 → (스토어, state 디렉터리).
+
+    기존 `store.duckdb` 는 지우고 새로 만든다. 메타 표에는 `source=synthetic` 을 적는다.
+
+    Args:
+        root: 데모 작업 디렉터리. 없으면 만든다.
+
+    Returns:
+        `(스토어 경로, state 디렉터리)`.
+    """
     import duckdb
 
     from msa.data.schema import STORE_META_TABLE, STORE_SCHEMA, create_tables
@@ -279,7 +330,16 @@ _ENV_KEYS = ("MSA_DUCKDB", "MSA_STATE", "MSA_SHARADAR_RAW", "FRED_API_KEY")
 
 @contextmanager
 def _pointed_at(db: Path, state: Path, raw: Path) -> Iterator[None]:
-    """경로 환경변수를 데모 디렉터리로 돌리고 FRED 키를 숨긴다. 끝나면 사용자 값으로 되돌린다."""
+    """경로 환경변수를 데모 디렉터리로 돌리고 FRED 키를 숨긴다. 끝나면 사용자 값으로 되돌린다.
+
+    Args:
+        db: 합성 스토어 경로 (`MSA_DUCKDB`).
+        state: 데모 산출물 루트 (`MSA_STATE`).
+        raw: 벤더 벌크 경로 (`MSA_SHARADAR_RAW`) — 데모는 없는 경로를 넘긴다.
+
+    Yields:
+        환경변수를 바꾼 동안 한 번.
+    """
     saved = {k: os.environ.get(k) for k in _ENV_KEYS}
     os.environ.pop("FRED_API_KEY", None)
     os.environ.update(
@@ -297,6 +357,14 @@ def _pointed_at(db: Path, state: Path, raw: Path) -> Iterator[None]:
 
 @dataclass(frozen=True)
 class DemoResult:
+    """데모 실행 결과.
+
+    Attributes:
+        digest_md: 합성 배너를 앞에 붙인 다이제스트 마크다운.
+        digest_path: 다이제스트를 쓴 경로. 임시 디렉터리에서 돌았으면 None.
+        exit_code: 일일 파이프라인 종료 코드.
+    """
+
     digest_md: str
     digest_path: Path | None
     exit_code: int
@@ -306,6 +374,12 @@ def run(out: Path | None = None) -> DemoResult:
     """합성 스토어를 만들고 일일 파이프라인을 돌린다.
 
     `out` 이 없으면 임시 디렉터리에서 돌고 끝나면 지운다.
+
+    Args:
+        out: 산출물을 남길 디렉터리. None 이면 임시 디렉터리.
+
+    Returns:
+        데모 실행 결과. 임시 디렉터리에서 돌았으면 `digest_path` 는 None.
     """
     if out is None:
         with tempfile.TemporaryDirectory(prefix="msa-demo-") as tmp:
@@ -315,6 +389,16 @@ def run(out: Path | None = None) -> DemoResult:
 
 
 def _run_in(root: Path) -> DemoResult:
+    """`root` 아래에 합성 스토어를 만들고 환경변수를 돌려 `run_daily` 를 돈다.
+
+    L3 판별·발신·README 갱신·증거 실사는 끈다. 다이제스트는 배너를 붙여 다시 쓴다.
+
+    Args:
+        root: 데모 작업 디렉터리.
+
+    Returns:
+        데모 실행 결과.
+    """
     from msa.pipeline.daily import run_daily
 
     db, state = build_store(root)

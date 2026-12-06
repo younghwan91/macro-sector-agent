@@ -38,6 +38,17 @@ CADENCES = ("monthly", "weekly", "daily", "quarterly")
 
 @dataclass(frozen=True)
 class Job:
+    """케이던스 하나의 예약 작업.
+
+    Attributes:
+        cadence: 케이던스 이름 (`CADENCES` 중 하나).
+        when: cron 5필드.
+        on_calendar: systemd `OnCalendar` 값 (`when` 과 같은 시각).
+        commands: 차례로 돌릴 `msa …` 명령.
+        gate: `msa ops due <gate>` 로 거를 케이던스. 거르지 않으면 None.
+        note: 사람이 읽는 설명 (cron 주석·systemd Description).
+    """
+
     cadence: str
     when: str  # cron 5필드
     on_calendar: str  # systemd OnCalendar — `when` 과 같은 시각
@@ -46,7 +57,14 @@ class Job:
     note: str
 
     def command_chain(self, runner: str) -> str:
-        """`runner msa …` 를 `&&` 로 잇고, 게이트가 있으면 `msa ops due <gate>` 를 앞에 둔다."""
+        """`runner msa …` 를 `&&` 로 잇고, 게이트가 있으면 `msa ops due <gate>` 를 앞에 둔다.
+
+        Args:
+            runner: 명령 앞에 붙일 실행기 (예 `uv run`).
+
+        Returns:
+            셸 명령 한 줄.
+        """
         chain = " && ".join(f"{runner} {c}" for c in self.commands)
         if self.gate:
             chain = f"{runner} msa ops due {self.gate} && {chain}"
@@ -92,7 +110,14 @@ JOBS: tuple[Job, ...] = (
 
 
 def first_business_day(d: date) -> date:
-    """그 달의 첫 평일 (월~금). 공휴일 미고려 — 모듈 docstring 참조."""
+    """그 달의 첫 평일 (월~금). 공휴일 미고려 — 모듈 docstring 참조.
+
+    Args:
+        d: 그 달의 아무 날.
+
+    Returns:
+        그 달 1일 이후 첫 월~금 날짜.
+    """
     x = d.replace(day=1)
     while x.weekday() >= 5:
         x += timedelta(days=1)
@@ -100,6 +125,21 @@ def first_business_day(d: date) -> date:
 
 
 def is_due(cadence: str, today: date) -> bool:
+    """오늘이 그 케이던스를 돌릴 날인가 (`msa ops due`).
+
+    월간은 그 달 첫 평일, 분기는 1·4·7·10월의 첫 평일, 주간은 월요일, 일간은 평일.
+    공휴일은 보지 않는다.
+
+    Args:
+        cadence: 케이던스 이름.
+        today: 판정할 날짜.
+
+    Returns:
+        돌릴 날이면 True.
+
+    Raises:
+        ValueError: `cadence` 가 `CADENCES` 밖일 때.
+    """
     if cadence == "monthly":
         return today == first_business_day(today)
     if cadence == "quarterly":
@@ -119,7 +159,16 @@ PATH_EXECUTABLES: tuple[str, ...] = ("uv", "claude")
 
 
 def job_path(which: Callable[[str], str | None] = shutil.which) -> tuple[str, list[str]]:
-    """(PATH 값, 못 찾은 실행 파일). 만든 순간의 위치를 박는다 — cron 은 `$HOME` 을 펴지 않는다."""
+    """(PATH 값, 못 찾은 실행 파일). 만든 순간의 위치를 박는다 — cron 은 `$HOME` 을 펴지 않는다.
+
+    찾은 실행 파일의 디렉터리를 `BASE_PATH` 앞에 중복 없이 붙인다 (POSIX 구분자).
+
+    Args:
+        which: 실행 파일 이름 → 경로(없으면 None). 테스트용 주입 지점.
+
+    Returns:
+        `(콜론으로 이은 PATH 값, 찾지 못한 실행 파일 이름 목록)`.
+    """
     dirs: list[str] = []
     missing: list[str] = []
     for exe in PATH_EXECUTABLES:
@@ -136,6 +185,14 @@ def job_path(which: Callable[[str], str | None] = shutil.which) -> tuple[str, li
 
 
 def _missing_lines(missing: list[str]) -> list[str]:
+    """찾지 못한 실행 파일마다 무엇이 안 도는지 적은 주석 줄.
+
+    Args:
+        missing: 찾지 못한 실행 파일 이름.
+
+    Returns:
+        `# 경고: …` 줄 목록.
+    """
     return [
         f"# 경고: `{exe}` 를 PATH 에서 찾지 못했다 — "
         + (
@@ -153,6 +210,17 @@ def cron_lines(
     log_dir: str = "state/logs",
     which: Callable[[str], str | None] = shutil.which,
 ) -> str:
+    """crontab 에 붙일 텍스트를 만든다. 설치는 하지 않는다.
+
+    Args:
+        repo: 저장소 루트 (`MSA_REPO`). None 이면 `REPO_ROOT`.
+        runner: 명령 앞에 붙일 실행기.
+        log_dir: 케이던스별 로그를 둘 디렉터리 (저장소 상대).
+        which: 실행 파일 탐색 함수 (`job_path` 에 넘긴다).
+
+    Returns:
+        PATH·환경 줄과 케이던스별 cron 행.
+    """
     root = repo or REPO_ROOT
     path, missing = job_path(which)
     L = [
@@ -181,7 +249,16 @@ def systemd_units(
     runner: str = "uv run",
     which: Callable[[str], str | None] = shutil.which,
 ) -> str:
-    """systemd 타이머 텍스트 (cron 대신 쓸 때). OnCalendar 로 1~3일 + due 게이트는 동일."""
+    """systemd 타이머 텍스트 (cron 대신 쓸 때). OnCalendar 로 1~3일 + due 게이트는 동일.
+
+    Args:
+        repo: 저장소 루트 (`WorkingDirectory`). None 이면 `REPO_ROOT`.
+        runner: 명령 앞에 붙일 실행기.
+        which: 실행 파일 탐색 함수 (`job_path` 에 넘긴다).
+
+    Returns:
+        케이던스별 `.service`·`.timer` 블록 텍스트.
+    """
     root = repo or REPO_ROOT
     path, missing = job_path(which)
     out: list[str] = [

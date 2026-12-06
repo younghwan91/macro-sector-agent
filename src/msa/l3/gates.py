@@ -71,6 +71,16 @@ CONF_TERMS: dict[str, float] = {
 
 @dataclass(frozen=True)
 class AxisVerdicts:
+    """5축 판정 묶음. 값은 전부 `AXIS_VERDICTS` 중 하나여야 한다.
+
+    Attributes:
+        unit_demand: 축 1 — 실물 수요.
+        capital_cycle: 축 2 — 자본 사이클.
+        substitution: 축 3 — 대체.
+        cost_curve: 축 4 — 원가곡선.
+        terminal_risk: 축 5 — 종말 위험(생존).
+    """
+
     unit_demand: str
     capital_cycle: str
     substitution: str
@@ -78,9 +88,19 @@ class AxisVerdicts:
     terminal_risk: str
 
     def as_dict(self) -> dict[str, str]:
+        """축 이름 → 판정.
+
+        Returns:
+            `AXES` 순서의 dict.
+        """
         return {a: getattr(self, a) for a in AXES}
 
     def __post_init__(self) -> None:
+        """판정 어휘를 검사한다.
+
+        Raises:
+            ValueError: 어느 축이든 `AXIS_VERDICTS` 밖의 값일 때.
+        """
         for a in AXES:
             v = getattr(self, a)
             if v not in AXIS_VERDICTS:
@@ -89,7 +109,16 @@ class AxisVerdicts:
 
 @dataclass(frozen=True)
 class ConfidenceInputs:
-    """확신도 규칙의 입력 — 전부 관측값이며 LLM 의 자유 조정이 아니다."""
+    """확신도 규칙의 입력 — 전부 관측값이며 LLM 의 자유 조정이 아니다.
+
+    Attributes:
+        verdicts: 5축 판정.
+        capex_to_da_qtrs_below1: L1 indicators 의 capex/D&A 1 미만 연속 기간(분기).
+        axis4_strong_cycle: referee 가 본 "가격 < P90 현금원가 + 셧다운 발표" 관측.
+        axis5_severe: referee 가 본 축 5 심각 여부.
+        small_sample: 소표본 버킷 (n < min_constituents).
+        short_hist: 자기이력 < 7년.
+    """
 
     verdicts: AxisVerdicts
     capex_to_da_qtrs_below1: float | None  # L1 indicators
@@ -101,6 +130,16 @@ class ConfidenceInputs:
 
 @dataclass(frozen=True)
 class ConfidenceResult:
+    """확신도 계산 결과. 리포트에 적용 항을 그대로 싣는다.
+
+    Attributes:
+        value: 클립·상한을 적용한 최종 확신도(소수 4자리).
+        raw: 클립·상한 전 값(소수 4자리).
+        terms: 적용된 항만의 이름 → 증감.
+        cap: 적용된 상한. 없으면 `None`.
+        notes: 가감 없이 기록만 남긴 사항(적용 불가 축 등).
+    """
+
     value: float
     raw: float  # 클립·상한 전
     terms: dict[str, float]  # 적용된 항만
@@ -109,7 +148,16 @@ class ConfidenceResult:
 
 
 def cycle_confidence(ci: ConfidenceInputs) -> ConfidenceResult:
-    """`docs/04` §4 — base 0.5 ± 해당 항, [0,1] 클립. 축1·축3 death 면 상한 0.35 (§3)."""
+    """`docs/04` §4 — base 0.5 ± 해당 항, [0,1] 클립. 축1·축3 death 면 상한 0.35 (§3).
+
+    적용 불가(`not_applicable`)·`contested` 축은 가감하지 않고 `notes` 에 기록만 한다.
+
+    Args:
+        ci: 관측값 입력.
+
+    Returns:
+        확신도와 적용 항·상한·메모.
+    """
     v = ci.verdicts
     terms: dict[str, float] = {}
     notes: list[str] = []
@@ -178,6 +226,21 @@ ELIGIBILITY_SCOPE = (
 
 @dataclass(frozen=True)
 class GateResult:
+    """하드 게이트 판정 결과.
+
+    Attributes:
+        status: `passed` · `contested` · `rejected`.
+        portfolio_eligible: 포트 편입 가능 여부. "지금 사도 된다" 가 아니다(`ELIGIBILITY_SCOPE`).
+        rule: 적용된 게이트 규칙 서술.
+        path: rejected 일 때 기각 대장 경로(`hard_gate`). 그 밖은 `None`.
+        axis_verdicts: 축 이름 → 판정.
+        reason: 판정 근거 값 서술.
+        referee_ruling: contested 를 다룬 referee 서술 판정.
+        referee_evidence_refs: referee 판정이 인용한 증거 번호.
+        l4_survival_filter: 축 5 의 24M 만기부채/시총 > 0.5 플래그.
+        notes: 판정을 바꾸지 않는 기록(적용 불가 축 등).
+    """
+
     status: str  # passed | contested | rejected
     portfolio_eligible: bool
     rule: str
@@ -190,6 +253,12 @@ class GateResult:
     notes: tuple[str, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
+        """thesis 의 `gate` 블록으로 싣는 dict.
+
+        Returns:
+            필수 키와 `eligibility_scope`. `path`·referee 판정·`l4_survival_filter`·`notes`
+            는 해당할 때만 넣는다.
+        """
         d: dict[str, Any] = {
             "status": self.status,
             "portfolio_eligible": self.portfolio_eligible,
@@ -221,8 +290,24 @@ def apply_gates(
     secular_risk: bool,
     debt_24m_over_half: bool,
 ) -> GateResult:
-    """`docs/04` §3 하드 게이트. `confidence` 는 이미 `cycle_confidence()` 로 계산된 값(상한 "
-    "포함)."""
+    """`docs/04` §3 하드 게이트. `confidence` 는 이미 `cycle_confidence()` 로 계산된 값(상한
+    포함).
+
+    평가 순서는 모듈 docstring 의 1 → 2 → 3 → 3.5 → 5 이고, 처음 걸린 분기에서 끝난다.
+
+    Args:
+        verdicts: 5축 판정.
+        axis1: L1 축 1 입력(contested 여부·보정 전후 판정).
+        confidence: 계산된 확신도.
+        referee_ruling: contested 일 때 referee 의 서술 판정.
+        referee_evidence_refs: 그 판정이 인용한 증거 번호.
+        referee_refs_valid: 인용 번호가 전부 증거 목록에 있는지.
+        secular_risk: 테마가 `secular_risk` 버킷인지.
+        debt_24m_over_half: 축 5 의 24M 만기부채/시총이 0.5 를 넘는지.
+
+    Returns:
+        게이트 결과.
+    """
     a1, a3 = verdicts.unit_demand, verdicts.substitution
     notes: list[str] = []
     # 판정하지 못한 축을 **전부** 센다. 예전에는 축1·축3 에만 note 가 붙어, 5축 중 3축이 적용
@@ -387,7 +472,19 @@ def rejection_row(
     scan_dir: str,
 ) -> dict[str, Any]:
     """`docs/09-operations.md` §4 `state/rejections.yaml` 행 — 키는 `ops.state_files.Rejection` 의
-    필드와 같다 (임포트하지 않고 이름을 맞춘다). `journal`·`r_12m`·`r_24m` 은 M8 이 채운다."""
+    필드와 같다 (임포트하지 않고 이름을 맞춘다). `journal`·`r_12m`·`r_24m` 은 M8 이 채운다.
+
+    Args:
+        theme_id: 테마 id.
+        rejected_at: 기각 날짜.
+        gate: 게이트 결과. `path` 가 없으면 `hard_gate` 로 적는다.
+        cycle_confidence: 확신도.
+        scoreboard_rank: L1 순위.
+        scan_dir: 쓴 스캔의 라벨.
+
+    Returns:
+        기각 대장 한 행.
+    """
     return {
         "theme": theme_id,
         "rejected_at": rejected_at,
@@ -405,6 +502,15 @@ def rejection_row(
 
 @dataclass
 class ContestedCount:
+    """라운드의 contested 집계(`pipeline.count_contested`).
+
+    Attributes:
+        round_contested: 이번 라운드의 contested 테마 수.
+        carried_over: 직전 라운드에서 넘어온 미해소 테마 수.
+        carried_over_themes: 그 테마 id(정렬).
+        round_themes: 이번 라운드의 contested 테마 id(정렬).
+    """
+
     round_contested: int = 0
     carried_over: int = 0
     carried_over_themes: list[str] = field(default_factory=list)

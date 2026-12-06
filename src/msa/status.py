@@ -27,6 +27,7 @@ class Axis1Status(StrEnum):
 
     @property
     def is_ok(self) -> bool:
+        """축 1 값이 계산됐는지 (외부 시계열 또는 폴백) 여부."""
         return self in (Axis1Status.OK_EXTERNAL, Axis1Status.OK_FALLBACK)
 
 

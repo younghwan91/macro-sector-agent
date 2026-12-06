@@ -56,6 +56,13 @@ def l1_series(themes: Iterable[Any] | None = None) -> tuple[str, ...]:
 
     `themes` 가 None 이면 `state/themes.yaml` 을 읽는다 (`msa.themes.load_themes`). 테마 정본을
     읽지 못하면 예외를 그대로 올린다 — 축 1 시리즈가 조용히 빠진 목록을 돌려주지 않는다.
+
+    Args:
+        themes: 테마 객체들(`physical_ref` 속성을 본다). None 이면 테마 정본을 읽는다.
+
+    Returns:
+        `L1_SERIES` 가 앞에 오고 테마 심볼이 뒤따르는 시리즈 id 튜플. 중복은 첫 등장만
+        남긴다.
     """
     if themes is None:
         from msa.themes import load_themes
@@ -70,18 +77,36 @@ def l1_series(themes: Iterable[Any] | None = None) -> tuple[str, ...]:
 
 
 class FredError(MsaError, RuntimeError):
+    """FRED 응답이 비었거나 HTTP 오류이거나 관측이 기대보다 적을 때."""
+
     pass
 
 
 @dataclass(frozen=True)
 class Observation:
+    """FRED 관측 한 행.
+
+    Attributes:
+        date: 관측일.
+        value: 관측값. FRED 결측(`"."`)은 None 으로 남긴다.
+    """
+
     date: date
     value: float | None
 
 
 @dataclass(frozen=True)
 class SeriesMeta:
-    """`/series` 응답의 관심 필드."""
+    """`/series` 응답의 관심 필드.
+
+    Attributes:
+        series_id: FRED 시리즈 id.
+        title: 시리즈 이름.
+        frequency: 주기 약어(`frequency_short`, 예: `M`).
+        units: 단위 약어(`units_short`).
+        last_updated: FRED 가 준 마지막 갱신 시각 문자열 그대로.
+        observation_end: 최신 관측일.
+    """
 
     series_id: str
     title: str
@@ -93,7 +118,18 @@ class SeriesMeta:
 
 @dataclass(frozen=True)
 class LagMeasurement:
-    """§3 표의 `발표지연`·`개정` 열을 채울 실측 결과."""
+    """§3 표의 `발표지연`·`개정` 열을 채울 실측 결과.
+
+    Attributes:
+        series_id: FRED 시리즈 id.
+        as_of: 지연을 잰 기준일.
+        latest_observation: 최신 관측일.
+        lag_days: 기준일 빼기 최신 관측일 (일).
+        frequency: 메타의 주기, 비면 관측 간격으로 추정한 주기.
+        n_observations: 받은 관측 개수.
+        revised: 빈티지 대조로 본 개정 여부. 빈티지를 받지 않았으면 None(미측정).
+        revision_note: 개정 건수와 첫 예시. 개정이 없거나 미측정이면 빈 문자열.
+    """
 
     series_id: str
     as_of: date
@@ -105,6 +141,11 @@ class LagMeasurement:
     revision_note: str = ""
 
     def row(self) -> str:
+        """실측 결과를 사람이 읽는 한 줄로 만든다.
+
+        Returns:
+            최신관측·지연·주기·관측 수·개정(있음/없음/미측정)을 담은 문자열.
+        """
         rev = "미측정" if self.revised is None else ("있음" if self.revised else "없음")
         return (
             f"{self.series_id:<14} 최신관측 {self.latest_observation} · "
@@ -122,6 +163,15 @@ def parse_observations(payload: Mapping[str, Any]) -> list[Observation]:
     FRED 는 결측을 `"."` 로 준다. 이것을 0.0 으로 읽으면 국면 판정이 조용히 틀어지므로
     `None` 으로 남긴다. 응답에 `observations` 키가 없으면 던진다 — 빈 목록을 반환하면
     "데이터가 없다" 와 "요청이 틀렸다" 가 구별되지 않는다.
+
+    Args:
+        payload: `/series/observations` JSON 응답.
+
+    Returns:
+        응답 순서대로의 `Observation` 목록. 결측은 `value=None`.
+
+    Raises:
+        FredError: 응답에 `observations` 키가 없을 때.
     """
     if "observations" not in payload:
         raise FredError(
@@ -137,6 +187,17 @@ def parse_observations(payload: Mapping[str, Any]) -> list[Observation]:
 
 
 def parse_series_meta(payload: Mapping[str, Any]) -> SeriesMeta:
+    """`/series` 응답 → `SeriesMeta` (첫 시리즈만).
+
+    Args:
+        payload: `/series` JSON 응답.
+
+    Returns:
+        `seriess` 첫 항목의 관심 필드.
+
+    Raises:
+        FredError: `seriess` 가 없거나 비었을 때.
+    """
     seriess = payload.get("seriess")
     if not seriess:
         raise FredError(
@@ -159,12 +220,26 @@ def lag_days(latest_observation: date, as_of: date) -> int:
     엄밀히는 "관측 시점과 그 값을 볼 수 있게 된 시점의 차이" 이고, 이 계산은
     **최신 관측이 오늘 이미 발표돼 있다는 가정** 위에 있다. 월간 시리즈에서는
     이 값이 최대 한 주기만큼 과대평가된다.
+
+    Args:
+        latest_observation: 최신 관측일.
+        as_of: 기준일.
+
+    Returns:
+        지연 일수. 관측일이 기준일보다 뒤면 음수다.
     """
     return (as_of - latest_observation).days
 
 
 def infer_frequency(observations: Sequence[Observation]) -> str:
-    """관측 간격의 중앙값으로 주기를 추정한다. 메타의 `frequency` 와 대조용."""
+    """관측 간격의 중앙값으로 주기를 추정한다. 메타의 `frequency` 와 대조용.
+
+    Args:
+        observations: 관측 목록. 순서는 상관없다(날짜로 정렬한다).
+
+    Returns:
+        `D`·`W`·`M`·`Q`·`A` 중 하나. 관측이 3개 미만이면 `unknown`.
+    """
     if len(observations) < 3:
         return "unknown"
     dates = sorted(o.date for o in observations)
@@ -190,6 +265,14 @@ def detect_revision(
     """같은 관측일의 값이 최신본과 과거 빈티지에서 다른지 본다.
 
     다르면 개정이 있다는 뜻이다 (`CPIAUCSL` 은 계절조정 개정이 있다 — `docs/08` §3 각주).
+
+    Args:
+        original: 최신본 관측.
+        vintage: 과거 빈티지 관측. 최신본에 없는 날짜나 결측 값은 건너뛴다.
+        tolerance: 같은 값으로 볼 절대 차이의 상한.
+
+    Returns:
+        (개정 여부, 설명). 설명은 개정 건수와 첫 예시이고, 개정이 없으면 빈 문자열.
     """
     latest = {o.date: o.value for o in original}
     diffs = 0
@@ -206,6 +289,14 @@ def detect_revision(
 
 
 def _as_date(s: str) -> date:
+    """`YYYY-MM-DD` 문자열을 날짜로 바꾼다.
+
+    Args:
+        s: `YYYY-MM-DD` 형식 문자열.
+
+    Returns:
+        해당 날짜.
+    """
     return datetime.strptime(s, "%Y-%m-%d").date()
 
 
@@ -216,19 +307,51 @@ class FredClient:
     """FRED REST 클라이언트. 키가 없으면 생성 시점에 던진다."""
 
     def __init__(self, api_key: str | None = None, *, timeout: float = 30.0) -> None:
+        """키를 정하고 HTTP 클라이언트를 연다.
+
+        Args:
+            api_key: FRED API 키. None 이면 환경변수 `FRED_API_KEY` 를 읽는다.
+            timeout: HTTP 타임아웃 (초).
+
+        Raises:
+            MissingApiKey: `api_key` 가 None 이고 `FRED_API_KEY` 도 비었을 때.
+        """
         self.api_key = api_key if api_key is not None else fred_api_key()
         self._client = httpx.Client(timeout=timeout, base_url=FRED_BASE)
 
     def close(self) -> None:
+        """HTTP 클라이언트를 닫는다."""
         self._client.close()
 
     def __enter__(self) -> FredClient:
+        """컨텍스트 매니저 진입 — 자기 자신을 돌려준다.
+
+        Returns:
+            이 클라이언트.
+        """
         return self
 
     def __exit__(self, *exc: object) -> None:
+        """컨텍스트 매니저 종료 — 클라이언트를 닫는다. 예외는 삼키지 않는다.
+
+        Args:
+            *exc: 예외 타입·값·트레이스백 (쓰지 않는다).
+        """
         self.close()
 
     def _get(self, path: str, **params: Any) -> dict[str, Any]:
+        """키와 `file_type=json` 을 붙여 GET 하고 JSON 을 돌려준다.
+
+        Args:
+            path: `FRED_BASE` 아래 경로 (예: `/series`).
+            **params: 쿼리 파라미터.
+
+        Returns:
+            파싱한 JSON 응답.
+
+        Raises:
+            FredError: HTTP 상태가 400 이상일 때.
+        """
         params.update(api_key=self.api_key, file_type="json")
         r = self._client.get(path, params=params)
         if r.status_code >= 400:
@@ -237,6 +360,17 @@ class FredClient:
         return payload
 
     def series_meta(self, series_id: str) -> SeriesMeta:
+        """`/series` 메타를 받는다.
+
+        Args:
+            series_id: FRED 시리즈 id.
+
+        Returns:
+            시리즈 메타.
+
+        Raises:
+            FredError: HTTP 오류이거나 응답이 비었을 때.
+        """
         return parse_series_meta(self._get("/series", series_id=series_id))
 
     def observations(
@@ -252,6 +386,20 @@ class FredClient:
 
         `realtime` 은 ALFRED 빈티지 조회용 `(realtime_start, realtime_end)` 다.
         지정하면 **그 시점에 보였던 값**을 받는다.
+
+        Args:
+            series_id: FRED 시리즈 id.
+            start: 관측 시작일 (`observation_start`). None 이면 지정하지 않는다.
+            end: 관측 종료일 (`observation_end`). None 이면 지정하지 않는다.
+            realtime: ALFRED `(realtime_start, realtime_end)`. None 이면 최신본.
+            min_obs: 받아야 할 최소 관측 수.
+
+        Returns:
+            관측 목록.
+
+        Raises:
+            FredError: HTTP 오류, 응답에 `observations` 가 없을 때, 관측이 `min_obs`
+                미만일 때.
         """
         params: dict[str, Any] = {"series_id": series_id}
         if start is not None:
@@ -279,6 +427,17 @@ class FredClient:
 
         `vintage_date` 를 주면 그 시점 빈티지를 한 번 더 받아 개정 여부까지 판정한다
         (ALFRED). 주지 않으면 `revised=None` — **모른다는 사실을 값으로 남긴다.**
+
+        Args:
+            series_id: FRED 시리즈 id.
+            as_of: 지연을 잴 기준일. None 이면 오늘.
+            vintage_date: ALFRED 빈티지 날짜(`YYYY-MM-DD`). None 이면 개정을 재지 않는다.
+
+        Returns:
+            한 시리즈의 실측 결과.
+
+        Raises:
+            FredError: 메타·관측 조회가 실패하거나 관측이 하나도 없을 때.
         """
         today = as_of or date.today()
         meta = self.series_meta(series_id)
@@ -310,6 +469,17 @@ class FredClient:
         """시리즈 목록 실측 (기본 = `l1_series()`). 실패한 시리즈는 **삼키지 않고 예외로 올린다.**
 
         존재하지 않는 시리즈를 조용히 건너뛰면 `docs/08` §3 표의 그 행이 영원히 안 채워진다.
+
+        Args:
+            series: 실측할 시리즈 id. None 이면 `l1_series()`.
+            as_of: 지연을 잴 기준일. None 이면 오늘.
+            vintage_date: ALFRED 빈티지 날짜. None 이면 개정을 재지 않는다.
+
+        Returns:
+            시리즈 순서대로의 실측 결과.
+
+        Raises:
+            FredError: 한 시리즈라도 실측이 실패했을 때 (실패 전부를 모아 한 번에).
         """
         if series is None:
             series = l1_series()

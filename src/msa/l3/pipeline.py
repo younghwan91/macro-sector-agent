@@ -70,6 +70,15 @@ EVIDENCE_ROLE_ORDER = ("supply_analyst", "catalyst_analyst", "bear")
 
 @dataclass
 class RoleOutputs:
+    """네 역할의 산출. 앞의 셋은 증거 번호를 전역 번호로 바꾼 뒤의 것이다.
+
+    Attributes:
+        supply: supply_analyst 산출.
+        catalyst: catalyst_analyst 산출.
+        bear: bear 산출.
+        referee: referee 산출(번호 충돌을 재배정한 뒤).
+    """
+
     supply: dict[str, Any]
     catalyst: dict[str, Any]
     bear: dict[str, Any]
@@ -78,6 +87,26 @@ class RoleOutputs:
 
 @dataclass
 class ResearchResult:
+    """한 테마 리서치 실행의 결과 전부.
+
+    Attributes:
+        theme_id: 테마 id.
+        asof: 라운드 식별자 = 쓴 스캔의 날짜. 산출물 디렉터리가 이것으로 묶인다.
+        thesis: 조립한 thesis dict.
+        validation: 스키마 검증 결과.
+        gate: 게이트 결과.
+        confidence: 확신도 결과.
+        diff: 이전 thesis 대비 표류 diff.
+        contested: 라운드 contested 집계.
+        ledger: 역할별 비용 장부.
+        report_md: 사람이 읽는 리포트.
+        roles: 역할 산출.
+        warnings: 실행 중 남긴 경고.
+        out_dir: 산출물을 쓴 디렉터리. 쓰지 않았으면 `None`.
+        thesis_path: 쓴 thesis 파일. 쓰지 않았으면 `None`.
+        decision_date: 판정을 내린 날. 증거의 미래 여부는 이것으로 쟀다.
+    """
+
     theme_id: str
     #: 라운드 식별자 = 쓴 스캔의 날짜. 산출물 디렉터리가 이것으로 묶인다
     #: (`scan`·`research`·`picks` 가 같은 라운드를 공유한다).
@@ -104,7 +133,14 @@ class ResearchResult:
 def merge_evidence(
     outputs: dict[str, dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], dict[str, dict[int, int]]]:
-    """역할별 로컬 번호 → 전역 번호. 반환: (전역 증거 목록, role → {local_id: global_id})."""
+    """역할별 로컬 번호 → 전역 번호. 반환: (전역 증거 목록, role → {local_id: global_id}).
+
+    Args:
+        outputs: 역할 이름 → 산출. `EVIDENCE_ROLE_ORDER` 순서로 1 부터 번호를 매긴다.
+
+    Returns:
+        (`id` 를 전역 번호로, `role` 을 붙인 증거 목록, 역할별 번호 대응표).
+    """
     merged: list[dict[str, Any]] = []
     remap: dict[str, dict[int, int]] = {}
     g = 0
@@ -119,7 +155,15 @@ def merge_evidence(
 
 
 def _remap_ids(obj: Any, m: dict[int, int]) -> Any:
-    """산출 안의 `evidence_ids` 배열을 전역 번호로 바꾼다 (재귀)."""
+    """산출 안의 `evidence_ids` 배열을 전역 번호로 바꾼다 (재귀).
+
+    Args:
+        obj: 역할 산출(또는 그 일부).
+        m: 로컬 번호 → 전역 번호. 대응표에 없는 번호는 그대로 둔다.
+
+    Returns:
+        번호를 바꾼 새 객체. 원본은 바꾸지 않는다.
+    """
     if isinstance(obj, dict):
         out: dict[str, Any] = {}
         for k, v in obj.items():
@@ -138,7 +182,15 @@ REF_KEYS = ("evidence_refs", "referee_evidence_refs")
 
 
 def _remap_refs(obj: Any, m: dict[int, int]) -> Any:
-    """`evidence_refs`·`referee_evidence_refs` 배열의 번호를 바꾼다 (재귀)."""
+    """`evidence_refs`·`referee_evidence_refs` 배열의 번호를 바꾼다 (재귀).
+
+    Args:
+        obj: referee 산출(또는 그 일부).
+        m: 옛 번호 → 새 번호. 대응표에 없는 번호는 그대로 둔다.
+
+    Returns:
+        번호를 바꾼 새 객체. 원본은 바꾸지 않는다.
+    """
     if isinstance(obj, dict):
         out: dict[str, Any] = {}
         for k, v in obj.items():
@@ -159,7 +211,15 @@ DATA_LAG_WARN_DAYS = 7
 
 
 def _days_between(a: str, b: str) -> int | None:
-    """`b - a` 일수. 둘 중 하나라도 못 읽으면 None (조용히 0 으로 만들지 않는다)."""
+    """`b - a` 일수. 둘 중 하나라도 못 읽으면 None (조용히 0 으로 만들지 않는다).
+
+    Args:
+        a: 앞 날짜(ISO).
+        b: 뒤 날짜(ISO).
+
+    Returns:
+        일수, 또는 `None`.
+    """
     from datetime import date as _date
 
     try:
@@ -174,9 +234,26 @@ def _days_between(a: str, b: str) -> int | None:
 def run_roles(
     inputs: ResearchInputs, provider: LLMProvider, ledger: CostLedger
 ) -> tuple[RoleOutputs, list[dict[str, Any]]]:
-    """supply · catalyst · bear 를 병렬로(서로 독립 컨텍스트), referee 는 그 셋을 받아 마지막에."""
+    """supply · catalyst · bear 를 병렬로(서로 독립 컨텍스트), referee 는 그 셋을 받아 마지막에.
+
+    bear 는 스코어를 뺀 `BearInputs` 만 받는다. referee 가 추가한 증거의 번호가 기존 번호와
+    겹치면 뒤로 밀어 재배정하고 referee 자신의 참조에도 반영한다.
+
+    Args:
+        inputs: 리서치 입력.
+        provider: LLM 제공자.
+        ledger: 역할별 호출을 기록할 장부(제자리에서 늘린다).
+
+    Returns:
+        (역할 산출, referee 증거까지 합친 전역 증거 목록).
+
+    Raises:
+        ProviderError: 제공자가 쓸 수 있는 응답을 주지 못했을 때.
+        RoleOutputError: 역할 산출이 `check_role_output` 을 통과하지 못했을 때.
+    """
 
     def call(req: CompletionRequest) -> dict[str, Any]:
+        """요청 하나를 부르고 장부에 싣고 역할 산출 모양을 확인한다."""
         res = provider.complete(req)
         ledger.record(req.role, res)
         obj = res.json()
@@ -229,6 +306,15 @@ def run_roles(
 
 
 def _axis_block(ax: dict[str, Any]) -> dict[str, Any]:
+    """referee 의 축 판정 하나를 thesis 의 축 블록으로 옮긴다.
+
+    Args:
+        ax: referee 산출의 `axes.<축>`.
+
+    Returns:
+        `verdict`·정수 `evidence_refs`·(있으면) `note` 를 앞에 두고 나머지 키를 그대로
+        붙인 dict.
+    """
     out = {
         "verdict": ax.get("verdict"),
         "evidence_refs": [int(x) for x in ax.get("evidence_refs", [])],
@@ -242,7 +328,16 @@ def _axis_block(ax: dict[str, Any]) -> dict[str, Any]:
 
 
 def _scan_evidence(inputs: ResearchInputs, a1: Axis1Inputs, eid: int) -> dict[str, Any]:
-    """가용한 축 1 은 스캔 자체를 증거로 명시한다 — `indicators.csv` 가 출처다."""
+    """가용한 축 1 은 스캔 자체를 증거로 명시한다 — `indicators.csv` 가 출처다.
+
+    Args:
+        inputs: 리서치 입력(스캔 라벨·스캔 날짜).
+        a1: 축 1 입력.
+        eid: 이 증거에 매길 번호.
+
+    Returns:
+        `role="l1_scan"`, 신뢰도 `medium` 의 증거 항목.
+    """
     return {
         "id": eid,
         "claim": (
@@ -265,7 +360,18 @@ def _unit_demand_axis(
     ev_ids: set[int],
 ) -> dict[str, Any]:
     """축 1 블록 — L1 값 그대로. 증거: referee 가 가리킨 것 + (가용하면) 스캔 증거를 덧붙인다
-    (`evidence`·`ev_ids` 를 제자리에서 늘린다)."""
+    (`evidence`·`ev_ids` 를 제자리에서 늘린다).
+
+    Args:
+        inputs: 리서치 입력.
+        ud_in: referee 산출의 `axes.unit_demand`.
+        evidence: 전역 증거 목록. 축 1 이 가용하면 스캔 증거가 덧붙는다.
+        ev_ids: 쓰인 증거 번호. 스캔 증거 번호가 더해진다.
+
+    Returns:
+        thesis 의 `value_trap_axes.unit_demand` 블록. 가용하면 L1 수치를, 아니면
+        `axis1_status` 를 싣는다.
+    """
     a1 = inputs.scorecard.axis1
     refs = [int(x) for x in ud_in.get("evidence_refs", [])]
     if a1.available:
@@ -304,7 +410,19 @@ def _unit_demand_axis(
 def _judge(
     inputs: ResearchInputs, axes_in: dict[str, Any], ev_ids: set[int]
 ) -> tuple[AxisVerdicts, ConfidenceResult, GateResult]:
-    """referee 축 판정 + L1 축1 → 확신도(04 §4) → 게이트(04 §3). 전부 기계적."""
+    """referee 축 판정 + L1 축1 → 확신도(04 §4) → 게이트(04 §3). 전부 기계적.
+
+    Args:
+        inputs: 리서치 입력(스코어카드·축 1).
+        axes_in: referee 산출의 `axes`.
+        ev_ids: 존재하는 증거 번호. referee 판정 인용의 유효성 검사에 쓴다.
+
+    Returns:
+        (5축 판정, 확신도, 게이트 결과).
+
+    Raises:
+        ValueError: 축 판정이 허용 어휘 밖일 때(`AxisVerdicts`).
+    """
     a1 = inputs.scorecard.axis1
     card = inputs.scorecard
     cc = axes_in["cost_curve"]
@@ -349,7 +467,15 @@ _REFEREE_TOP = ("claim", "mechanism", "horizon_months", "triggers", "invalidatio
 
 
 def _check_referee_shape(ref: dict[str, Any]) -> None:
-    """referee 산출의 중첩 구조를 확인한다. 어기면 `ThesisRejected` — 저장하지 않는다."""
+    """referee 산출의 중첩 구조를 확인한다. 어기면 `ThesisRejected` — 저장하지 않는다.
+
+    Args:
+        ref: referee 산출.
+
+    Raises:
+        ThesisRejected: 최상위 필수 키·`triggers`/`invalidations` 배열의 객체·`axes` 의 5축
+            객체·축 2~5 의 `verdict` 중 하나라도 빠졌을 때(`R_REFEREE_MISSING`).
+    """
     r = ValidationResult()
     for k in _REFEREE_TOP:
         if k not in ref:
@@ -383,7 +509,21 @@ def build_thesis(
     *,
     generated_at: str,
 ) -> tuple[dict[str, Any], GateResult, ConfidenceResult]:
-    """referee 산출 + L1 축1 + 게이트/확신도 → thesis dict. 검증은 호출자가 한다."""
+    """referee 산출 + L1 축1 + 게이트/확신도 → thesis dict. 검증은 호출자가 한다.
+
+    Args:
+        inputs: 리서치 입력.
+        roles: 역할 산출.
+        evidence: 전역 증거 목록. 축 1 이 가용하면 스캔 증거가 제자리에서 덧붙는다.
+        generated_at: 판정일. thesis 의 `generated_at`·`inputs.decision_date` 가 된다.
+
+    Returns:
+        (thesis, 게이트 결과, 확신도 결과).
+
+    Raises:
+        ThesisRejected: referee 산출의 중첩 구조가 모자랄 때.
+        ValueError: 축 판정이 허용 어휘 밖일 때.
+    """
     ref = roles.referee
     _check_referee_shape(ref)
     a1 = inputs.scorecard.axis1
@@ -453,7 +593,14 @@ def build_thesis(
 
 
 def _round_status(round_dir: Path) -> dict[str, str]:
-    """한 라운드 디렉터리의 테마 → `gate_result.status` (문자열화). 깨진 파일은 빼고 로그로."""
+    """한 라운드 디렉터리의 테마 → `gate_result.status` (문자열화). 깨진 파일은 빼고 로그로.
+
+    Args:
+        round_dir: 라운드 디렉터리(`state/theses/<date>`).
+
+    Returns:
+        테마 id → 게이트 상태 문자열.
+    """
     out: dict[str, str] = {}
     for p in theses_in(round_dir):
         try:
@@ -468,7 +615,18 @@ def _round_status(round_dir: Path) -> dict[str, str]:
 def count_contested(
     theses_root: Path, asof: str, current_theme: str, current_status: str
 ) -> ContestedCount:
-    """이번 라운드(`asof` 디렉터리)의 contested 수 + 직전 라운드에서 넘어온 미해소 건수."""
+    """이번 라운드(`asof` 디렉터리)의 contested 수 + 직전 라운드에서 넘어온 미해소 건수.
+
+    Args:
+        theses_root: thesis 루트 디렉터리.
+        asof: 이번 라운드 날짜.
+        current_theme: 방금 판정한 테마(아직 디스크에 없을 수 있다).
+        current_status: 그 테마의 게이트 상태. 디스크의 값을 덮는다.
+
+    Returns:
+        이번 라운드 contested 테마와, 직전 라운드에서 contested 였는데 이번 라운드에서 아직
+        판정되지 않았거나 여전히 contested 인 테마.
+    """
     cc = ContestedCount()
     round_status = _round_status(theses_root / asof)
     round_status[current_theme] = current_status
@@ -504,6 +662,25 @@ def render_report(
     ledger: CostLedger,
     provider_name: str,
 ) -> str:
+    """사람이 읽는 리서치 리포트(마크다운).
+
+    게이트·확신도 산출·5축·축 1 수치·논지·bear_case 원문·증거·검증 경고·표류 diff·
+    contested 집계·비용·입력 경고를 이 순서로 싣는다.
+
+    Args:
+        inputs: 리서치 입력.
+        thesis: 조립한 thesis.
+        gate: 게이트 결과.
+        conf: 확신도 결과.
+        val: 스키마 검증 결과. `W_EVIDENCE_STALE` 경고로 증거에 12M+ 표시를 단다.
+        diff: 이전 thesis 대비 diff.
+        cc: contested 집계.
+        ledger: 비용 장부.
+        provider_name: 제공자 이름. `mock`·`fixture` 면 합성 산출물이라고 적는다.
+
+    Returns:
+        리포트 본문.
+    """
     L: list[str] = []
     a1 = inputs.scorecard.axis1
     L.append(f"# L3 리서치 — {inputs.theme_name} (`{inputs.theme_id}`) · {thesis['generated_at']}")
@@ -650,7 +827,16 @@ def write_outputs(
 ) -> tuple[Path, Path]:
     """`state/theses/<asof>/` 에 thesis · 리포트 · contested 집계, 기각이면
     `rejections-pending.yaml` 행(테마당 한 줄 — 같은 테마 재실행은 덮어쓴다). 반환 (out_dir,
-    thesis_path)."""
+    thesis_path).
+
+    Args:
+        theses_root: thesis 루트 디렉터리.
+        inputs: 리서치 입력(기각 행의 순위·스캔 라벨).
+        res: 리서치 결과.
+
+    Returns:
+        (라운드 디렉터리, thesis 파일 경로).
+    """
     out_dir = theses_root / res.asof
     tp = dump_thesis_yaml(out_dir / thesis_filename(res.theme_id), res.thesis)
     cc = res.contested
@@ -664,6 +850,15 @@ def write_outputs(
 
 
 def _write_round_files(out_dir: Path, inputs: ResearchInputs, res: ResearchResult, cc: Any) -> None:
+    """리포트·`contested.json` 을 쓰고, 기각이면 `rejections-pending.yaml` 의 이 테마 행을
+    바꿔 쓴다. 호출자가 디렉터리 잠금을 잡고 부른다.
+
+    Args:
+        out_dir: 라운드 디렉터리.
+        inputs: 리서치 입력.
+        res: 리서치 결과.
+        cc: contested 집계(`ContestedCount`).
+    """
     write_snapshot(
         out_dir,
         texts={f"{res.theme_id}.report.md": res.report_md},
@@ -707,8 +902,26 @@ def run_research(
     write: bool = True,
     generated_at: str | None = None,
 ) -> ResearchResult:
-    """전체 파이프라인. 스키마 미달이면 `ThesisRejected` — 저장하지 않는다. 게이트 기각은 "
-    "저장한다."""
+    """전체 파이프라인. 스키마 미달이면 `ThesisRejected` — 저장하지 않는다. 게이트 기각은
+    저장한다.
+
+    Args:
+        inputs: 리서치 입력.
+        provider: LLM 제공자.
+        theses_root: thesis 루트 디렉터리(contested 집계와 저장 위치).
+        write: 거짓이면 디스크에 쓰지 않는다.
+        generated_at: 판정일. `None` 이면 `inputs.decision_date`, 그것도 비면 `inputs.asof`.
+            스냅샷일과 `DATA_LAG_WARN_DAYS` 넘게 벌어지면 경고를 남긴다.
+
+    Returns:
+        리서치 결과. `write` 면 `out_dir`·`thesis_path` 가 채워진다.
+
+    Raises:
+        ValueError: 판정일이 데이터 스냅샷일보다 앞설 때.
+        ThesisRejected: referee 산출 구조나 thesis 가 스키마 검증을 통과하지 못했을 때.
+        RoleOutputError: 역할 산출이 필수 키를 갖추지 못했을 때.
+        ProviderError: 제공자가 쓸 수 있는 응답을 주지 못했을 때.
+    """
     ledger = CostLedger()
     # 판정일과 데이터 스냅샷일은 다른 물건이다 (2026-08-25). `asof` 는 가격·재무가 끊긴 날이고,
     # 판정은 오늘 내린다. 증거가 "미래" 인지는 **판정일**로 재야 한다 — 스냅샷일로 재면

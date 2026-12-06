@@ -15,6 +15,14 @@ import sys
 
 
 def _is_utf8(encoding: str | None) -> bool:
+    """인코딩 이름이 UTF-8 을 가리키는지 본다 (`utf8`·`UTF-8` 같은 별칭 포함).
+
+    Args:
+        encoding: 스트림이 보고한 인코딩 이름. `None`·빈 문자열이면 UTF-8 이 아니다.
+
+    Returns:
+        코덱 정규 이름이 `utf-8` 이면 True. 모르는 이름(`LookupError`)도 False.
+    """
     try:
         return bool(encoding) and codecs.lookup(encoding or "").name == "utf-8"
     except LookupError:
@@ -22,7 +30,11 @@ def _is_utf8(encoding: str | None) -> bool:
 
 
 def ensure_utf8_stdio() -> None:
-    """stdout·stderr 가 UTF-8 이 아니면 UTF-8 로 다시 설정한다. TextIOWrapper 가 아니면 둔다."""
+    """stdout·stderr 가 UTF-8 이 아니면 UTF-8 로 다시 설정한다. TextIOWrapper 가 아니면 둔다.
+
+    `sys.stdout`·`sys.stderr` 를 제자리에서 `reconfigure` 한다 — 이미 UTF-8 이면 아무것도
+    바꾸지 않는다.
+    """
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper) and not _is_utf8(stream.encoding):
             stream.reconfigure(encoding="utf-8")

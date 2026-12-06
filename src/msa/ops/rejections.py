@@ -52,6 +52,15 @@ AXIS1_COLUMNS: tuple[str, ...] = (
 
 
 def _newest(cache_dir: Path, pattern: str) -> Path | None:
+    """`pattern` 에 맞는 파일 중 수정 시각이 가장 늦은 것.
+
+    Args:
+        cache_dir: 찾을 디렉터리.
+        pattern: glob 패턴.
+
+    Returns:
+        가장 최근 파일. 없으면 None.
+    """
     files = sorted(cache_dir.glob(pattern), key=lambda p: p.stat().st_mtime)
     return files[-1] if files else None
 
@@ -60,6 +69,15 @@ def load_theme_index(cache_dir: Path) -> pd.DataFrame:
     """date × theme EW 누적 지수 (시작 1.0). 패널 캐시가 없으면 예외 — 조용히 빈 표를 내지 않는다.
 
     스코어보드와 같은 지수다 (`ThemePanel.index_level("ew")` 와 동일 계산).
+
+    Args:
+        cache_dir: L1 캐시 디렉터리 (`state/cache/`).
+
+    Returns:
+        date × theme 누적 지수 프레임. 첫 관측 이전은 NaN.
+
+    Raises:
+        FileNotFoundError: 패널 캐시를 읽을 수 없을 때 (`StoreError` 를 바꿔 올린다).
     """
     try:
         panel = load_cached_panel(cache_dir)
@@ -69,7 +87,16 @@ def load_theme_index(cache_dir: Path) -> pd.DataFrame:
 
 
 def load_axis1_monthly(cache_dir: Path) -> pd.DataFrame | None:
-    """지표 캐시의 축 1 열 (date × theme 멀티인덱스). 없으면 None — (b) 는 '측정 불가' 로 적는다."""
+    """지표 캐시의 축 1 열 (date × theme 멀티인덱스). 없으면 None — (b) 는 '측정 불가' 로 적는다.
+
+    가장 최근 `l1_indicators_*.parquet` 에서 `AXIS1_COLUMNS` 중 있는 열만 읽는다.
+
+    Args:
+        cache_dir: L1 캐시 디렉터리.
+
+    Returns:
+        축 1 열 프레임. 캐시 파일이 없거나 축 1 열이 하나도 없으면 None.
+    """
     f = _newest(cache_dir, "l1_indicators_*.parquet")
     if f is None:
         return None
@@ -82,12 +109,28 @@ ThemeSeries = Mapping[str, pd.Series]
 
 
 def theme_series(index: pd.DataFrame) -> dict[str, pd.Series]:
-    """테마별 `dropna()` 된 지수 시리즈 — `forward_return` 을 많이 부를 때 한 번만 만든다."""
+    """테마별 `dropna()` 된 지수 시리즈 — `forward_return` 을 많이 부를 때 한 번만 만든다.
+
+    Args:
+        index: date × theme 지수 프레임.
+
+    Returns:
+        테마 → 결측을 뺀 지수 시리즈.
+    """
     return {str(t): index[t].dropna() for t in index.columns}
 
 
 def _elapsed(t0: date, months: int, asof: date) -> bool:
-    """`t0 + months` 가 `asof` 이하인가 — horizon 이 지났을 때만 수익률을 채운다."""
+    """`t0 + months` 가 `asof` 이하인가 — horizon 이 지났을 때만 수익률을 채운다.
+
+    Args:
+        t0: 시작일.
+        months: horizon (개월, 달력 기준 `DateOffset`).
+        asof: 기준일.
+
+    Returns:
+        horizon 이 지났으면 True.
+    """
     return bool(pd.Timestamp(t0) + pd.DateOffset(months=months) <= pd.Timestamp(asof))
 
 
@@ -97,6 +140,15 @@ def forward_return(
     """t0 이후 첫 거래일 → t0+months 이후 첫 거래일 수익률. 끝점이 아직 없으면 None.
 
     `index` 는 date × theme 프레임이거나 `theme_series()` 가 만든 매핑이다 (결과는 같다).
+
+    Args:
+        index: 지수 프레임 또는 테마 → 시리즈 매핑.
+        theme: 테마 키.
+        t0: 시작일.
+        months: horizon (개월).
+
+    Returns:
+        수익률. 테마가 없거나, 시작점·끝점이 없거나, 시작값이 0 이하이면 None.
     """
     if isinstance(index, pd.DataFrame):
         if theme not in index.columns:
@@ -118,7 +170,18 @@ def forward_return(
 
 
 def update_returns(rows: list[Rejection], index: pd.DataFrame, asof: date) -> list[Rejection]:
-    """채워지지 않은 r_12m/r_24m 만 채운다. 이미 있는 값은 건드리지 않는다 (불변 규칙)."""
+    """채워지지 않은 r_12m/r_24m 만 채운다. 이미 있는 값은 건드리지 않는다 (불변 규칙).
+
+    horizon 이 아직 안 지난 행은 그대로 null 로 둔다. 입력 행은 바꾸지 않는다.
+
+    Args:
+        rows: 기각 대장 행.
+        index: date × theme 지수 프레임.
+        asof: 기준일.
+
+    Returns:
+        같은 순서의 새 행 목록.
+    """
     series = theme_series(index)
     out: list[Rejection] = []
     for r in rows:
@@ -140,6 +203,14 @@ def update_returns(rows: list[Rejection], index: pd.DataFrame, asof: date) -> li
 
 
 def _dist(xs: list[float]) -> str:
+    """분포 요약 한 줄 (표본 수 · 중앙값 · 평균 · 최소 · 최대, 퍼센트).
+
+    Args:
+        xs: 값 목록.
+
+    Returns:
+        요약 문자열. 비면 `n=0`.
+    """
     if not xs:
         return "n=0"
     a = np.array(xs)
@@ -150,7 +221,16 @@ def _dist(xs: list[float]) -> str:
 
 
 def passed_themes(jdir: Path) -> list[tuple[str, date]]:
-    """편입(통과) 표본 = 저널 진입 항목 (theme, date)."""
+    """편입(통과) 표본 = 저널 진입 항목 (theme, date).
+
+    `theme`·`date` 가 없거나 날짜를 읽을 수 없는 항목은 건너뛴다.
+
+    Args:
+        jdir: 저널 디렉터리.
+
+    Returns:
+        `(테마, 진입일)` 목록.
+    """
     out: list[tuple[str, date]] = []
     for e in load_entries(jdir, "entry"):
         try:
@@ -166,6 +246,17 @@ def question_a(
     index: pd.DataFrame | ThemeSeries,
     asof: date,
 ) -> list[str]:
+    """질문 (a) — 하드 게이트 기각 테마와 편입 테마의 12·24M 수익률 분포를 나란히 적는다.
+
+    Args:
+        rows: 기각 대장 행 (수익률 갱신 후).
+        passed: 편입 표본 `(테마, 진입일)`.
+        index: 지수 프레임 또는 테마 → 시리즈 매핑.
+        asof: 기준일. horizon 이 안 지난 편입 표본은 뺀다.
+
+    Returns:
+        마크다운 줄 목록.
+    """
     L = ["### (a) 하드 게이트가 실제로 구분했는가", ""]
     rej = [r for r in rows if r.path == "hard_gate"]
     for months, attr in HORIZONS:
@@ -188,6 +279,15 @@ def question_a(
 
 
 def question_b(rows: list[Rejection], axis1: pd.DataFrame | None) -> list[str]:
+    """질문 (b) — `secular_risk` 기각분의 축 1 판정을 기각 12개월 뒤 시점에서 다시 읽는다.
+
+    Args:
+        rows: 기각 대장 행.
+        axis1: 지표 캐시의 축 1 열 (date × theme). None 이면 측정 불가로 적는다.
+
+    Returns:
+        마크다운 줄 목록.
+    """
     L = ["### (b) secular_risk 게이트가 물량 소멸 테마를 골랐는가 (사후 축 1 실측)", ""]
     rej = [r for r in rows if r.path == "secular_risk"]
     if not rej:
@@ -222,6 +322,18 @@ def question_b(rows: list[Rejection], axis1: pd.DataFrame | None) -> list[str]:
 
 
 def question_c(scans_dir: Path, index: pd.DataFrame | ThemeSeries, asof: date) -> list[str]:
+    """질문 (c) — 스캔 스냅샷마다 상위 K 와 9~15위 테마의 12·24M 수익률을 비교한다.
+
+    `scoreboard.csv` 가 없거나 `rank` 열이 없는 스냅샷은 건너뛴다.
+
+    Args:
+        scans_dir: 스캔 스냅샷 루트 (`state/scans/`).
+        index: 지수 프레임 또는 테마 → 시리즈 매핑.
+        asof: 기준일. horizon 이 안 지난 스캔은 `미도래` 로 적는다.
+
+    Returns:
+        마크다운 줄 목록 (스캔별 행과 합산).
+    """
     L = [
         f"### (c) 상위 K={TOP_K} 컷오프에 근거가 있는가 — "
         f"{BELOW_K_RANGE[0]}~{BELOW_K_RANGE[1]}위 vs 상위 {TOP_K}",
@@ -270,6 +382,15 @@ def question_c(scans_dir: Path, index: pd.DataFrame | ThemeSeries, asof: date) -
 
 @dataclass
 class RejectionSummary:
+    """기각 대장 갱신 + 세 질문 집계 결과.
+
+    Attributes:
+        text: `rejections-summary.md` 본문.
+        updated_rows: 수익률을 채운 대장 행.
+        n_filled_12m: 이번에 새로 채운 `r_12m` 수.
+        n_filled_24m: 이번에 새로 채운 `r_24m` 수.
+    """
+
     text: str
     updated_rows: list[Rejection]
     n_filled_12m: int
@@ -285,6 +406,21 @@ def summarize(
     scans_dir: Path,
     asof: date,
 ) -> RejectionSummary:
+    """대장 수익률을 갱신하고 행 표와 사전 고정 세 질문을 내부 감사 기록으로 쓴다.
+
+    파일은 쓰지 않는다 — 본문과 갱신된 행을 돌려준다.
+
+    Args:
+        rows: 기각 대장 행.
+        index: date × theme 지수 프레임.
+        axis1: 지표 캐시의 축 1 열. 없으면 None.
+        jdir: 저널 디렉터리 (편입 표본).
+        scans_dir: 스캔 스냅샷 루트.
+        asof: 기준일.
+
+    Returns:
+        `RejectionSummary`.
+    """
     updated = update_returns(rows, index, asof)
     f12, f24 = (
         sum(
@@ -331,9 +467,26 @@ def summarize(
 
 
 def theme_index_from_returns(ret: pd.DataFrame) -> pd.DataFrame:
-    """테스트·합성용: date × theme 일별 수익률 → 누적 지수."""
+    """테스트·합성용: date × theme 일별 수익률 → 누적 지수.
+
+    결측 수익률은 0 으로 누적하되, 테마의 첫 관측 이전은 NaN 으로 둔다.
+
+    Args:
+        ret: date × theme 일별 수익률.
+
+    Returns:
+        누적 지수 프레임 (첫 관측일 값 = 1 + 그날 수익률).
+    """
     return (1.0 + ret.fillna(0.0)).cumprod().where(ret.notna().cummax())
 
 
 def as_dict(rows: list[Rejection]) -> list[dict[str, Any]]:
+    """대장 행을 dict 목록으로 바꾼다 (`dataclasses.asdict`).
+
+    Args:
+        rows: 기각 대장 행.
+
+    Returns:
+        필드 dict 목록.
+    """
     return [asdict(r) for r in rows]

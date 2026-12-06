@@ -41,9 +41,20 @@ class LastRunStore:
     """`Cache.get_meta/set_meta` 의 JSON 파일 대체물."""
 
     def __init__(self, path: Path) -> None:
+        """기록 파일 경로를 잡는다. 파일은 첫 `set_meta` 때 만든다.
+
+        Args:
+            path: 키-값 기록을 담을 JSON 파일 경로 (예: `state/checks/last_run.json`).
+        """
         self.path = path
 
     def _load(self) -> dict[str, Any]:
+        """기록 파일을 읽는다.
+
+        Returns:
+            파일의 JSON 객체. 파일이 없거나, JSON 으로 읽을 수 없거나(경고 로그),
+            최상위가 객체가 아니면 빈 dict.
+        """
         if not self.path.exists():
             return {}
         try:
@@ -54,10 +65,26 @@ class LastRunStore:
         return d if isinstance(d, dict) else {}
 
     def get_meta(self, key: str) -> str | None:
+        """`key` 의 기록값을 문자열로 읽는다.
+
+        Args:
+            key: 기록 키.
+
+        Returns:
+            기록값의 `str`. 키가 없거나 값이 null 이면 `None`.
+        """
         v = self._load().get(key)
         return None if v is None else str(v)
 
     def set_meta(self, key: str, value: str) -> None:
+        """`key` 에 `value` 를 기록한다. 다른 키는 그대로 두고 파일 전체를 다시 쓴다.
+
+        상위 디렉터리가 없으면 만든다.
+
+        Args:
+            key: 기록 키.
+            value: 기록할 값.
+        """
         d = self._load()
         d[key] = value
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -65,7 +92,18 @@ class LastRunStore:
 
 
 class RunTracker:
+    """마지막 성공 시각을 기억하며 작업을 한 번씩 돌리는 실행기.
+
+    성공했을 때만 시각을 기록하므로, 실패한 구간은 다음 실행의 조회 범위에 다시 들어간다.
+    """
+
     def __init__(self, store: LastRunStore, key: str = LAST_POLL_KEY) -> None:
+        """기록 저장소와 키를 잡고 연속 실패 수를 0 으로 둔다.
+
+        Args:
+            store: 마지막 성공 시각을 담는 저장소.
+            key: 저장소 안에서 이 실행기가 쓰는 키.
+        """
         self.store = store
         self.key = key
         self.consecutive_failures = 0
@@ -79,6 +117,13 @@ class RunTracker:
 
         기록이 없으면 하루치만 본다. 처음 켠 워커가 한 달치 공시를 한꺼번에
         쏟아내면 그건 알림이 아니라 스팸이다.
+
+        Args:
+            now: 기준일. `None` 이면 오늘(로컬 날짜).
+
+        Returns:
+            (기준일 − 마지막 성공일) 일수 + `OVERLAP_DAYS` 를 [1, `MAX_LOOKBACK_DAYS`] 로
+            자른 값. 기록이 없거나 시각을 읽을 수 없으면(경고 로그) 1.
         """
         today = now or date.today()
         last = self.store.get_meta(self.key)
@@ -94,6 +139,11 @@ class RunTracker:
         return max(1, min(gap, MAX_LOOKBACK_DAYS))
 
     def mark_polled(self, when: datetime | None = None) -> None:
+        """성공 시각을 ISO 문자열로 기록한다.
+
+        Args:
+            when: 기록할 시각. `None` 이면 지금(로컬, naive).
+        """
         self.store.set_meta(self.key, (when or datetime.now()).isoformat())
 
     # ------------------------------------------------------------------
@@ -101,7 +151,18 @@ class RunTracker:
     # ------------------------------------------------------------------
 
     def run_once(self, job: Callable[[int], T], now: date | None = None) -> T | None:
-        """한 주기를 실행한다. 실패하면 None 을 반환하고 기록은 갱신하지 않는다."""
+        """한 주기를 실행한다. 실패하면 None 을 반환하고 기록은 갱신하지 않는다.
+
+        `job` 이 던진 예외는 삼키고 예외 로그와 연속 실패 수만 남긴다. 성공하면 지금 시각을
+        기록하고 연속 실패 수를 0 으로 되돌린다.
+
+        Args:
+            job: 조회할 일수(`lookback_days`)를 받아 한 주기를 도는 함수.
+            now: 조회 일수 계산의 기준일. `None` 이면 오늘.
+
+        Returns:
+            `job` 의 반환값. `job` 이 예외를 던지면 `None`.
+        """
         days = self.lookback_days(now)
         try:
             result = job(days)

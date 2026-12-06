@@ -19,7 +19,6 @@ L3 의 provider 추상을 그대로 재사용한다 (`msa.l3.providers`).
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from typing import Any
 
@@ -78,7 +77,16 @@ SYSTEM = (
 
 
 def _thesis_block(thesis: Mapping[str, Any] | None) -> str:
-    """기존 판별 논지를 프롬프트에 싣는다 — 같은 검색을 두 번 하지 않게."""
+    """기존 판별 논지를 프롬프트에 싣는다 — 같은 검색을 두 번 하지 않게.
+
+    Args:
+        thesis: L3 thesis 문서. `claim`·`axes`(unit_demand·capital_cycle·cost_curve 의
+            `referee_ruling`)·`invalidations` 앞 3개만 길이를 잘라 싣는다.
+            `None` 이거나 비면 "기존 논지 없음" 블록을 쓴다.
+
+    Returns:
+        `## 기존 판별 논지` 로 시작하는 마크다운 블록.
+    """
     if not thesis:
         return "## 기존 판별 논지\n(없다 — 이 테마는 아직 `msa research` 를 거치지 않았다)"
     parts = [
@@ -101,7 +109,17 @@ def _thesis_block(thesis: Mapping[str, Any] | None) -> str:
 def build_request(
     theme: str, asof: str, *, unit_hint: str = "", thesis: Mapping[str, Any] | None = None
 ) -> CompletionRequest:
-    """한 테마에 대한 수급 조사 요청 하나."""
+    """한 테마에 대한 수급 조사 요청 하나.
+
+    Args:
+        theme: 테마 id.
+        asof: 기준일 문자열. 프롬프트에 그대로 싣는다.
+        unit_hint: 실물 단위 힌트(예: 톤·MWh). 비면 싣지 않는다.
+        thesis: 기존 L3 thesis. 있으면 프롬프트에 요약을 실어 중복 검색을 피한다.
+
+    Returns:
+        `balance_analyst` 역할, `SYSTEM` 프롬프트, 수급 `SCHEMA` 를 담은 요청.
+    """
     hint = f"\n실물 단위 힌트: **{unit_hint}**" if unit_hint else ""
     user = (
         f"## 대상\n테마 `{theme}` · 기준일 {asof} · 지평 **3~5년**{hint}\n\n"
@@ -130,7 +148,19 @@ def run(
     unit_hint: str = "",
     thesis: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """조사를 한 번 부르고 수급 문서 모양으로 돌려준다. 검증은 호출자(`balance.write`)가."""
+    """조사를 한 번 부르고 수급 문서 모양으로 돌려준다. 검증은 호출자(`balance.write`)가.
+
+    Args:
+        provider: LLM 제공자. 한 번만 호출한다.
+        theme: 테마 id. 모델이 같은 키를 돌려줘도 이 값이 이긴다.
+        asof: 기준일 문자열. 모델이 같은 키를 돌려줘도 이 값이 이긴다.
+        unit_hint: 실물 단위 힌트. `build_request` 로 넘긴다.
+        thesis: 기존 L3 thesis. `build_request` 로 넘긴다.
+
+    Returns:
+        모델 JSON 에 `theme`·`asof` 를 덮어쓴 수급 문서. 모델이 `synthetic` 을 켜면
+        `synthetic=True` 가 남는다. 스키마 검증은 하지 않은 상태다.
+    """
     obj = provider.complete(build_request(theme, asof, unit_hint=unit_hint, thesis=thesis)).json()
     out: dict[str, Any] = {"theme": theme, "asof": asof, **obj}
     # 코드가 채운 식별자가 이긴다 — 모델이 같은 키를 되돌려줘도 덮어쓰지 못한다
@@ -141,7 +171,14 @@ def run(
 
 
 def render_report(doc: Mapping[str, Any]) -> str:
-    """사람이 읽는 조사 보고. **결론과 그 반대편이 나란히 온다.**"""
+    """사람이 읽는 조사 보고. **결론과 그 반대편이 나란히 온다.**
+
+    Args:
+        doc: 수급 문서(`run` 또는 `balance.read` 의 결과). 빠진 칸은 `None`·빈 목록으로 찍힌다.
+
+    Returns:
+        마크다운 보고서 문자열. `cagr_pct` 는 퍼센트 포인트로 찍고, 가격은 다루지 않는다.
+    """
     dem, sup, bal = doc.get("demand") or {}, doc.get("supply") or {}, doc.get("balance") or {}
     lines = [
         f"# 수급 균형 · `{doc.get('theme')}` · {doc.get('asof')}",
@@ -233,8 +270,3 @@ MOCK_OUTPUT: dict[str, Any] = {
 }
 
 _roles.register_mock_output("balance_analyst", MOCK_OUTPUT)
-
-
-def schema_json() -> str:
-    """프롬프트 디버깅용 — 스키마를 사람이 읽게."""
-    return json.dumps(SCHEMA, ensure_ascii=False, indent=2)

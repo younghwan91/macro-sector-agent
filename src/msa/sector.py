@@ -54,6 +54,14 @@ assert BALANCE_PASS in BALANCE_VERDICTS
 
 @dataclass(frozen=True)
 class Gate:
+    """관문 하나의 정의.
+
+    Attributes:
+        key: 기계용 이름 (`forgotten`·`not_a_trap`·…).
+        title: 표 머리에 쓰는 번호 붙은 제목.
+        question: 이 관문이 묻는 것.
+    """
+
     key: str
     title: str
     question: str
@@ -76,7 +84,13 @@ _log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class Result:
-    """관문 하나의 결과. **수를 담지 않는다** — 통과 여부와 사유뿐이다."""
+    """관문 하나의 결과. **수를 담지 않는다** — 통과 여부와 사유뿐이다.
+
+    Attributes:
+        key: 관문 이름.
+        passed: 통과 여부.
+        why: 사유 한 줄.
+    """
 
     key: str
     passed: bool
@@ -85,12 +99,28 @@ class Result:
 
 @dataclass(frozen=True)
 class Row:
-    """테마 하나의 체인 결과."""
+    """테마 하나의 체인 결과.
+
+    Attributes:
+        theme: 테마 id.
+        gates: 관문 결과 여섯 (`GATES` 순서).
+    """
 
     theme: str
     gates: tuple[Result, ...]
 
     def gate(self, key: str) -> Result:
+        """관문 이름으로 결과 하나를 찾는다.
+
+        Args:
+            key: 관문 이름.
+
+        Returns:
+            그 관문의 결과.
+
+        Raises:
+            KeyError: 그 이름의 관문 결과가 없을 때.
+        """
         for r in self.gates:
             if r.key == key:
                 return r
@@ -98,6 +128,7 @@ class Row:
 
     @property
     def cleared(self) -> bool:
+        """여섯 관문을 전부 통과했는지 여부."""
         return all(r.passed for r in self.gates)
 
     @property
@@ -118,6 +149,14 @@ class Row:
 
 
 def _forgotten(theme: Mapping[str, Any]) -> Result:
+    """관문 ① — L1 자격 `pool` 이 `POOL_MIN` 이상인가.
+
+    Args:
+        theme: 다이제스트 테마 항목 (`pool`).
+
+    Returns:
+        관문 결과. `pool` 이 없으면 통과가 아니다.
+    """
     pool = theme.get("pool")
     if pool is None:
         return Result("forgotten", False, "자격(pool)을 계산하지 못했다")
@@ -130,6 +169,16 @@ def _forgotten(theme: Mapping[str, Any]) -> Result:
 
 
 def _not_a_trap(judged: Mapping[str, Any] | None) -> Result:
+    """관문 ② — L3 판별이 신뢰할 수 있고 편입 가능인가.
+
+    편입 불가면 사유(축 적용 불가 / 확신도 미달)를 구분해 적는다.
+
+    Args:
+        judged: 이 테마의 판별 요약. None 이면 판별 없음.
+
+    Returns:
+        관문 결과.
+    """
     if judged is None:
         return Result("not_a_trap", False, "판별을 받은 적이 없다 — `msa research` 가 먼저다")
     if not judged.get("trusted"):
@@ -158,6 +207,20 @@ def _not_a_trap(judged: Mapping[str, Any] | None) -> Result:
 def _evidence(
     theme: str, audit: Mapping[str, Any] | None, refuted: int, resolved_ids: set[int]
 ) -> Result:
+    """관문 ③ — 판별의 근거가 원문 대조를 통과했고 반박·미처리가 없는가.
+
+    `unresolved_ids` 가 있는 신형 다이제스트면 대장이 그 id 를 전부 덮는지 보고, 없는
+    구형이면 대장에 무엇이라도 있는지만 본다.
+
+    Args:
+        theme: 테마 id (안내 명령 문구용).
+        audit: 이 테마의 증거 실사 결과. None 이면 실사 안 함.
+        refuted: 대장의 `refuted` 건수.
+        resolved_ids: 대장에 기록된 `evidence_id` 집합.
+
+    Returns:
+        관문 결과. 확인할 근거가 0건이면 통과가 아니다.
+    """
     if audit is None:
         return Result("evidence", False, "증거 실사를 안 돌렸다 — 통과가 아니라 미확인이다")
     if refuted:
@@ -204,6 +267,15 @@ def _evidence(
 
 
 def _balance(theme: str, block: Mapping[str, Any] | None) -> Result:
+    """관문 ④ — L3.5 수급 판정이 `BALANCE_PASS`(`tightening`)인가.
+
+    Args:
+        theme: 테마 id.
+        block: 다이제스트 `balance` 블록 (`verdicts`).
+
+    Returns:
+        관문 결과. 조사가 없으면 통과가 아니다.
+    """
     verdicts = (block or {}).get("verdicts") or {}
     v = verdicts.get(theme)
     if not v:
@@ -219,6 +291,15 @@ def _balance(theme: str, block: Mapping[str, Any] | None) -> Result:
 
 
 def _macro(theme: str, regime: Mapping[str, Any] | None) -> Result:
+    """관문 ⑤ — 레짐 계수가 `headwind` 계수 이하가 아닌가.
+
+    Args:
+        theme: 테마 id.
+        regime: 다이제스트 `regime` 블록 (`tilts`).
+
+    Returns:
+        관문 결과. 계수가 없으면 막지 않는다.
+    """
     tilts = (regime or {}).get("tilts") or {}
     t = tilts.get(theme)
     if t is None:
@@ -229,6 +310,15 @@ def _macro(theme: str, regime: Mapping[str, Any] | None) -> Result:
 
 
 def _entry(theme: str, rows: Sequence[Mapping[str, Any]]) -> Result:
+    """관문 ⑥ — 이 테마의 트리아지 줄 중 구획 I-A 가 있는가.
+
+    Args:
+        theme: 테마 id.
+        rows: 다이제스트 트리아지 줄 (`theme`·`partition`·`ticker`).
+
+    Returns:
+        관문 결과. I-A 종목은 앞 4개 이름을 적는다.
+    """
     mine = [r for r in rows if r.get("theme") == theme]
     ia = [r for r in mine if r.get("partition") == PARTITION_IA]
     if ia:
@@ -248,6 +338,13 @@ def _refuted_counts(themes: Sequence[str]) -> dict[str, tuple[int, set[int]]]:
     루프 전체를 `except Exception` 으로 감싸서, 한 테마의 손편집 대장 오타(엉뚱한
     키·문법 오류)가 저장소 **전체**의 반박 건수를 조용히 0 으로 리셋했다. 그 상태에서
     사람이 낸 `refuted` 판정이 ✅ 로 뒤집혀도 아무 로그가 안 남았다.
+
+    Args:
+        themes: 테마 id 목록.
+
+    Returns:
+        테마 → (반박 건수, 기록된 증거 id 집합). 읽지 못한 테마는 `(0, set())` 이고 경고
+        로그를 남긴다.
     """
     try:
         from msa.config import paths
@@ -273,7 +370,17 @@ def _refuted_counts(themes: Sequence[str]) -> dict[str, tuple[int, set[int]]]:
 
 
 def evaluate(digest: Mapping[str, Any]) -> list[Row]:
-    """digest → 테마별 관문 체인. **더 멀리 간 테마가 위**로 정렬된다."""
+    """digest → 테마별 관문 체인. **더 멀리 간 테마가 위**로 정렬된다.
+
+    수급 조사를 돌린 테마는 다이제스트 상위 K 밖이어도 체인에 넣는다.
+
+    Args:
+        digest: 다이제스트 dict (`themes`·`judged`·`evidence_audit`·`triage`·`regime`·
+            `balance`·`scan_all`).
+
+    Returns:
+        테마별 체인 결과. 도달 깊이 내림차순, 같으면 테마 id 순.
+    """
     judged = {str(j["theme"]): j for j in (digest.get("judged") or [])}
     audits = digest.get("evidence_audit") or {}
     tri_rows = (digest.get("triage") or {}).get("rows") or []
@@ -318,11 +425,26 @@ def evaluate(digest: Mapping[str, Any]) -> list[Row]:
 
 
 def cleared(rows: Sequence[Row]) -> list[Row]:
+    """여섯 관문을 전부 통과한 테마만 고른다.
+
+    Args:
+        rows: 체인 결과.
+
+    Returns:
+        통과한 줄 (입력 순서 유지).
+    """
     return [r for r in rows if r.cleared]
 
 
 def headline(rows: Sequence[Row]) -> str:
-    """한 줄 결론. **통과가 0개인 것도 정직한 답이다.**"""
+    """한 줄 결론. **통과가 0개인 것도 정직한 답이다.**
+
+    Args:
+        rows: `evaluate` 결과 (깊이 내림차순).
+
+    Returns:
+        한 줄 결론 마크다운.
+    """
     ok = cleared(rows)
     if ok:
         names = " · ".join(f"`{r.theme}`" for r in ok)
@@ -349,7 +471,15 @@ def headline(rows: Sequence[Row]) -> str:
 
 
 def render_md(rows: Sequence[Row], *, limit: int = 8) -> list[str]:
-    """구획별 표가 아니라 **체인 표**다 — 각 테마가 어디서 막혔는지 한눈에."""
+    """구획별 표가 아니라 **체인 표**다 — 각 테마가 어디서 막혔는지 한눈에.
+
+    Args:
+        rows: `evaluate` 결과.
+        limit: 표에 실을 테마 수. 사유 풀이는 그중 앞 3개까지.
+
+    Returns:
+        마크다운 줄 목록. 테마가 없으면 빈 목록.
+    """
     if not rows:
         return []
     out = [
@@ -389,6 +519,11 @@ def render_md(rows: Sequence[Row], *, limit: int = 8) -> list[str]:
 
 
 def declared_constants() -> dict[str, Any]:
+    """산출물에 싣는 선언값 — 관문 순서와 각 관문이 import 한 임계.
+
+    Returns:
+        관문 이름·임계·주장 문구를 담은 dict.
+    """
     return {
         "gates": [g.key for g in GATES],
         "pool_min": POOL_MIN,
@@ -408,7 +543,13 @@ def declared_constants() -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class Action:
-    """실행 가능한 다음 한 걸음. **기다리는 것은 여기 들어오지 않는다.**"""
+    """실행 가능한 다음 한 걸음. **기다리는 것은 여기 들어오지 않는다.**
+
+    Attributes:
+        theme: 테마 id.
+        command: 실행할 `msa` 명령.
+        why: 이 명령을 하는 이유.
+    """
 
     theme: str
     command: str
@@ -419,6 +560,12 @@ def _action_for(row: Row) -> Action | None:
     """막힌 관문 → 실행할 명령. **못 할 일은 None** 이다.
 
     할 일 목록에 못 할 일을 넣으면 목록 전체가 죽는다 — 사람이 두 번 보고 안 본다.
+
+    Args:
+        row: 테마 하나의 체인 결과.
+
+    Returns:
+        처음 막힌 관문을 풀 명령, 실행할 명령이 없으면 None.
     """
     key = row.blocked_at
     if key is None:
@@ -454,7 +601,16 @@ def _action_for(row: Row) -> Action | None:
 
 
 def next_actions(rows: Sequence[Row]) -> list[Action]:
-    """**할 수 있는 것만.** 더 멀리 간 테마의 할 일이 먼저 온다 (통과에 가장 가깝다)."""
+    """**할 수 있는 것만.** 더 멀리 간 테마의 할 일이 먼저 온다 (통과에 가장 가깝다).
+
+    같은 명령은 한 번만 싣는다.
+
+    Args:
+        rows: `evaluate` 결과 (깊이 내림차순).
+
+    Returns:
+        할 일 목록.
+    """
     out: list[Action] = []
     seen: set[str] = set()
     for r in rows:  # `evaluate` 가 이미 depth 내림차순으로 준다
@@ -471,6 +627,15 @@ def what_would_change(rows: Sequence[Row]) -> dict[str, list[str]]:
     수급 조사가 이미 `invalidations`(판정이 틀렸다는 관측)와 `what_would_close_it`(격차가
     메워지는 경로)를 들고 있다. 다시 묻지 않고 그대로 싣는다 — 좋은 투자 메모의 핵심이
     "무엇이 바뀌면 마음이 바뀌나" 이고, 그 답을 이미 갖고 있으면서 안 싣는 것이 낭비다.
+
+    수급 조사를 읽지 못한 테마는 건너뛴다. 앞 40자가 같은 항목은 한 번만 싣고, 테마당
+    `WHAT_CHANGES_MAX` 개까지.
+
+    Args:
+        rows: 체인 결과.
+
+    Returns:
+        테마 → 무효화 조건·격차 해소 경로 문장. 수급 조사가 없는 테마는 빠진다.
     """
     out: dict[str, list[str]] = {}
     try:
@@ -510,20 +675,50 @@ def what_would_change(rows: Sequence[Row]) -> dict[str, list[str]]:
 
 
 def _label(r: Result) -> str:
+    """관문 결과 → `{번호 뺀 제목} — {사유}` 한 줄.
+
+    Args:
+        r: 관문 결과.
+
+    Returns:
+        표시 문자열.
+    """
     return f"{_BY_KEY[r.key].title.split(' ', 1)[1]} — {r.why}"
 
 
 def _blocking_reasons(row: Row) -> list[str]:
-    """이 테마가 막힌 **모든** 사유. 첫 번째만 적으면 나머지가 안 보인다."""
+    """이 테마가 막힌 **모든** 사유. 첫 번째만 적으면 나머지가 안 보인다.
+
+    Args:
+        row: 테마 하나의 체인 결과.
+
+    Returns:
+        막힌 관문의 `_label` 줄 목록.
+    """
     return [_label(r) for r in row.gates if not r.passed]
 
 
 def _passing_reasons(row: Row) -> list[str]:
+    """통과한 관문의 사유 전부 (체인상 도달 여부와 무관).
+
+    Args:
+        row: 테마 하나의 체인 결과.
+
+    Returns:
+        `_label` 줄 목록.
+    """
     return [_label(r) for r in row.gates if r.passed]
 
 
 def _reached_passes(row: Row) -> list[str]:
-    """**막히기 전에** 통과한 관문. 체인이므로 이것만이 진짜 통과다."""
+    """**막히기 전에** 통과한 관문. 체인이므로 이것만이 진짜 통과다.
+
+    Args:
+        row: 테마 하나의 체인 결과.
+
+    Returns:
+        처음 막힌 관문 앞까지의 `_label` 줄 목록.
+    """
     return [_label(r) for r in row.gates[: row.depth]]
 
 
@@ -533,6 +728,12 @@ def _unreached(row: Row) -> list[str]:
     2026-08-31 리포트 검토: 이 구분이 없으면 "2/6 관문" 옆에 ✅ 가 넷 서서 독자가 둘 중
     하나를 거짓으로 읽는다. 값은 계산돼 있으므로 버리지 않고 **참고로 내린다** — 무엇을
     더 풀어야 하는지가 이 체인의 산출이기 때문이다 (모듈 머리말).
+
+    Args:
+        row: 테마 하나의 체인 결과.
+
+    Returns:
+        막힌 자리 뒤에서 값이 통과인 관문의 `_label` 줄 목록.
     """
     return [_label(r) for r in row.gates[row.depth + 1 :] if r.passed]
 
@@ -541,6 +742,12 @@ def _stop_line(row: Row) -> str:
     """`{테마} — {막힌 관문}에서 막혔다` — 분수를 쓰지 않는다.
 
     `depth` 는 통과 **개수**가 아니라 멈춘 **자리**다. 분수로 적으면 개수로 읽힌다.
+
+    Args:
+        row: 테마 하나의 체인 결과.
+
+    Returns:
+        마크다운 한 줄.
     """
     blocked = row.blocked_at
     if blocked is None:
@@ -557,6 +764,13 @@ def verdict_md(rows: Sequence[Row], *, limit: int = 3) -> list[str]:
     투자자가 읽는 문서다. 그러나 이 저장소가 쓸 수 있는 것은 **측정값과 명시된 가정**뿐이고
     기대수익·승률은 쓰지 않는다 (`CLAUDE.md` §7·§8). 좋은 투자 메모가 원래 그렇다 —
     무엇을 아는지, 무엇을 모르는지, **무엇이 바뀌면 마음이 바뀌는지**를 적는다.
+
+    Args:
+        rows: `evaluate` 결과 (깊이 내림차순).
+        limit: 길게 풀어 쓸 테마 수.
+
+    Returns:
+        마크다운 줄 목록. 테마가 없으면 빈 목록.
     """
     if not rows:
         return []
@@ -697,6 +911,13 @@ def searchable_classes(regime_doc: Mapping[str, Any] | None) -> set[str]:
     `headwind` 만 막는데, 사람이 "순풍" 과 "막지 않음" 을 헷갈린 것이다.
 
     같은 판정을 두 곳에서 내리지 않도록 이 함수가 `_macro` 와 **같은 규칙**을 쓴다.
+
+    Args:
+        regime_doc: 주간 레짐 문서 (`classes`). None·비면 아무것도 막지 않는다.
+
+    Returns:
+        계수가 `headwind` 보다 큰 `cycle_class` 집합. 판정이 없거나 모르는 판정인 칸은
+        뺀다 (모르는 판정은 경고 로그).
     """
     from msa.l2.regime import CYCLE_CLASSES, tilt_for
 

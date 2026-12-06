@@ -70,6 +70,20 @@ class Axis1Inputs:
     `axis1_status` 는 L1 의 표기 그대로: `ok_external`(실물 시계열) · `ok_fallback`(매출/가격지수
     프록시)
     · `data_missing` · `not_declared`.
+
+    Attributes:
+        axis1_status: L1 의 축 1 상태 표기(`Axis1Status` 값).
+        unit_source: 실물 단위 시계열의 출처. 없으면 `None`.
+        verdict_pre_ss: 동일 구성원(same-store) 보정 전 축 1 판정.
+        verdict_post_ss: 동일 구성원 보정 후 축 1 판정(`cycle`·`warning`·`death`).
+        unit_cagr_10y: 실물 단위 10년 CAGR.
+        unit_cagr_5y: 실물 단위 5년 CAGR.
+        unit_cagr_10y_median: 동일 구성원 매출 비율의 중앙값으로 잰 10년 CAGR.
+        sign_split: 합계 기준 CAGR 과 중앙값 기준 CAGR 의 부호가 갈렸는지.
+        ss_n: 10년 동일 구성원 수.
+        ss_coverage: 10년 동일 구성원 커버리지.
+        ma_flag: 동일 구성원 중 인수 이력이 있는지.
+        exit_count: 축 2 퇴출 수. referee 가 contested 판정 때 함께 받는다.
     """
 
     axis1_status: str
@@ -87,6 +101,7 @@ class Axis1Inputs:
 
     @property
     def available(self) -> bool:
+        """축 1 이 `ok_external`·`ok_fallback` 이고 보정 후 판정이 유효한 값인지."""
         return self.axis1_status in (
             Axis1Status.OK_EXTERNAL,
             Axis1Status.OK_FALLBACK,
@@ -103,8 +118,9 @@ class Axis1Inputs:
 
     @property
     def contested(self) -> bool:
-        """`docs/04` §3 첫 분기 — 보정 전후 판정이 다르거나 부호가 갈리면 true. 가용하지 않으면 "
-        "false."""
+        """`docs/04` §3 첫 분기 — 보정 전후 판정이 다르거나 부호가 갈리면 true. 가용하지 않으면
+        false.
+        """
         if not self.available:
             return False
         return bool(self.verdict_pre_ss != self.verdict_post_ss) or bool(self.sign_split)
@@ -122,7 +138,29 @@ class Axis1Inputs:
 
 @dataclass(frozen=True)
 class ThemeScorecard:
-    """`state/scans/<date>/` 의 한 테마 행. 점수는 참고 정보이며 agent 가 다시 계산하지 않는다."""
+    """`state/scans/<date>/` 의 한 테마 행. 점수는 참고 정보이며 agent 가 다시 계산하지 않는다.
+
+    Attributes:
+        theme_id: 테마 id.
+        scan_date: 스캔 디렉터리 이름(날짜).
+        rank: L1 순위.
+        score: L1 종합 점수.
+        cycle_class: 사이클 분류. 없으면 `"unknown"`.
+        block_scores: 블록(`SCORE_BLOCKS`)별 점수.
+        n_live: 살아 있는 구성원 수.
+        small_sample: 소표본 플래그.
+        secular: 구조적 성장 테마 플래그.
+        short_hist: 이력이 짧은 지표가 하나라도 있는지.
+        capex_to_da: capex / 감가상각 배수.
+        capex_to_da_qtrs_below1: TTM capex/D&A 가 1.0 미만으로 연속된 기간(분기 단위).
+        ebitda_nonpos_share: TTM EBITDA 가 0 이하인 구성원 비율.
+        net_debt_ebitda: 순부채 / EBITDA 배수.
+        dd_10y: 10년 고점 대비 낙폭(음수 비율).
+        months_since_peak: 고점 이후 경과 개월 수.
+        breadth_200: 200일 이동평균 위 구성원 비율.
+        flags: L1 플래그 문자열.
+        axis1: 축 1 입력.
+    """
 
     theme_id: str
     scan_date: str
@@ -146,13 +184,28 @@ class ThemeScorecard:
 
     def summary_for_prompt(self) -> dict[str, Any]:
         """supply·catalyst·referee 에게 주는 형태(스코어 포함) — 필드 선언 순서 그대로 전부.
-        (프롬프트 JSON 의 키 순서가 곧 필드 순서다 — 필드를 옮기면 프롬프트가 바뀐다.)"""
+        (프롬프트 JSON 의 키 순서가 곧 필드 순서다 — 필드를 옮기면 프롬프트가 바뀐다.)
+
+        Returns:
+            `dataclasses.asdict` 결과(축 1 입력도 중첩 dict 로).
+        """
         return asdict(self)
 
 
 @dataclass(frozen=True)
 class MemberSummary:
-    """구성원 PIT 재무 요약 한 줄 (시총 상위). 숫자는 달러·배수. 없는 값은 None 으로 남긴다."""
+    """구성원 PIT 재무 요약 한 줄 (시총 상위). 숫자는 달러·배수. 없는 값은 None 으로 남긴다.
+
+    Attributes:
+        ticker: 티커.
+        name: 회사 이름.
+        mcap: 시가총액(달러).
+        revenue_ttm: TTM 매출(달러).
+        capex_to_da: TTM capex / TTM 감가상각 배수.
+        net_debt_to_ebitda: (부채 − 현금) / TTM EBITDA 배수.
+        ebitda_margin: TTM EBITDA / TTM 매출.
+        debt_current_to_mcap: 유동부채(12M 내) / 시총 — 축 5 "24M 만기" 의 보수적 프록시.
+    """
 
     ticker: str
     name: str | None
@@ -166,13 +219,35 @@ class MemberSummary:
 
 @dataclass(frozen=True)
 class CaseStudy:
+    """few-shot 케이스 스터디 하나(`docs/cases/*.md`).
+
+    Attributes:
+        case_id: 파일 이름(확장자 제외).
+        text: 마크다운 본문 전체.
+    """
+
     case_id: str
     text: str
 
 
 @dataclass(frozen=True)
 class ResearchInputs:
-    """supply · catalyst · referee 가 받는 전체 입력."""
+    """supply · catalyst · referee 가 받는 전체 입력.
+
+    Attributes:
+        theme_id: 테마 id.
+        theme_name: 테마 한국어 이름.
+        asof: 가격·재무 스냅샷의 마지막 날(쓰는 스캔의 날짜). PIT 질의의 상한이다.
+        industries: 테마에 속하는 산업 목록.
+        scorecard: L1 스코어카드.
+        members: 구성원 재무 요약(시총 상위).
+        prior_thesis: 이전 thesis. 없으면 `None`.
+        prior_thesis_path: `state_dir` 기준 이전 thesis 의 상대 경로.
+        cases: few-shot 케이스 스터디.
+        scan_dir: 쓴 스캔의 라벨(`state/scans/<date>`).
+        warnings: 입력 조립 중 남긴 경고. 리포트에 실린다.
+        decision_date: 판정을 내리는 날. 증거의 미래 여부를 이 날짜로 잰다.
+    """
 
     theme_id: str
     theme_name: str
@@ -194,9 +269,16 @@ class ResearchInputs:
 
     @property
     def member_tickers(self) -> tuple[str, ...]:
+        """구성원 티커(시총 순서 그대로)."""
         return tuple(m.ticker for m in self.members)
 
     def bear_view(self) -> BearInputs:
+        """bear 에게 주는 격리된 부분집합을 만든다.
+
+        Returns:
+            L1 스코어·순위·블록·축 1 판정을 뺀 `BearInputs`. 스코어카드에서는
+            `cycle_class` 만 옮긴다.
+        """
         return BearInputs(
             theme_id=self.theme_id,
             theme_name=self.theme_name,
@@ -211,7 +293,18 @@ class ResearchInputs:
 
 @dataclass(frozen=True)
 class BearInputs:
-    """bear 전용 — **L1 스코어·순위·블록·축1 판정이 없다.** 이 클래스가 곧 격리 계약이다."""
+    """bear 전용 — **L1 스코어·순위·블록·축1 판정이 없다.** 이 클래스가 곧 격리 계약이다.
+
+    Attributes:
+        theme_id: 테마 id.
+        theme_name: 테마 한국어 이름.
+        asof: 가격·재무 스냅샷의 마지막 날.
+        industries: 테마에 속하는 산업 목록.
+        cycle_class: 사이클 분류.
+        members: 구성원 재무 요약.
+        cases: few-shot 케이스 스터디.
+        decision_date: 판정을 내리는 날.
+    """
 
     theme_id: str
     theme_name: str
@@ -227,7 +320,18 @@ class BearInputs:
 
 
 def latest_scan_dir(scans_root: Path, asof: str | None = None) -> Path:
-    """`state/scans/` 아래 `asof` 이하의 최신 스냅샷. 없으면 예외."""
+    """`state/scans/` 아래 `asof` 이하의 최신 스냅샷. 없으면 예외.
+
+    Args:
+        scans_root: 스캔 루트 디렉터리.
+        asof: 상한 날짜(디렉터리 이름과 문자열 비교). `None`·빈 값이면 상한 없음.
+
+    Returns:
+        `scoreboard.csv` 가 있는 스캔 디렉터리 중 가장 늦은 것.
+
+    Raises:
+        InputsError: 루트가 없거나 쓸 수 있는 스캔이 없을 때.
+    """
     if not scans_root.exists():
         raise InputsError(f"스캔 디렉터리가 없다: {scans_root} — 먼저 `msa scan` 을 돌려라")
     dirs = [p for _d, p in scan_dirs(scans_root) if (p / "scoreboard.csv").exists()]
@@ -239,6 +343,21 @@ def latest_scan_dir(scans_root: Path, asof: str | None = None) -> Path:
 
 
 def load_scorecard(scan_dir: Path, theme_id: str) -> ThemeScorecard:
+    """스캔 디렉터리의 `scoreboard.csv`·`indicators.csv` 에서 한 테마의 스코어카드를 읽는다.
+
+    없는 열은 `None` 으로 둔다. 축 1 상태가 없으면 `not_declared`, 사이클 분류가 없으면
+    `unknown` 이다.
+
+    Args:
+        scan_dir: 스캔 디렉터리(`state/scans/<date>`).
+        theme_id: 테마 id.
+
+    Returns:
+        축 1 입력을 포함한 스코어카드.
+
+    Raises:
+        InputsError: 테마가 스코어보드나 indicators 에 없을 때.
+    """
     sb = pd.read_csv(scan_dir / "scoreboard.csv", index_col=0)
     ind = pd.read_csv(scan_dir / "indicators.csv", index_col=0)
     if theme_id not in sb.index:
@@ -249,6 +368,7 @@ def load_scorecard(scan_dir: Path, theme_id: str) -> ThemeScorecard:
     x: Any = ind.loc[theme_id]
 
     def g(row: Any, k: str) -> Any:
+        """행에 열이 있으면 그 값, 없으면 None."""
         return row[k] if k in row.index else None
 
     axis1 = Axis1Inputs(
@@ -304,6 +424,14 @@ def find_prior_thesis(theses_root: Path, theme_id: str, asof: str) -> Path | Non
     `state/theses/` 를 불변으로 선언한 문서가 없다 — 막으면 선언되지 않은 규칙을 만드는 것이
     된다 (`CLAUDE.md` §1). 표류의 영구 기록은 저널 스냅샷(`docs/09` §2)이고, 여기서 복원하는
     것은 재실행이 직전 산출물을 **입력으로 보고 diff 를 리포트에 남기는 것**이다.
+
+    Args:
+        theses_root: thesis 루트 디렉터리(`state/theses`).
+        theme_id: 테마 id.
+        asof: 상한 날짜. 디렉터리 이름과 문자열로 비교한다(같은 날 포함).
+
+    Returns:
+        가장 늦은 thesis 파일 경로. 루트가 없거나 후보가 없으면 `None`.
     """
     if not theses_root.exists():
         return None
@@ -314,7 +442,14 @@ def find_prior_thesis(theses_root: Path, theme_id: str, asof: str) -> Path | Non
 
 
 def load_prior_thesis(path: Path | None) -> dict[str, Any] | None:
-    """이전 thesis — 최상위가 매핑이 아니면 None (diff 없이 진행, 깨진 YAML 은 그대로 던진다)."""
+    """이전 thesis — 최상위가 매핑이 아니면 None (diff 없이 진행, 깨진 YAML 은 그대로 던진다).
+
+    Args:
+        path: thesis 파일 경로. `None` 이면 `None`.
+
+    Returns:
+        thesis dict, 또는 `None`.
+    """
     if path is None:
         return None
     try:
@@ -330,6 +465,12 @@ CASE_STUDY_SKIP = frozenset({"README.md"})
 def load_case_studies(cases_dir: Path | None) -> tuple[CaseStudy, ...]:
     """`docs/cases/*.md`(`Paths.case_studies`) — M6 가 작성한 6건. 없으면 빈 튜플
     (프롬프트에 "few-shot 없음"). 색인(`README.md`)은 뺀다 — 요약표는 판정 사례가 아니다.
+
+    Args:
+        cases_dir: 케이스 디렉터리. `None` 이거나 없으면 빈 튜플.
+
+    Returns:
+        파일 이름순 케이스 스터디.
     """
     if cases_dir is None or not cases_dir.exists():
         return ()
@@ -350,6 +491,21 @@ def members_from_store(
     `msa.data.store.Store`,
     `themes` 는 `msa.themes.ThemeSet` — 타입을 `Any` 로 둔 것은 이 모듈이 스토어 없이도 임포트되게
     하려는 것.
+
+    Args:
+        store: `msa.data.store.Store`.
+        theme_id: 테마 id.
+        themes: `msa.themes.ThemeSet`.
+        asof: PIT 상한 날짜. 재무는 `datekey ≤ asof`, 시총은 `asof` 이하 최근 값이다.
+            마지막 분기가 `asof` 15개월 이전이면 그 구성원은 빠진다.
+        top_n: 시총 상위 몇 명까지 돌려줄지.
+
+    Returns:
+        시총 내림차순 요약. TTM 조건을 못 채운 값은 `None`. 0행이면 경고를 남기고 빈
+        목록을 돌려준다.
+
+    Raises:
+        InputsError: 테마 구성원이 0명일 때.
     """
     from msa.data.pit import L3_TTM_FIELDS, first_reported_quarterly_sql, ttm_window_sql
     from msa.themes import membership_from_store
@@ -430,8 +586,24 @@ def assemble_inputs(
     with_store: bool = True,
     top_members: int = 12,
 ) -> ResearchInputs:
-    """CLI 경로의 입력 조립. 스토어가 없으면 **경고를 남기고** 구성원 요약을 비운다 — 리포트에 "
-    "표시된다. `state_dir` 아래 하위 경로 이름은 `config.Paths` 의 것이다."""
+    """CLI 경로의 입력 조립. 스토어가 없으면 **경고를 남기고** 구성원 요약을 비운다 — 리포트에
+    표시된다. `state_dir` 아래 하위 경로 이름은 `config.Paths` 의 것이다.
+
+    Args:
+        theme_id: 테마 id.
+        state_dir: 상태 디렉터리(`state/`).
+        asof: 스캔 상한 날짜. `None` 이면 최신 스캔, 그 스캔 날짜가 `asof` 가 된다.
+        decision_date: 판정일. `None` 이면 오늘.
+        cases_dir: 케이스 디렉터리. `None` 이면 `Paths.case_studies`.
+        with_store: 거짓이면 스토어를 열지 않고 구성원 요약을 비운다(경고 남김).
+        top_members: 구성원 요약 인원(시총 상위).
+
+    Returns:
+        조립된 입력. 빠진 것은 `warnings` 에 적힌다.
+
+    Raises:
+        InputsError: 스캔이 없거나, 테마가 스캔에 없거나, 구성원이 0명일 때.
+    """
     from msa.themes import load_themes
 
     p = dataclasses.replace(paths(), state=state_dir)

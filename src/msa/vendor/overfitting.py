@@ -57,6 +57,9 @@ def expected_max_sharpe(n_trials: int, sr_var: float) -> float:
     Args:
         n_trials: 시도 횟수 (탐색한 파라미터 조합 수)
         sr_var: 시도들 간 Sharpe 의 분산 (기간 단위)
+
+    Returns:
+        기대 최대 Sharpe SR₀ (기간 단위). `n_trials <= 1` 이거나 `sr_var <= 0` 이면 0.0.
     """
     if n_trials <= 1 or sr_var <= 0:
         return 0.0
@@ -83,6 +86,7 @@ def deflated_sharpe_ratio(
 
     Returns:
         DSR ∈ [0,1]. 0.95 이상이면 다중검정을 감안해도 유의.
+        결측을 뺀 관측이 10개 미만이거나 표준편차가 0 이면 NaN.
     """
     r = returns.dropna()
     t_obs = len(r)
@@ -107,6 +111,15 @@ def deflated_sharpe_ratio(
 
 @dataclass(frozen=True)
 class PBOResult:
+    """CSCV 로 낸 PBO 추정 결과.
+
+    Attributes:
+        pbo: IS 최적 전략의 OOS 순위가 중앙값 미만인 조합의 비율 (0..1).
+        logits: 조합별 로짓 λ = ln(ω/(1−ω)). 음수면 OOS 중앙값 미만.
+        n_splits: 실제로 평가한 IS/OOS 조합 수.
+        oos_sharpe_of_is_best: 조합별 IS 최적 전략의 OOS Sharpe (기간 단위).
+    """
+
     pbo: float  # OOS 순위가 중앙값 미만인 빈도
     logits: np.ndarray  # 조합별 λ = ln(ω/(1−ω))
     n_splits: int
@@ -114,6 +127,7 @@ class PBOResult:
 
     @property
     def is_overfit(self) -> bool:
+        """PBO 가 0.5 를 넘으면 True — 선택 과정이 노이즈 피팅이라는 뜻."""
         return self.pbo > 0.5
 
 
@@ -132,9 +146,17 @@ def probability_of_backtest_overfitting(
         n_blocks: 시계열을 자를 블록 수 (짝수). 블록 단위로 자르는 이유는
             일별 셔플이 자기상관을 파괴해 PBO 를 과소평가하기 때문.
         max_splits: 평가할 IS/OOS 조합 수 상한 (C(10,5)=252 는 전수)
+        seed: 조합 수가 `max_splits` 를 넘을 때 표본을 뽑는 난수 시드.
 
     구현 노트: 각 조합에서 IS Sharpe 최댓값 전략을 뽑고, 그 전략의
     OOS 상대순위 ω 를 구한다. ω < 0.5 (중앙값 미만) 빈도가 PBO.
+    전부 결측인 행은 버리고, 남은 결측은 0 으로 채운다.
+
+    Returns:
+        PBO · 조합별 로짓 · 평가한 조합 수 · IS 최적 전략의 OOS Sharpe 를 담은 `PBOResult`.
+
+    Raises:
+        ValueError: 전략(열)이 2개 미만이거나 관측이 `n_blocks * 2` 개 미만일 때.
     """
     m = trial_returns.dropna(how="all").fillna(0.0).to_numpy()
     t_obs, n_cfg = m.shape

@@ -115,6 +115,14 @@ def structure_scores(
     `scores` 는 `scoreboard_history(ind, themes)` (없으면 계산). 블록 백분위 `*_pct` 와 클래스는
     거기서 그대로 가져온다 — S0 과 같은 입력이다. `S3`·`S2p` 는 `S2` 와 **자격이 같고** 점수만
     다르다 (docs/17 §2) — 그래서 세 후보의 유효 월·우주가 정확히 같고 스프레드를 짝지을 수 있다.
+
+    Args:
+        ind: 테마 × 월말 지표 (S1 게이트가 `dd_10y`·`months_since_peak` 를 읽는다).
+        themes: 테마 집합.
+        scores: 미리 계산한 `scoreboard_history` 표. None 이면 여기서 계산한다.
+
+    Returns:
+        `(date, theme)` 인덱스로 정렬한 긴 표. 자격 밖의 점수는 NaN, `cycle_class` 열을 함께 싣는다.
     """
     sb = scoreboard_history(ind, themes) if scores is None else scores
     BP = sb[[f"{b}_pct" for b in BLOCKS]].copy()
@@ -161,6 +169,24 @@ def structure_scores(
 
 @dataclass(frozen=True)
 class StructureResult:
+    """집계 구조 검정(M3.6·M3.7)의 산출 전부.
+
+    Attributes:
+        scores: `structure_scores` 의 긴 표.
+        ic: 구조별 월별 rank-IC 긴 표.
+        ic_summary: 창·호라이즌·구조별 IC 요약.
+        spread: 구조별 월별 상위 − 하위 스프레드 긴 표.
+        spread_summary: 스프레드 요약.
+        eligibility: 월말별 G(t)·자격 집합 크기.
+        dsr: 창·구조·호라이즌·계열별 DSR 기록.
+        verdicts: M3.6 판정 (구조별 rank-IC CI 하한 > 0 여부).
+        spread_diff: M3.7 짝지은 스프레드 차 긴 표.
+        spread_diff_summary: 짝지은 차 요약.
+        pbo: M3.7 CSCV PBO 기록 (판정 아님).
+        verdicts_m37: M3.7 판정 (후보 − S2 차의 CI).
+        meta: 선언값·자격 집합 통계·입력 정보.
+    """
+
     scores: pd.DataFrame
     ic: pd.DataFrame
     ic_summary: pd.DataFrame
@@ -177,6 +203,14 @@ class StructureResult:
 
 
 def _eligibility_table(sc: pd.DataFrame) -> pd.DataFrame:
+    """월말별 점수 보유·자격 집합 크기 표.
+
+    Args:
+        sc: `structure_scores` 의 긴 표.
+
+    Returns:
+        `date` 인덱스, `n_scored_S0`(S0 점수가 있는 테마 수)·`n_S1`·`n_S2`(자격 테마 수) 열.
+    """
     g = sc.groupby(level="date")
     tab = pd.DataFrame(
         {
@@ -196,6 +230,14 @@ def spread_diff_series(sp: pd.DataFrame) -> pd.DataFrame:
     같게 두므로 `summarize_spread` 가 그대로 먹는다 — **새 통계 함수는 없다**(docs/17 §3). 세 후보는
     자격이 같아 같은 달에 같은 우주를 보므로(`structure_scores`) 차는 순위 규칙만의 차다.
     어느 한쪽이 NaN 인 달은 차도 NaN 이고 요약에서 `n_months_dropped` 로 센다.
+
+    Args:
+        sp: `spread_series` 의 긴 표 (`date`·`horizon`·`variant`·`spread`·`n_universe`·
+            `n_small_excluded`).
+
+    Returns:
+        `DIFF_PAIRS` 마다 `variant="<후보>-S2"` 행을 쌓은 긴 표 (`ret_top`·`ret_bot` 은 NaN,
+        우주 크기는 후보 쪽 값). 입력이 비면 입력을 그대로 돌려준다.
     """
     if sp.empty:
         return sp
@@ -226,7 +268,14 @@ def spread_diff_series(sp: pd.DataFrame) -> pd.DataFrame:
 
 
 def _diff_verdict(row: pd.Series) -> str:
-    """docs/17 §4 — 한쪽만 본다: 하한 > 0 이면 이겼다, 상한 < 0 이면 졌다, 나머지는 구분 안 됨."""
+    """docs/17 §4 — 한쪽만 본다: 하한 > 0 이면 이겼다, 상한 < 0 이면 졌다, 나머지는 구분 안 됨.
+
+    Args:
+        row: 요약 표의 한 행 (`ci_lo`·`ci_hi`).
+
+    Returns:
+        `beats_S2`·`worse_than_S2`·`indistinguishable` 중 하나. CI 가 NaN 이면 `undetermined`.
+    """
     lo, hi = float(row["ci_lo"]), float(row["ci_hi"])
     if np.isnan(lo) or np.isnan(hi):
         return "undetermined"
@@ -252,6 +301,17 @@ def run_structure_backtest(
     - M3.6 (`docs/12` §4.2): 주 창·12M·후보 rank-IC 의 95% CI 하한 > 0 → 후보별 pass/fail.
     - M3.7 (`docs/17` §4): 주 창·12M·**짝지은 스프레드 차** `X − S2` 의 95% CI 하한 > 0 → S2 를
       이겼다. 0 을 포함하면 구분되지 않는다, 상한 < 0 이면 S2 보다 나빴다.
+
+    Args:
+        panel: 테마 가격 패널 (전방 초과수익·소표본 이력의 재료).
+        ind: 테마 × 월말 지표.
+        themes: 테마 집합.
+        scores: 미리 계산한 `scoreboard_history` 표. None 이면 계산한다.
+        fwd: 미리 계산한 전방 초과수익. None 이면 `PBO_HORIZON`·`HORIZONS` 로 계산한다.
+        n_trials_base: DSR 시도 수의 기저. None 이면 `count_trials()["total"]`.
+
+    Returns:
+        IC·스프레드·짝지은 차·DSR·PBO·두 판정을 담은 `StructureResult`.
     """
     sc = structure_scores(ind, themes, scores)
     by_id = themes.by_id()
@@ -468,6 +528,17 @@ def run_structure_backtest(
 
 
 def render_structure_report(res: StructureResult) -> str:
+    """사람이 읽는 구조 검정 리포트 — M3.6 판정 표, 자격 집합 크기, IC 요약, M3.7 절.
+
+    Args:
+        res: `run_structure_backtest` 의 결과.
+
+    Returns:
+        줄바꿈으로 이은 리포트 본문.
+
+    Raises:
+        KeyError: `res.verdicts` 나 `res.meta["eligibility"]` 에 필수 키가 없을 때.
+    """
     v = res.verdicts
     L = [
         "M3.6 · 설계 질문 1 — A(망각) 집계 구조 검정 (docs/12 §4, 사전 등록)",
@@ -532,7 +603,15 @@ _VERDICT_KO = {
 
 
 def _m37_lines(res: StructureResult) -> list[str]:
-    """M3.7 — 짝지은 스프레드 차 판정 표 (docs/17 §4)."""
+    """M3.7 — 짝지은 스프레드 차 판정 표 (docs/17 §4).
+
+    Args:
+        res: 구조 검정 결과.
+
+    Returns:
+        리포트에 덧붙일 줄 목록 — 판정 표, 창·호라이즌별 차, 후보 스프레드, PBO.
+        `verdicts_m37` 이 비면 빈 목록.
+    """
     v = res.verdicts_m37
     if not v:
         return []
@@ -604,7 +683,16 @@ def run_structures(
     *, out_root: Path | None = None, write: bool = True, force: bool = False
 ) -> StructureResult:
     """`msa backtest l1-structures` — 캐시에서 입력을 받아 S0·S1·S2 를 재고
-    `state/backtests/l1/<store_end>/` 에 `structures_*` 파일로 쓴다 (관문 0 산출물 옆)."""
+    `state/backtests/l1/<store_end>/` 에 `structures_*` 파일로 쓴다 (관문 0 산출물 옆).
+
+    Args:
+        out_root: 산출물 루트. None 이면 `paths().backtests_l1`.
+        write: True 면 스냅샷을 쓴다.
+        force: True 면 입력 캐시를 무시하고 다시 만든다 (`load_inputs` 에 넘긴다).
+
+    Returns:
+        구조 검정 결과. 메타에 `inputs` 가 붙는다.
+    """
     from msa.config import paths
     from msa.io import dump_json, write_snapshot
     from msa.l1.backtest import load_inputs

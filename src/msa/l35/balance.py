@@ -205,12 +205,32 @@ SCHEMA: dict[str, Any] = {
 
 
 def _need(cond: bool, msg: str) -> None:
+    """조건이 거짓이면 그 문서를 거부한다.
+
+    Args:
+        cond: 지켜져야 할 조건.
+        msg: 거부 사유. 그대로 예외 메시지가 된다.
+
+    Raises:
+        BalanceRejected: `cond` 가 거짓일 때.
+    """
     if not cond:
         raise BalanceRejected(msg)
 
 
 def _check_cagr(label: str, block: Mapping[str, Any]) -> None:
-    """`cagr_pct` 의 **단위**를 검사하고 실수로 정규화한다. 값의 좋고 나쁨은 보지 않는다."""
+    """`cagr_pct` 의 **단위**를 검사하고 실수로 정규화한다. 값의 좋고 나쁨은 보지 않는다.
+
+    Args:
+        label: 오류 메시지에 쓸 블록 이름(`demand`·`supply`).
+        block: `cagr_pct` 를 담은 블록. 값이 `None` 이면 검사하지 않는다. 변경 가능한
+            매핑이고 값이 float 가 아니면 제자리에서 float 로 바꿔 쓴다.
+
+    Raises:
+        BalanceRejected: 숫자로 읽을 수 없거나, 절댓값이 `CAGR_PCT_MAX`(퍼센트 포인트)를
+            넘거나, 0 이 아닌데 `_SUSPICIOUS_RATIO` 보다 작아 비율로 잘못 쓴 것으로
+            보일 때.
+    """
     raw = block.get("cagr_pct")
     if raw is None:
         return
@@ -235,7 +255,19 @@ def _check_cagr(label: str, block: Mapping[str, Any]) -> None:
 
 
 def validate(doc: Mapping[str, Any]) -> None:
-    """수급 문서를 검증한다. 어기면 `BalanceRejected` — 저장 전에 부른다."""
+    """수급 문서를 검증한다. 어기면 `BalanceRejected` — 저장 전에 부른다.
+
+    `theme`·`unit`·`evidence`(URL·claim·reliability·중복 없는 정수 id)·세 판정의 enum,
+    `constrained` 의 경직성 근거, `tightening` 의 `who_captures_it`·`what_would_close_it`,
+    `evidence_ids` 의 실재를 본다. 검사 중 `demand`·`supply` 의 `cagr_pct` 를 float 로
+    정규화할 수 있다(`_check_cagr`).
+
+    Args:
+        doc: 수급 문서.
+
+    Raises:
+        BalanceRejected: 계약을 하나라도 어겼을 때.
+    """
     _need(bool(str(doc.get("theme") or "").strip()), "theme 이 비었다")
     _need(
         bool(str(doc.get("unit") or "").strip()),
@@ -327,12 +359,32 @@ def validate(doc: Mapping[str, Any]) -> None:
 
 
 def path_for(root: Path, theme: str) -> Path:
+    """테마의 수급 문서 경로.
+
+    Args:
+        root: 수급 문서 디렉터리.
+        theme: 테마 id.
+
+    Returns:
+        `<root>/<theme>.balance.yaml`. 존재 여부는 보지 않는다.
+    """
     return Path(root) / f"{theme}.balance.yaml"
 
 
 def write(root: Path, doc: Mapping[str, Any]) -> Path:
     """검증 후 저장. 같은 테마를 다시 조사하면 덮어쓴다 — 수급 구조는 시점의 판단이고
-    이력은 `journal/` 이 진다."""
+    이력은 `journal/` 이 진다.
+
+    Args:
+        root: 수급 문서 디렉터리. 없으면 만든다.
+        doc: 수급 문서. `theme` 이 파일 이름이 된다.
+
+    Returns:
+        쓴 파일 경로.
+
+    Raises:
+        BalanceRejected: `validate` 를 통과하지 못했을 때. 이때 파일은 쓰지 않는다.
+    """
     validate(doc)
     p = path_for(root, str(doc["theme"]))
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -341,6 +393,15 @@ def write(root: Path, doc: Mapping[str, Any]) -> Path:
 
 
 def read(root: Path, theme: str) -> dict[str, Any] | None:
+    """테마의 수급 문서를 읽는다. 검증은 하지 않는다.
+
+    Args:
+        root: 수급 문서 디렉터리.
+        theme: 테마 id.
+
+    Returns:
+        문서 dict. 파일이 없거나 최상위가 매핑이 아니면 `None`.
+    """
     p = path_for(root, theme)
     if not p.exists():
         return None
@@ -349,6 +410,14 @@ def read(root: Path, theme: str) -> dict[str, Any] | None:
 
 
 def _asof(doc: Mapping[str, Any]) -> date | None:
+    """문서의 조사 기준일.
+
+    Args:
+        doc: 수급 문서.
+
+    Returns:
+        `asof` 를 ISO 날짜로 읽은 값. 없거나 읽을 수 없으면 `None`.
+    """
     try:
         return date.fromisoformat(str(doc.get("asof")))
     except (TypeError, ValueError):
@@ -356,7 +425,16 @@ def _asof(doc: Mapping[str, Any]) -> date | None:
 
 
 def is_stale(doc: Mapping[str, Any] | None, *, today: date) -> bool:
-    """조사가 낡았나. **문서가 없으면 낡은 것이 아니라 없는 것**이고, 그 구분은 호출자가 한다."""
+    """조사가 낡았나. **문서가 없으면 낡은 것이 아니라 없는 것**이고, 그 구분은 호출자가 한다.
+
+    Args:
+        doc: 수급 문서. `None`·빈 문서면 `False`.
+        today: 경과일을 셀 기준일.
+
+    Returns:
+        `asof` 로부터 `BALANCE_STALE_DAYS` 일을 넘겼으면 `True`. `asof` 를 읽을 수
+        없어도 `True`.
+    """
     if not doc:
         return False
     d = _asof(doc)
@@ -370,6 +448,16 @@ def rotation(root: Path, themes: Iterable[str], *, n: int, today: date) -> list[
 
     `n` 은 한 번에 부를 개수다. 134 테마를 다 돌지 않는 것이 설계이지 제약이 아니다
     (`docs/26` §3.4). 신선한 조사가 있는 테마는 아예 후보가 아니다.
+
+    Args:
+        root: 수급 문서 디렉터리.
+        themes: 후보 테마 id.
+        n: 돌려줄 최대 개수. 0 이하면 빈 목록.
+        today: 낡음을 판정할 기준일.
+
+    Returns:
+        조사 없는 테마(이름순), 그다음 낡은 테마(`asof` 오래된 순, 날짜를 못 읽으면
+        맨 앞)를 이어 붙여 앞에서 `n` 개.
     """
     if n <= 0:
         return []
@@ -388,7 +476,15 @@ def rotation(root: Path, themes: Iterable[str], *, n: int, today: date) -> list[
 
 
 def summarize_theme(doc: Mapping[str, Any] | None, *, today: date | None = None) -> str:
-    """리포트 한 줄. **조사가 없으면 '중립' 이 아니라 '없음' 이다** (`docs/26` §5)."""
+    """리포트 한 줄. **조사가 없으면 '중립' 이 아니라 '없음' 이다** (`docs/26` §5).
+
+    Args:
+        doc: 수급 문서. `None`·빈 문서면 "조사 없음" 문장을 돌려준다.
+        today: 주어지면 조사 경과일과 낡음 표시를 붙인다.
+
+    Returns:
+        테마·균형 판정·수요/공급 판정·`ratio_note` 를 담은 마크다운 한 줄.
+    """
     if not doc:
         return "수급 조사 없음 — 조사를 안 했다는 뜻이지 수급이 중립이라는 뜻이 아니다"
     bal = doc.get("balance") or {}
@@ -407,6 +503,11 @@ def summarize_theme(doc: Mapping[str, Any] | None, *, today: date | None = None)
 
 
 def declared_constants() -> dict[str, Any]:
+    """이 계층의 선언 상수와 운영 원칙을 기록용으로 돌려준다.
+
+    Returns:
+        `balance_stale_days`·`rigidity_kinds`·`cadence`·`effect`·`claim` 키의 dict.
+    """
     return {
         "balance_stale_days": BALANCE_STALE_DAYS,
         "rigidity_kinds": list(RIGIDITY_KINDS),
@@ -417,6 +518,14 @@ def declared_constants() -> dict[str, Any]:
 
 
 def summarize(docs: Sequence[Mapping[str, Any]]) -> str:
+    """수급 문서 묶음의 균형 판정별 건수 한 줄.
+
+    Args:
+        docs: 수급 문서들.
+
+    Returns:
+        `BALANCE_VERDICTS` 순서의 판정별 건수. 비면 "수급 조사 0건".
+    """
     if not docs:
         return "수급 조사 0건"
     counts = {

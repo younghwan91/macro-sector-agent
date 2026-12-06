@@ -76,7 +76,16 @@ HUMAN_FIELDS_ALWAYS: tuple[str, ...] = (
 
 @dataclass
 class Ingested:
-    """한 테마의 적재 결과 한 줄 — 무엇을 어디에 썼는가(또는 왜 못 썼는가)."""
+    """한 테마의 적재 결과 한 줄 — 무엇을 어디에 썼는가(또는 왜 못 썼는가).
+
+    Attributes:
+        theme: 테마 키 (읽지 못한 파일이면 파일 이름에서 얻은 키).
+        status: `gate_result.status` 또는 `unreadable`.
+        action: 한 일 (`reject_ingested`·`reject_skipped`·`reject_blocked`·
+            `watchlist_added`·`watchlist_updated`·`draft_written`·`unknown_status` 등).
+        detail: 설명.
+        paths: 쓴(또는 쓸) 파일 경로들.
+    """
 
     theme: str
     status: str  # gate_result.status 또는 "unreadable"
@@ -88,6 +97,19 @@ class Ingested:
 
 @dataclass
 class IngestReport:
+    """`msa ops ingest-theses` 한 번의 보고서.
+
+    Attributes:
+        asof: 라운드 날짜.
+        theses_dir: 읽은 thesis 디렉터리 (저장소 상대 경로).
+        scan_dir: 순위를 읽은 스캔 라벨. 없으면 None.
+        write: False 면 dry-run (파일을 쓰지 않았다).
+        rows: 테마별 적재 결과.
+        missing_rank: `scoreboard.csv` 에서 순위를 못 찾은 테마.
+        human_todo: 진입 초안을 쓴 테마 → 사람이 채울 필드 목록.
+        notes: 비고.
+    """
+
     asof: date
     theses_dir: str
     scan_dir: str | None
@@ -99,33 +121,52 @@ class IngestReport:
 
     # --- 집계 (보고서 출력과 테스트가 같은 숫자를 본다)
     def count(self, action: str) -> int:
+        """`action` 이 같은 행 수.
+
+        Args:
+            action: 셀 동작 이름.
+
+        Returns:
+            건수.
+        """
         return sum(1 for r in self.rows if r.action == action)
 
     @property
     def n_theses(self) -> int:
+        """처리한 thesis 수 (읽지 못한 것 포함)."""
         return len(self.rows)
 
     @property
     def n_rejected_ingested(self) -> int:
+        """저널과 기각 대장에 적재한 기각 수."""
         return self.count("reject_ingested")
 
     @property
     def n_rejected_skipped(self) -> int:
+        """이미 대장에 있어 건너뛴 기각 수."""
         return self.count("reject_skipped")
 
     @property
     def n_rejected_blocked(self) -> int:
+        """적재하지 못한 기각 수."""
         return self.count("reject_blocked")
 
     @property
     def n_watchlist_upserts(self) -> int:
+        """관찰 목록에 추가하거나 갱신한 수."""
         return self.count("watchlist_added") + self.count("watchlist_updated")
 
     @property
     def n_drafts(self) -> int:
+        """쓴 진입 초안 수."""
         return self.count("draft_written")
 
     def render(self) -> str:
+        """보고서를 마크다운 텍스트로 그린다.
+
+        Returns:
+            요약 · 테마별 행 · 초안별 사람 몫 · 비고. 끝에 줄바꿈이 붙는다.
+        """
         mode = "" if self.write else " (dry-run — 파일을 쓰지 않았다)"
         L = [
             f"# L3 적재 · {self.asof} · {self.theses_dir}{mode}",
@@ -159,22 +200,43 @@ class IngestReport:
 @dataclass(frozen=True)
 class ScoreboardView:
     """`state/scans/<date>/scoreboard.csv` 의 순위·블록만. 파일이 없으면 `table=None` 으로
-    **명시**."""
+    **명시**.
+
+    Attributes:
+        scan_dir: 스캔 디렉터리. 없으면 None.
+        table: 테마 인덱스의 스코어보드 표. 파일이 없으면 None.
+    """
 
     scan_dir: Path | None
     table: pd.DataFrame | None
 
     @property
     def label(self) -> str | None:
+        """기록용 라벨 `state/scans/<dir 이름>`. 스캔 디렉터리가 없으면 None."""
         return f"state/scans/{self.scan_dir.name}" if self.scan_dir is not None else None
 
     def rank(self, theme: str) -> int | None:
+        """테마의 스코어보드 순위.
+
+        Args:
+            theme: 테마 키.
+
+        Returns:
+            순위. 표·테마·`rank` 열이 없거나 값이 비면 None.
+        """
         if self.table is None or theme not in self.table.index or "rank" not in self.table.columns:
             return None
         return opt_int(self.table.loc[theme, "rank"])
 
     def blocks(self, theme: str) -> dict[str, float] | None:
-        """A..F 6개 전부 있을 때만 돌려준다 — 일부만 채운 표는 값이 아니다."""
+        """A..F 6개 전부 있을 때만 돌려준다 — 일부만 채운 표는 값이 아니다.
+
+        Args:
+            theme: 테마 키.
+
+        Returns:
+            블록 이름 → 점수. 표·테마·블록 열이 없거나 값 하나라도 비면 None.
+        """
         if self.table is None or theme not in self.table.index:
             return None
         if any(b not in self.table.columns for b in BLOCKS):
@@ -187,6 +249,14 @@ class ScoreboardView:
 
 
 def load_scoreboard(scan_dir: Path | None) -> ScoreboardView:
+    """스캔 디렉터리의 `scoreboard.csv` 를 읽는다.
+
+    Args:
+        scan_dir: 스캔 디렉터리. None 이어도 된다.
+
+    Returns:
+        `ScoreboardView`. 디렉터리나 파일이 없으면 `table=None`.
+    """
     if scan_dir is None or not (scan_dir / "scoreboard.csv").exists():
         return ScoreboardView(scan_dir=scan_dir, table=None)
     return ScoreboardView(
@@ -196,7 +266,15 @@ def load_scoreboard(scan_dir: Path | None) -> ScoreboardView:
 
 def resolve_scan_dir(thesis: dict[str, Any], explicit: Path | None) -> Path | None:
     """`--scan` 이 없으면 thesis 가 적어 둔 `inputs.scan_dir` 라벨(`state/scans/<date>`)을 현재
-    `state/scans/` 아래에서 찾는다. 못 찾으면 None — 호출자가 보고한다."""
+    `state/scans/` 아래에서 찾는다. 못 찾으면 None — 호출자가 보고한다.
+
+    Args:
+        thesis: thesis dict.
+        explicit: `--scan` 으로 받은 경로. 있으면 그대로 돌려준다.
+
+    Returns:
+        스캔 디렉터리, 또는 None.
+    """
     if explicit is not None:
         return explicit
     label = (thesis.get("inputs") or {}).get("scan_dir")
@@ -212,29 +290,68 @@ def resolve_scan_dir(thesis: dict[str, Any], explicit: Path | None) -> Path | No
 
 
 def _axis_verdicts(thesis: dict[str, Any]) -> dict[str, str]:
-    """`value_trap_axes[*].verdict` 5축 — 저널이 요구하는 모양 (`docs/09` §2)."""
+    """`value_trap_axes[*].verdict` 5축 — 저널이 요구하는 모양 (`docs/09` §2).
+
+    Args:
+        thesis: thesis dict.
+
+    Returns:
+        축 이름 → 판정 문자열. 없는 축은 `"None"`.
+    """
     axes = thesis.get("value_trap_axes") or {}
     return {a: str((axes.get(a) or {}).get("verdict")) for a in AXES}
 
 
 def _evidence_refs(thesis: dict[str, Any]) -> dict[str, list[int]]:
+    """축별 `evidence_refs` (증거 번호 목록).
+
+    Args:
+        thesis: thesis dict.
+
+    Returns:
+        축 이름 → 증거 번호 목록. 없는 축은 빈 리스트.
+    """
     axes = thesis.get("value_trap_axes") or {}
     return {a: [int(x) for x in (axes.get(a) or {}).get("evidence_refs", []) or []] for a in AXES}
 
 
 def _gate(thesis: dict[str, Any]) -> dict[str, Any]:
+    """thesis 의 `gate_result`.
+
+    Args:
+        thesis: thesis dict.
+
+    Returns:
+        `gate_result` dict. 없거나 dict 가 아니면 빈 dict.
+    """
     g = thesis.get("gate_result")
     return g if isinstance(g, dict) else {}
 
 
 def _conf(thesis: dict[str, Any]) -> float | None:
+    """thesis 의 `cycle_confidence`.
+
+    Args:
+        thesis: thesis dict.
+
+    Returns:
+        확신도. 없으면 None.
+    """
     c = thesis.get("cycle_confidence")
     return None if c is None else float(c)
 
 
 def _scan_label(thesis: dict[str, Any], sb: ScoreboardView) -> str:
     """기록에 남기는 스캔 경로 — thesis 가 본 라벨이 우선 (그 결정이 본 스코어보드), 없으면
-    `--scan`."""
+    `--scan`.
+
+    Args:
+        thesis: thesis dict.
+        sb: `--scan` 스코어보드.
+
+    Returns:
+        스캔 라벨. 둘 다 없으면 빈 문자열.
+    """
     label = (thesis.get("inputs") or {}).get("scan_dir")
     return str(label) if label else (sb.label or "")
 
@@ -244,7 +361,17 @@ def reject_record(
 ) -> RejectRecord:
     """기각 thesis → 저널 기각 항목 (기계 작성). `path` 는 `gate_result.path`, 사유는
     `rejections-pending.yaml` 행과 같은 꼴(`rule — reason`). `override_reason` 은 비운다 —
-    기계가 기각한 것이므로 "사람이 편입하지 않은 이유" 가 성립하지 않는다."""
+    기계가 기각한 것이므로 "사람이 편입하지 않은 이유" 가 성립하지 않는다.
+
+    Args:
+        thesis: 기각된 thesis dict (`theme_id` 필수).
+        asof: 기각일.
+        scoreboard_rank: 스코어보드 순위. None 이면 0 을 넣어 `validate()` 가 거부하게 둔다.
+        scan: 스캔 라벨.
+
+    Returns:
+        `RejectRecord` (검증 전).
+    """
     g = _gate(thesis)
     path = g.get("path")
     return RejectRecord(
@@ -263,7 +390,15 @@ def reject_record(
 
 
 def rejection_from_record(rec: RejectRecord, *, journal_path: str) -> Rejection:
-    """저널 기각 항목 → 기각 대장 행 (`docs/09` §4). `journal` 열이 저널 항목을 가리킨다."""
+    """저널 기각 항목 → 기각 대장 행 (`docs/09` §4). `journal` 열이 저널 항목을 가리킨다.
+
+    Args:
+        rec: 저널 기각 항목.
+        journal_path: 저널 항목 경로 (저장소 상대).
+
+    Returns:
+        `r_12m`·`r_24m` 이 빈 기각 대장 행.
+    """
     return Rejection(
         theme=rec.theme,
         rejected_at=rec.date,
@@ -278,7 +413,14 @@ def rejection_from_record(rec: RejectRecord, *, journal_path: str) -> Rejection:
 
 
 def _waiting_condition_contested(thesis: dict[str, Any]) -> str:
-    """referee 의 미해소 판정 + key_uncertainties — 무엇이 관측되면 재검토하는가."""
+    """referee 의 미해소 판정 + key_uncertainties — 무엇이 관측되면 재검토하는가.
+
+    Args:
+        thesis: contested thesis dict.
+
+    Returns:
+        ` / ` 로 이은 대기 조건. 둘 다 없으면 게이트 사유(또는 기본 문구).
+    """
     g = _gate(thesis)
     parts: list[str] = []
     ruling = g.get("referee_ruling")
@@ -294,7 +436,14 @@ def _waiting_condition_contested(thesis: dict[str, Any]) -> str:
 
 def _watch_reason_ineligible(thesis: dict[str, Any]) -> tuple[str, str]:
     """passed 인데 편입 불가 → (reason, waiting_condition). 축 1 을 쓸 수 없는 것이 원인이면
-    `axis1_unavailable`, 아니면 게이트가 적은 사유 그대로 `awaiting_condition`."""
+    `axis1_unavailable`, 아니면 게이트가 적은 사유 그대로 `awaiting_condition`.
+
+    Args:
+        thesis: 게이트를 통과했지만 편입 불가인 thesis dict.
+
+    Returns:
+        `(관찰 사유, 대기 조건)`.
+    """
     g = _gate(thesis)
     a1 = (thesis.get("value_trap_axes") or {}).get("unit_demand") or {}
     gate_note = f"{g.get('rule', '')} — {g.get('reason', '')}".strip(" —") or "게이트 사유 없음"
@@ -313,6 +462,20 @@ def watch_item(
     thesis_path: Path,
     scoreboard_rank: int | None,
 ) -> WatchItem:
+    """thesis 로 관찰 목록 행을 만든다.
+
+    Args:
+        thesis: thesis dict (`theme_id` 필수).
+        asof: 올린 날.
+        reason: 관찰 사유 (`WATCH_REASONS` 값만 받는다고 가정한다).
+        waiting_condition: 대기 조건.
+        scan: 스캔 라벨.
+        thesis_path: thesis 파일 경로 (저장소 상대로 바꿔 적는다).
+        scoreboard_rank: 스코어보드 순위. 없으면 None.
+
+    Returns:
+        `WatchItem`.
+    """
     return WatchItem(
         theme=str(thesis["theme_id"]),
         added_at=asof,
@@ -327,7 +490,17 @@ def watch_item(
 
 
 def upsert_watch(items: list[WatchItem], new: WatchItem) -> tuple[list[WatchItem], bool]:
-    """테마별 upsert — 있으면 `added_at` 은 그대로 두고 나머지를 갱신. 반환 (목록, 추가됐는가)."""
+    """테마별 upsert — 있으면 `added_at` 은 그대로 두고 나머지를 갱신. 반환 (목록, 추가됐는가).
+
+    입력 목록은 바꾸지 않고 새 목록을 돌려준다.
+
+    Args:
+        items: 기존 관찰 목록.
+        new: 넣을 항목.
+
+    Returns:
+        `(새 목록, 새로 추가됐으면 True · 기존 행을 갱신했으면 False)`.
+    """
     for i, cur in enumerate(items):
         if cur.theme == new.theme:
             out = list(items)
@@ -346,7 +519,17 @@ def entry_draft(
     """진입 항목 초안 dict (`msa journal new --from` 의 entry 모양) + 사람이 채울 필드 목록.
 
     기계가 아는 값만 넣는다 — 모르는 값(블록)은 **가짜 0 이 아니라 비운다**: `EntryRecord`
-    가 거부하므로 사람이 채울 때까지 저널에 들어가지 않는다."""
+    가 거부하므로 사람이 채울 때까지 저널에 들어가지 않는다.
+
+    Args:
+        thesis: 편입 가능으로 통과한 thesis dict (`theme_id` 필수).
+        asof: 진입 항목 날짜.
+        scan: 스캔 라벨.
+        l1_blocks: 스코어보드 A..F 값. None 이면 빈 dict 로 두고 사람 몫에 추가한다.
+
+    Returns:
+        `(초안 dict, 사람이 채울 필드 설명 목록)`.
+    """
     todo = list(HUMAN_FIELDS_ALWAYS)
     if l1_blocks is None:
         todo.append("l1_blocks — 스코어보드(A..F) 6개 값 (scoreboard.csv 에서 읽지 못했다)")
@@ -370,7 +553,15 @@ def entry_draft(
 
 
 def render_draft(d: dict[str, Any], todo: list[str]) -> str:
-    """초안 파일 본문 — 머리 주석(사람 몫)과 YAML. 주석은 `yaml.safe_load` 가 무시한다."""
+    """초안 파일 본문 — 머리 주석(사람 몫)과 YAML. 주석은 `yaml.safe_load` 가 무시한다.
+
+    Args:
+        d: 초안 dict.
+        todo: 머리 주석에 나열할 사람 몫 필드.
+
+    Returns:
+        파일 본문 문자열.
+    """
     head = [
         "# 진입 항목 초안 — msa ops ingest-theses 가 만들었다. 저널 항목이 아니다.",
         "# 아래를 채운 뒤: msa journal new --from <이 파일>  (비면 EntryRecord 가 거부한다)",
@@ -389,7 +580,14 @@ def render_draft(d: dict[str, Any], todo: list[str]) -> str:
 
 
 def _journal_rel(p: Path) -> str:
-    """대장·관찰 목록에 적는 저널 경로 — 저장소 안이면 `journal/...`, 밖이면 절대 경로."""
+    """대장·관찰 목록에 적는 저널 경로 — 저장소 안이면 `journal/...`, 밖이면 절대 경로.
+
+    Args:
+        p: 저널 항목 경로.
+
+    Returns:
+        기록용 경로 문자열.
+    """
     return rel(p)
 
 
@@ -412,6 +610,26 @@ def ingest_round(
     `thesis_paths` 를 주면 디렉터리를 훑는 대신 **그 파일들만** 적재한다 — 새 L3 라운드 없이
     이미 있는 thesis(사람 논지·직전 라운드)로 게이트 판정만 하는 경로(`msa run monthly
     --provider none`)가 쓴다. 판정 규칙은 같다; 진입 초안은 `theses_dir` 에 쓴다.
+
+    읽지 못한 thesis 는 `unreadable` 행으로 남기고 계속한다. 저널 기각 항목은 기각 대장이
+    저장된 뒤에 쓴다.
+
+    Args:
+        theses_dir: 라운드 디렉터리 (`state/theses/<date>/`).
+        asof: 라운드 날짜 (기각일·관찰 목록 추가일).
+        scan_dir: `--scan` 으로 받은 스캔 디렉터리. None 이면 thesis 의 라벨에서 찾는다.
+        journal_dir: 저널 디렉터리.
+        rejections_path: `rejections.yaml` 경로.
+        watchlist_path: `watchlist.yaml` 경로.
+        write: False 면 dry-run.
+        thesis_paths: 적재할 thesis 파일들. None 이면 `theses_dir` 을 훑는다.
+
+    Returns:
+        테마별 결과와 집계를 담은 `IngestReport`. 적재할 파일이 없으면 비고만 담는다.
+
+    Raises:
+        StateFileError: 기존 기각 대장·관찰 목록이 스키마를 어기거나, 대장 저장이 불변 규칙을
+            어길 때.
     """
     report = IngestReport(
         asof=asof,

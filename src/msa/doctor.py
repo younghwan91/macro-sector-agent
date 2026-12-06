@@ -58,6 +58,16 @@ _NO_STORE_HINT = (
 
 @dataclass(frozen=True)
 class Check:
+    """점검 항목 하나의 결과.
+
+    Attributes:
+        key: 기계용 이름 (`state`·`store`·`llm`·`fred`).
+        label: 사람이 읽는 이름.
+        status: `ok`·`warn`·`missing`·`fail` 중 하나.
+        detail: 현재 상태 설명 한 줄.
+        hint: 다음 행동 한 줄. `ok` 이면 출력하지 않는다.
+    """
+
     key: str
     label: str
     status: Status
@@ -67,17 +77,40 @@ class Check:
 
 @dataclass(frozen=True)
 class Report:
+    """점검 결과 전체.
+
+    Attributes:
+        checks: 점검 항목들 (`diagnose` 가 정한 순서).
+    """
+
     checks: tuple[Check, ...]
 
     def _status(self, key: str) -> Status:
+        """`key` 점검 항목의 상태.
+
+        Args:
+            key: 점검 항목 이름.
+
+        Returns:
+            그 항목의 상태.
+
+        Raises:
+            StopIteration: 그 이름의 항목이 없을 때.
+        """
         return next(c.status for c in self.checks if c.key == key)
 
     @property
     def exit_code(self) -> int:
+        """`fail` 이 하나라도 있으면 1, 아니면 0 (`missing` 은 오류가 아니다)."""
         return 1 if any(c.status == "fail" for c in self.checks) else 0
 
     def runnable(self) -> list[tuple[str, str]]:
-        """지금 상태로 돌릴 수 있는 명령과 이유. 순서는 처음 온 사람이 해 볼 순서다."""
+        """지금 상태로 돌릴 수 있는 명령과 이유. 순서는 처음 온 사람이 해 볼 순서다.
+
+        Returns:
+            `(명령, 설명)` 목록. 데모·설치 확인은 늘 들어가고, 스토어·LLM·FRED 상태에 따라
+            명령이 더해진다.
+        """
         out: list[tuple[str, str]] = [
             (
                 "msa demo",
@@ -117,6 +150,14 @@ class Report:
 
 
 def _check_state(state: Path) -> Check:
+    """산출물 디렉터리에 쓸 수 있는지 본다. 없으면 가장 가까운 존재하는 조상의 권한을 본다.
+
+    Args:
+        state: 산출물 루트 (`MSA_STATE`).
+
+    Returns:
+        쓸 수 없으면 `fail`, 아니면 `ok`.
+    """
     label = "산출물 디렉터리"
     probe = state
     while not probe.exists() and probe != probe.parent:
@@ -134,6 +175,16 @@ def _check_state(state: Path) -> Check:
 
 
 def _check_store(db: Path, today: date) -> Check:
+    """DuckDB 스토어를 열어 마지막 가격일과 오늘의 거리를 본다 (읽기만 한다).
+
+    Args:
+        db: 스토어 경로 (`MSA_DUCKDB`).
+        today: 비교 기준일 (달력일 차이를 센다).
+
+    Returns:
+        없으면 `missing`, 열 수 없거나 `prices` 가 비면 `fail`,
+        `STORE_LAG_WARN_DAYS` 보다 뒤처지면 `warn`, 아니면 `ok`.
+    """
     label = "DuckDB 스토어"
     if not db.exists():
         return Check("store", label, "missing", f"{db} 없음 — scan·picks·run 불가", _NO_STORE_HINT)
@@ -172,6 +223,14 @@ def _check_store(db: Path, today: date) -> Check:
 
 
 def _check_llm(which: Callable[[str], str | None]) -> Check:
+    """L3 용 LLM 경로를 본다 — `claude` CLI 가 먼저, 없으면 Anthropic API 키.
+
+    Args:
+        which: 실행 파일 탐색 함수 (`shutil.which` 와 같은 꼴, 테스트가 바꿔 끼운다).
+
+    Returns:
+        CLI 가 있으면 `ok`, API 키만 있으면 `warn`, 둘 다 없으면 `missing`.
+    """
     label = "L3 LLM (research)"
     cli = which("claude")
     if cli:
@@ -195,6 +254,11 @@ def _check_llm(which: Callable[[str], str | None]) -> Check:
 
 
 def _check_fred() -> Check:
+    """`FRED_API_KEY` 가 설정됐는지 본다 (네트워크로 확인하지 않는다).
+
+    Returns:
+        설정됐으면 `ok`, 아니면 `missing`.
+    """
     label = "FRED_API_KEY"
     if os.environ.get("FRED_API_KEY", "").strip():
         return Check("fred", label, "ok", "설정됨")
@@ -211,7 +275,15 @@ def _check_fred() -> Check:
 def diagnose(
     *, today: date | None = None, which: Callable[[str], str | None] = shutil.which
 ) -> Report:
-    """환경을 점검한다. 아무것도 쓰지 않고, 네트워크를 부르지 않는다."""
+    """환경을 점검한다. 아무것도 쓰지 않고, 네트워크를 부르지 않는다.
+
+    Args:
+        today: 스토어 신선도 비교 기준일. None 이면 로컬 달력의 오늘.
+        which: 실행 파일 탐색 함수 (기본 `shutil.which`).
+
+    Returns:
+        산출물 디렉터리·스토어·LLM·FRED 순서의 점검 결과.
+    """
     p = paths()
     day = today or date.today()
     return Report(
@@ -228,6 +300,14 @@ _MARK: dict[Status, str] = {"ok": "[ok]  ", "warn": "[경고]", "missing": "[없
 
 
 def render(rep: Report) -> str:
+    """점검 결과와 돌릴 수 있는 명령을 사람이 읽는 텍스트로 만든다.
+
+    Args:
+        rep: `diagnose` 결과.
+
+    Returns:
+        줄바꿈으로 이은 리포트 문자열.
+    """
     lines = ["환경 점검", ""]
     for c in rep.checks:
         lines.append(f"{_MARK[c.status]} {c.label}: {c.detail}")

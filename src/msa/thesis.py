@@ -67,7 +67,19 @@ SPEC_PATH = REPO_ROOT / "docs" / "specs" / "thesis.schema.yaml"
 
 @functools.lru_cache(maxsize=4)
 def load_spec(path: Path = SPEC_PATH) -> dict[str, Any]:
-    """`docs/specs/thesis.schema.yaml` (required 목록·enum 의 정본). 호출자는 고치지 않는다."""
+    """`docs/specs/thesis.schema.yaml` (required 목록·enum 의 정본). 호출자는 고치지 않는다.
+
+    경로별로 캐시한다 (`lru_cache`) — 돌려준 dict 는 공유 객체다.
+
+    Args:
+        path: 스키마 파일 경로.
+
+    Returns:
+        스키마 최상위 dict.
+
+    Raises:
+        AssertionError: 최상위가 dict 가 아닐 때.
+    """
     obj = yaml.safe_load(path.read_text(encoding="utf-8"))
     assert isinstance(obj, dict)
     return obj
@@ -82,12 +94,31 @@ _Dumper: Any = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
 
 
 def thesis_filename(theme_id: str) -> str:
-    """`<theme>.thesis.yaml` — `state/theses/<date>/` 와 `journal/` 스냅샷이 같은 꼴이다."""
+    """`<theme>.thesis.yaml` — `state/theses/<date>/` 와 `journal/` 스냅샷이 같은 꼴이다.
+
+    Args:
+        theme_id: 테마 id.
+
+    Returns:
+        논지 파일 이름.
+    """
     return f"{theme_id}{THESIS_SUFFIX}"
 
 
 def read_thesis_yaml(path: Path | str) -> dict[str, Any]:
-    """`*.thesis.yaml` → dict. 최상위가 매핑이 아니면 `ValueError` (빈 파일도 거부한다)."""
+    """`*.thesis.yaml` → dict. 최상위가 매핑이 아니면 `ValueError` (빈 파일도 거부한다).
+
+    Args:
+        path: 논지 파일 경로.
+
+    Returns:
+        최상위 매핑의 dict 사본.
+
+    Raises:
+        ValueError: 최상위가 매핑이 아닐 때.
+        yaml.YAMLError: YAML 문법이 깨졌을 때.
+        OSError: 파일을 읽지 못했을 때.
+    """
     p = Path(path)
     obj = yaml.load(p.read_text(encoding="utf-8"), Loader=_Loader)  # SafeLoader 계열만 쓴다
     if not isinstance(obj, Mapping):
@@ -96,7 +127,14 @@ def read_thesis_yaml(path: Path | str) -> dict[str, Any]:
 
 
 def theses_in(round_dir: Path | str) -> list[Path]:
-    """한 라운드 디렉터리(`state/theses/<date>/`)의 `*.thesis.yaml` — 이름순. 없으면 빈 목록."""
+    """한 라운드 디렉터리(`state/theses/<date>/`)의 `*.thesis.yaml` — 이름순. 없으면 빈 목록.
+
+    Args:
+        round_dir: 라운드 디렉터리.
+
+    Returns:
+        논지 파일 경로 목록.
+    """
     d = Path(round_dir)
     if not d.is_dir():
         return []
@@ -112,6 +150,13 @@ def all_theses(asof: str, root: Path | str | None = None) -> list[ThesisHead]:
     테마" 를 세면 상위 K 밖의 통과 테마가 통째로 사라지고, 결론이 "통과 0개" 라는 거짓이
     된다 (2026-08-25 실측: 통과 2개가 순위 5위 밖이라 안 보였다). **L1 순위(얼마나
     잊혀졌나)와 L3 판별(함정인가)은 다른 축이다** — 후자를 셀 때는 후자의 모집단을 쓴다.
+
+    Args:
+        asof: 기준일 `YYYY-MM-DD`. 이름이 이보다 늦은 라운드는 보지 않는다.
+        root: 논지 루트. None 이면 `paths().theses`.
+
+    Returns:
+        테마 id 순 논지 머리 목록. 루트가 없으면 빈 목록.
     """
     r = Path(root) if root is not None else paths().theses
     if not r.is_dir():
@@ -140,18 +185,40 @@ def all_theses(asof: str, root: Path | str | None = None) -> list[ThesisHead]:
 
 
 def theme_of(path: Path | str) -> str:
-    """`<theme>.thesis.yaml` → `<theme>`."""
+    """`<theme>.thesis.yaml` → `<theme>`.
+
+    Args:
+        path: 논지 파일 경로 또는 이름.
+
+    Returns:
+        테마 id.
+    """
     return Path(path).name.removesuffix(THESIS_SUFFIX)
 
 
 def gate_status(thesis: Mapping[str, Any]) -> str | None:
-    """`gate_result.status` — 없으면 None."""
+    """`gate_result.status` — 없으면 None.
+
+    Args:
+        thesis: 논지 dict.
+
+    Returns:
+        게이트 상태 문자열 또는 None.
+    """
     return (thesis.get("gate_result") or {}).get("status")
 
 
 def dump_thesis_yaml(path: Path | str, thesis: Mapping[str, Any]) -> Path:
     """`yaml.safe_dump(thesis, allow_unicode=True, sort_keys=False, width=110)` 와 같은 텍스트를
-    UTF-8 로 쓴다 (C 덤퍼가 있으면 그것으로 — 출력은 같다)."""
+    UTF-8 로 쓴다 (C 덤퍼가 있으면 그것으로 — 출력은 같다).
+
+    Args:
+        path: 쓸 파일 경로. 부모 디렉터리가 없으면 만든다.
+        thesis: 논지 매핑.
+
+    Returns:
+        쓴 파일 경로.
+    """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(
@@ -173,6 +240,14 @@ def find_thesis(theme_id: str, asof: str, root: Path | str | None = None) -> Pat
 
     PIT 규약 그대로다: **asof 이후에 쓰인 논지는 찾지 않는다.** 그래서 오늘의 명단이 내일의
     논지를 달고 나오지 않는다.
+
+    Args:
+        theme_id: 테마 id.
+        asof: 기준일 `YYYY-MM-DD`. 날짜가 아닌 디렉터리 이름은 건너뛴다.
+        root: 논지 루트. None 이면 `paths().theses`.
+
+    Returns:
+        최신 논지 파일 경로, 없으면 None.
     """
     base = Path(root) if root is not None else paths().theses
     if not base.is_dir():
@@ -197,7 +272,22 @@ NO_THESIS_NOTE = "논지 없음 — L3 미실행 (msa research <theme> 또는 �
 
 @dataclass(frozen=True)
 class ThesisHead:
-    """명단 머리에 붙는 논지 요약 — 한 줄 논지 + 무효화 조건. 판정은 하나도 하지 않는다."""
+    """명단 머리에 붙는 논지 요약 — 한 줄 논지 + 무효화 조건. 판정은 하나도 하지 않는다.
+
+    Attributes:
+        theme: 테마 id.
+        claim: 한 줄 논지.
+        mechanism: 메커니즘 — 진입 조건이 적히는 곳.
+        invalidations: 무효화 조건 (관측 문장).
+        horizon_months: 지평 (개월).
+        cycle_confidence: 사이클 확신도. 없으면 None.
+        gate: `gate_result.status`.
+        portfolio_eligible: `gate_result.portfolio_eligible` — 편입 여부.
+        gate_rule: `gate_result.rule` — 편입 불가 사유.
+        trusted: 확신도의 산출 주체·항이 적혀 있는지.
+        l4_survival_filter: 게이트가 켠 L4 생존 플래그.
+        source: 논지 파일 경로 (표시용). 비면 논지 없음.
+    """
 
     theme: str
     claim: str = ""
@@ -237,6 +327,7 @@ class ThesisHead:
 
     @property
     def found(self) -> bool:
+        """논지 파일을 찾았는지 (`source` 가 비지 않았는지) 여부."""
         return bool(self.source)
 
     @property
@@ -245,7 +336,15 @@ class ThesisHead:
         return self.portfolio_eligible and self.trusted
 
     def lines(self, *, claim_chars: int = 220, max_invalidations: int = 4) -> list[str]:
-        """리포트·다이제스트가 공유하는 머리 줄. **자른 것은 잘랐다고 적는다.**"""
+        """리포트·다이제스트가 공유하는 머리 줄. **자른 것은 잘랐다고 적는다.**
+
+        Args:
+            claim_chars: claim·mechanism 을 자를 글자 수. mechanism 은 뒤에서 자른다.
+            max_invalidations: 보여 줄 무효화 조건 수. 나머지는 개수만 적는다.
+
+        Returns:
+            출력 줄 목록. 논지가 없으면 `NO_THESIS_NOTE` 한 줄.
+        """
         if not self.found:
             return [f"논지: {NO_THESIS_NOTE}"]
         head = [f"논지: {_clip(self.claim, claim_chars) or '(claim 비어 있음)'}"]
@@ -290,12 +389,29 @@ class ThesisHead:
 
 
 def _clip_tail(text: str, n: int) -> str:
-    """뒤에서 `n` 자. 앞이 잘렸으면 그렇다고 표시한다 — 조용히 자르지 않는다."""
+    """뒤에서 `n` 자. 앞이 잘렸으면 그렇다고 표시한다 — 조용히 자르지 않는다.
+
+    Args:
+        text: 원문. 앞뒤 공백은 지운다.
+        n: 남길 글자 수.
+
+    Returns:
+        그대로이거나 `… ` 를 앞에 붙인 뒷부분.
+    """
     t = (text or "").strip()
     return t if len(t) <= n else "… " + t[-n:]
 
 
 def _clip(s: str, n: int) -> str:
+    """공백을 하나로 접고 `n` 자로 자른다. 잘랐으면 끝에 `…` 를 붙인다.
+
+    Args:
+        s: 원문. None 이면 빈 문자열로 본다.
+        n: 최대 글자 수 (`…` 포함).
+
+    Returns:
+        잘랐거나 그대로인 문자열.
+    """
     t = " ".join(str(s or "").split())
     return t if len(t) <= n else t[: n - 1].rstrip() + "…"
 
@@ -305,6 +421,16 @@ def thesis_head(theme_id: str, asof: str, root: Path | str | None = None) -> The
 
     명단은 논지가 없어도 나온다 (논지는 L3 의 산출이고 L4 는 그것 없이도 돈다). 없다는 **사실**을
     적는 것이 여기서 하는 일의 전부이며, 어떤 판정도 바꾸지 않는다.
+
+    파일을 읽지 못하면 그 사유를 claim 에 적고 `trusted=False` 로 돌려준다.
+
+    Args:
+        theme_id: 테마 id.
+        asof: 기준일 `YYYY-MM-DD` (`find_thesis` 의 PIT 규칙).
+        root: 논지 루트. None 이면 `paths().theses`.
+
+    Returns:
+        논지 머리.
     """
     f = find_thesis(theme_id, asof, root)
     if f is None:
@@ -359,12 +485,30 @@ DIFF_FIELDS: tuple[str, ...] = (
 
 
 def _obs(x: Any) -> str:
+    """무효화·트리거 항목 → 비교용 문자열. dict 면 `observable` 값, 없으면 dict 전체의 문자열.
+
+    Args:
+        x: `invalidations[]`·`triggers[]` 항목 (dict 또는 문자열).
+
+    Returns:
+        항목을 대표하는 문자열.
+    """
     return str(x.get("observable", x)) if isinstance(x, dict) else str(x)
 
 
 def thesis_diff(prior: Mapping[str, Any] | None, current: Mapping[str, Any]) -> dict[str, Any]:
     """이전 thesis 와의 필드별 차이 — 논지 표류 추적. L3 파이프라인이 리포트·`ResearchResult.diff`
-    에 싣는다 (`ops/thesis.diff_thesis` 는 저널 스냅샷용 평탄 diff 로 별개다)."""
+    에 싣는다 (`ops/thesis.diff_thesis` 는 저널 스냅샷용 평탄 diff 로 별개다).
+
+    Args:
+        prior: 이전 논지. None 이면 첫 논지.
+        current: 이번 논지.
+
+    Returns:
+        `has_prior`·`changed`·`unchanged` 와 바뀐 필드별 상세. 이전 무효화 조건이 사라졌는데
+        claim 이 그대로면 `drift_suspect` 를 싣는다. `prior` 가 None 이면
+        `{"has_prior": False}`.
+    """
     if prior is None:
         return {"has_prior": False}
     out: dict[str, Any] = {

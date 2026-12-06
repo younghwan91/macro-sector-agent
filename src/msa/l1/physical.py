@@ -43,6 +43,17 @@ CPI_SERIES = "CPIAUCSL"
 
 @dataclass(frozen=True)
 class PhysicalSeries:
+    """실물·가격 참조 시계열 하나와 그 로드 상태.
+
+    Attributes:
+        symbol: 심볼 (ETF 티커·FRED 시리즈 ID·수동 CSV 이름).
+        source: 출처 (`etf`·`fred`·`manual`).
+        kind: 참조 종류. 로더는 `"?"` 로 두고 `load_ref` 가 `PhysicalRef.kind` 로 채운다.
+        status: `ok` 또는 `missing`.
+        series: 월말 인덱스 시리즈. `missing` 이면 None.
+        note: 어디서 읽었는지 또는 왜 없는지에 대한 메모.
+    """
+
     symbol: str
     source: str
     kind: str = "?"  # 로더는 모른다 — `load_ref` 가 `PhysicalRef.kind` 로 채운다
@@ -52,6 +63,7 @@ class PhysicalSeries:
 
     @property
     def ok(self) -> bool:
+        """상태가 `ok` 이고 시리즈가 있으면 True."""
         return self.status == SeriesStatus.OK and self.series is not None
 
 
@@ -60,6 +72,15 @@ def read_date_value_csv(path: Path) -> pd.Series:
 
     컬럼이 없거나 값이 전부 결측이면 `StoreError` — 빈 시리즈를 돌려주지 않는다 (`CLAUDE.md` §2).
     FRED 캐시·수동 CSV 가 같은 꼴이다.
+
+    Args:
+        path: `date,value` CSV 경로.
+
+    Returns:
+        날짜 인덱스 오름차순 값 시리즈. 숫자로 못 읽는 값은 결측으로 바꾼 뒤 지운다.
+
+    Raises:
+        StoreError: `date`·`value` 컬럼이 없거나 값이 전부 결측일 때.
     """
     df = pd.read_csv(path)
     cols = {c.lower(): c for c in df.columns}
@@ -80,12 +101,29 @@ _read_csv_series = read_date_value_csv
 
 
 def fred_cache_path(symbol: str) -> Path:
-    """`state/physical/fred/<SYMBOL>.csv` — L1 실물 참조(축 1)·CPI 캐시."""
+    """`state/physical/fred/<SYMBOL>.csv` — L1 실물 참조(축 1)·CPI 캐시.
+
+    Args:
+        symbol: FRED 시리즈 ID.
+
+    Returns:
+        캐시 CSV 경로. 존재 여부는 보지 않는다.
+    """
     return paths().fred_cache / f"{symbol}.csv"
 
 
 def read_fred_cache(symbol: str) -> pd.Series | None:
-    """캐시된 FRED 시리즈를 **원래 주기 그대로** 읽는다. 캐시가 없으면 `None`."""
+    """캐시된 FRED 시리즈를 **원래 주기 그대로** 읽는다. 캐시가 없으면 `None`.
+
+    Args:
+        symbol: FRED 시리즈 ID.
+
+    Returns:
+        날짜 인덱스 값 시리즈 (월말로 바꾸지 않는다). 캐시 파일이 없으면 None.
+
+    Raises:
+        StoreError: 캐시 파일의 형식이 틀렸거나 값이 전부 결측일 때.
+    """
     cache = fred_cache_path(symbol)
     if not cache.exists():
         return None
@@ -94,7 +132,16 @@ def read_fred_cache(symbol: str) -> pd.Series | None:
 
 def write_fred_cache(symbol: str, series: pd.Series, meta: Mapping[str, Any] | None = None) -> Path:
     """시리즈를 `state/physical/fred/<SYMBOL>.csv` (`date,value`) 로 쓰고, `meta` 가 있으면 옆에
-    `<SYMBOL>.meta.json` 을 남긴다 (`fetched_at`·`n_obs` 는 여기서 붙인다)."""
+    `<SYMBOL>.meta.json` 을 남긴다 (`fetched_at`·`n_obs` 는 여기서 붙인다).
+
+    Args:
+        symbol: FRED 시리즈 ID.
+        series: 쓸 시리즈. 결측은 지우고 날짜순으로 정렬해 쓴다.
+        meta: 메타 JSON 에 쓸 값. None 이면 메타 파일을 쓰지 않는다.
+
+    Returns:
+        쓴 CSV 경로.
+    """
     cache = fred_cache_path(symbol)
     cache.parent.mkdir(parents=True, exist_ok=True)
     s = series.dropna().sort_index()
@@ -115,6 +162,17 @@ def fetch_fred_to_cache(symbol: str, *, min_obs: int = 12) -> pd.Series:
 
     값 옆에 `<SYMBOL>.meta.json`(단위·주기·제목·받은 시각)을 남긴다 — 실물 참조의 단위가
     `themes.yaml` 선언(`kind`)과 맞는지 사람이 대조할 재료다.
+
+    Args:
+        symbol: FRED 시리즈 ID.
+        min_obs: 받아야 할 최소 관측 수. `FredClient.observations` 에 넘긴다.
+
+    Returns:
+        받은 관측의 시리즈 (원래 주기, 결측 제거, 오름차순).
+
+    Raises:
+        MissingApiKey: `FRED_API_KEY` 가 없을 때 (`FredClient` 가 던진다).
+        FredError: 관측 요청이 실패하거나 관측 수가 `min_obs` 보다 적을 때.
     """
     from msa.data.fred import FredClient
 
@@ -138,16 +196,51 @@ def fetch_fred_to_cache(symbol: str, *, min_obs: int = 12) -> pd.Series:
 
 
 def _ok(symbol: str, source: str, s: pd.Series, note: str) -> PhysicalSeries:
+    """`ok` 상태의 `PhysicalSeries` 를 만든다. 시리즈는 월말로 바꿔 담는다.
+
+    Args:
+        symbol: 심볼.
+        source: 출처 (`etf`·`fred`·`manual`).
+        s: 원래 주기의 값 시리즈.
+        note: 메모.
+
+    Returns:
+        `status="ok"`, 월말 시리즈를 단 `PhysicalSeries`.
+    """
     return PhysicalSeries(
         symbol, source, status=SeriesStatus.OK.value, series=to_month_end(s), note=note
     )
 
 
 def _missing(symbol: str, source: str, note: str) -> PhysicalSeries:
+    """`missing` 상태의 `PhysicalSeries` 를 만든다.
+
+    Args:
+        symbol: 심볼.
+        source: 출처.
+        note: 왜 없는지.
+
+    Returns:
+        시리즈가 None 인 `PhysicalSeries`.
+    """
     return PhysicalSeries(symbol, source, status=SeriesStatus.MISSING.value, note=note)
 
 
 def load_fred_series(symbol: str, *, allow_fetch: bool = True) -> PhysicalSeries:
+    """FRED 시리즈를 캐시에서 읽고, 없으면 (허용될 때) 받아서 캐시한다.
+
+    받기 실패(키 없음·FRED 오류·네트워크)는 예외 대신 `missing` 과 그 이유로 돌려준다.
+
+    Args:
+        symbol: FRED 시리즈 ID.
+        allow_fetch: False 면 캐시가 없을 때 받지 않고 `missing` 을 돌려준다.
+
+    Returns:
+        월말 시리즈를 담은 `PhysicalSeries` (`ok` 또는 `missing`).
+
+    Raises:
+        StoreError: 캐시 파일이 있으나 형식이 틀렸거나 값이 전부 결측일 때.
+    """
     cache = fred_cache_path(symbol)
     cached = read_fred_cache(symbol)
     if cached is not None:
@@ -162,6 +255,17 @@ def load_fred_series(symbol: str, *, allow_fetch: bool = True) -> PhysicalSeries
 
 
 def load_manual_series(symbol: str) -> PhysicalSeries:
+    """사람이 갱신하는 `state/physical/manual/<SYMBOL>.csv` 를 읽는다.
+
+    Args:
+        symbol: 수동 CSV 이름 (확장자 제외).
+
+    Returns:
+        월말 시리즈를 담은 `PhysicalSeries`. 파일이 없으면 `missing`.
+
+    Raises:
+        StoreError: 파일이 있으나 형식이 틀렸거나 값이 전부 결측일 때.
+    """
     path = paths().manual_dir / f"{symbol}.csv"
     if not path.exists():
         return _missing(symbol, "manual", f"파일 없음 {path}")
@@ -176,6 +280,13 @@ def load_etf_series(
     `prefetched` 를 주면 (이미 받은 `etf_prices` 프레임) 다시 훑지 않는다. 벌크를 못 읽으면
     전부 `missing` 이되 **이유를 `note` 에 남긴다** — `etf_prices_or_empty` 는 이유를 버리므로
     여기서는 쓰지 않는다.
+
+    Args:
+        symbols: ETF 심볼들. 비면 빈 딕셔너리를 돌려준다.
+        prefetched: 이미 받은 `etf_prices` 프레임. None 이면 벌크를 읽는다.
+
+    Returns:
+        심볼 → `PhysicalSeries`. 벌크에 없는 심볼은 `missing` ("벌크에 없음").
     """
     out: dict[str, PhysicalSeries] = {}
     if not symbols:
@@ -200,7 +311,15 @@ def load_etf_series(
 
 def etf_symbols(themes: Iterable[Theme], *, include_proxy: bool = True) -> list[str]:
     """테마들이 필요로 하는 ETF 심볼 — `physical_ref.source == "etf"` 의 참조 (+ `etf_proxy`).
-    정렬된 중복 없는 목록. 벌크 zip 을 **한 번에** 읽으려고 스캔·백테스트·실물 로더가 같이 쓴다."""
+    정렬된 중복 없는 목록. 벌크 zip 을 **한 번에** 읽으려고 스캔·백테스트·실물 로더가 같이 쓴다.
+
+    Args:
+        themes: 테마들.
+        include_proxy: True 면 각 테마의 `etf_candidates`(주 프록시와 대안)도 넣는다.
+
+    Returns:
+        정렬된 중복 없는 ETF 심볼 목록.
+    """
     syms: set[str] = set()
     for t in themes:
         if t.physical_ref is not None and t.physical_ref.source == "etf":
@@ -223,6 +342,19 @@ def load_ref(
     `etf_prefetched` 는 `etf_prices` 프레임 (없으면 벌크를 읽는다). `memo` 는 호출자 소유의
     `"<source>:<symbol>" → 로드 결과` 캐시 — 같은 심볼을 여러 테마가 가리킬 때 한 번만 읽고,
     `load_physical` 은 ETF 를 한 번에 받아 미리 채워 넘긴다.
+
+    Args:
+        ref: 테마의 `physical_ref` 선언.
+        allow_fetch: FRED 캐시가 없을 때 받아 올지.
+        etf_prefetched: 이미 받은 `etf_prices` 프레임.
+        memo: 호출자 소유 캐시. 주면 읽은 결과를 여기에 채운다.
+
+    Returns:
+        `kind` 를 `ref.kind` 로 채운 `PhysicalSeries`. `source` 가 `etf`·`fred` 가 아니면
+        수동 CSV 로 읽는다.
+
+    Raises:
+        StoreError: FRED 캐시나 수동 CSV 의 형식이 틀렸거나 값이 전부 결측일 때.
     """
     key = f"{ref.source}:{ref.symbol}"
     if memo is not None and key in memo:
@@ -240,14 +372,34 @@ def load_ref(
 
 @dataclass(frozen=True)
 class PhysicalBundle:
+    """전 테마의 실물 참조와 CPI 묶음.
+
+    Attributes:
+        refs: 테마 id → `PhysicalSeries`. `physical_ref` 를 선언한 테마만 들어 있다.
+        cpi: CPI(`CPIAUCSL`) 시리즈.
+    """
+
     refs: dict[str, PhysicalSeries]  # theme id → series
     cpi: PhysicalSeries
 
     def status_signature(self) -> dict[str, str]:
-        """테마별 상태 + CPI — 지표 캐시의 유효성 열쇠 (`scan`·`backtest` 가 메타에 적는다)."""
+        """테마별 상태 + CPI — 지표 캐시의 유효성 열쇠 (`scan`·`backtest` 가 메타에 적는다).
+
+        Returns:
+            테마 id → 상태 문자열, 그리고 `_cpi` → CPI 상태.
+        """
         return {k: v.status for k, v in self.refs.items()} | {"_cpi": self.cpi.status}
 
     def status_table(self, themes: ThemeSet) -> pd.DataFrame:
+        """테마별 실물 참조 선언과 로드 상태 표.
+
+        Args:
+            themes: 테마 집합.
+
+        Returns:
+            `theme` 인덱스, `source`·`symbol`·`kind`·`status`·`note` 열의 프레임.
+            `physical_ref` 가 없는 테마는 `status` 가 미선언이고 나머지 칸이 None 이다.
+        """
         rows = []
         for t in themes:
             if t.physical_ref is None:
@@ -272,7 +424,19 @@ class PhysicalBundle:
 def load_physical(
     themes: ThemeSet, *, allow_fetch: bool = True, etf_prefetched: pd.DataFrame | None = None
 ) -> PhysicalBundle:
-    """전 테마의 `physical_ref` 와 CPI 를 로드한다. 못 받은 것은 `missing` 으로 남는다."""
+    """전 테마의 `physical_ref` 와 CPI 를 로드한다. 못 받은 것은 `missing` 으로 남는다.
+
+    Args:
+        themes: 테마 집합.
+        allow_fetch: FRED 캐시가 없을 때 받아 올지.
+        etf_prefetched: 이미 받은 `etf_prices` 프레임. None 이면 벌크를 한 번 읽는다.
+
+    Returns:
+        테마별 참조와 CPI 를 담은 `PhysicalBundle`.
+
+    Raises:
+        StoreError: FRED 캐시나 수동 CSV 의 형식이 틀렸거나 값이 전부 결측일 때.
+    """
     etf_syms = etf_symbols(themes, include_proxy=False)
     memo = {
         f"etf:{s}": ps for s, ps in load_etf_series(etf_syms, prefetched=etf_prefetched).items()

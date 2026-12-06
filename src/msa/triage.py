@@ -84,6 +84,12 @@ def judgment_state(judged: Mapping[str, Any]) -> float:
 
     순서가 규칙의 일부다: 한 테마가 여러 줄에 해당할 수 있고, `trusted: false` 는
     편입 가능이어도 먼저 걸린다.
+
+    Args:
+        judged: 다이제스트 `judged[]` 항목 (`trusted`·`portfolio_eligible`·`gate`).
+
+    Returns:
+        신뢰 불가 0.30 · 편입 가능 1.00 · 게이트 통과 0.50 · 그 밖 0.30.
     """
     if not judged.get("trusted"):
         return 0.30
@@ -99,6 +105,16 @@ def evidence_quality(audit: Mapping[str, Any]) -> float:
 
     `unreachable`·`unsupported` 는 **분모에 남는다** — "못 읽었다" 는 "맞다" 가 아니다
     (`l3.evidence_audit` 모듈 독스트링).
+
+    Args:
+        audit: 증거 실사 결과 (`checked`·`counts`).
+
+    Returns:
+        검증된 증거의 비율 (0~1).
+
+    Raises:
+        KeyError: `checked` 가 없을 때.
+        ZeroDivisionError: `checked` 가 0 일 때.
     """
     counts = audit.get("counts") or {}
     checked = int(audit["checked"])
@@ -113,6 +129,14 @@ def _theme_evidence_cap(
     `theme_trust` 와 `score_digest` 가 **같은 상한**을 써야 한다 (P3 티커 블렌드
     뒤에도 유지돼야 한다 — 2026-09 리뷰: 블렌드 전에만 잘라 상한의 2.5배까지
     새는 결함이 있었다). 판정 로직을 한 곳에 둔다.
+
+    Args:
+        audit: 이 테마의 증거 실사 결과. None 이면 상한도 없다.
+        resolutions: 이 테마의 증거 처리 대장 항목 (`verdict` 속성).
+
+    Returns:
+        `refuted` 가 있으면 `EVIDENCE_CAP_REFUTED`, 검증 안 된 축이 있으면 `EVIDENCE_CAP`,
+        아니면 None.
     """
     if audit is None:
         return None
@@ -142,6 +166,14 @@ def theme_trust(
       `unverified_axes` 상한(0.50)보다 무겁다.
     - `confirmed` 는 `verified` 로 계상한다 — 사람이 원문을 열어 확인했다.
     - `unresolvable` 은 **아무 영향도 없다.** 시간을 썼다는 사실이 증거를 검증하지는 않는다.
+
+    Args:
+        judged: 이 테마의 판별 요약 (`judged[]` 항목). None 이면 판별 없음.
+        audit: 이 테마의 증거 실사 결과.
+        resolutions: 이 테마의 증거 처리 대장 항목.
+
+    Returns:
+        J 테마 성분 (0~1), 판별 없음이면 0.0, 계산 불가면 None.
     """
     if judged is None:
         return 0.0
@@ -166,7 +198,14 @@ def theme_trust(
 
 
 def _red_flag_count(pick: Mapping[str, Any]) -> int:
-    """`l4.features` 가 `;` 로 잇는다 (`axes.py:122`) — `,` 로 자르면 항상 1건으로 뭉친다."""
+    """`l4.features` 가 `;` 로 잇는다 (`axes.py:122`) — `,` 로 자르면 항상 1건으로 뭉친다.
+
+    Args:
+        pick: 명단 행 (`red_flags` 열).
+
+    Returns:
+        비지 않은 레드플래그 건수.
+    """
     raw = pick.get("red_flags") or ""
     return len([x for x in str(raw).split(";") if x.strip()])
 
@@ -180,6 +219,12 @@ def clarity(pick: Mapping[str, Any]) -> float:
     **실제 하한은 0.10 이다** — 감점 최대가 0.50+0.30+0.10 = 0.90 이기 때문이다.
     끝의 `max(..., 0.0)` 은 앞으로 감점 항목이 늘어날 때를 위한 방어이지 지금 돌아가는
     가지가 아니다 (`test_clarity_worst_case_floor_is_point_one`).
+
+    Args:
+        pick: 명단 행 (`survival_unjudged`·`red_flags`·`s_partial`·`composite_partial`).
+
+    Returns:
+        C 축 값 (0~1).
     """
     value = 1.0
     # 진짜 부재(`None`)와 판정 통과(`""`)를 같이 falsy 로 둔다 — 페널티는 **사유
@@ -194,7 +239,14 @@ def clarity(pick: Mapping[str, Any]) -> float:
 
 
 def _drawdown(pick: Mapping[str, Any]) -> float | None:
-    """양수로 뒤집은 52주 고점 대비 낙폭. 모르면 None."""
+    """양수로 뒤집은 52주 고점 대비 낙폭. 모르면 None.
+
+    Args:
+        pick: 명단 행 (`from_52w_high`, 음수 비율).
+
+    Returns:
+        낙폭 (양수 비율), 값이 없으면 None.
+    """
     raw = pick.get("from_52w_high")
     if raw is None:
         return None
@@ -206,6 +258,14 @@ def partition(judged: Mapping[str, Any] | None, pick: Mapping[str, Any]) -> str:
 
     `III` 이 `I` 위로 올라오는 일은 점수가 아니라 **이 함수로** 막힌다. 가중치를 잘못
     골라도 그 성질은 안 깨진다 (`docs/18` §1).
+
+    Args:
+        judged: 이 테마의 판별 요약. None 이면 판별 없음.
+        pick: 명단 행.
+
+    Returns:
+        구획 문자열 (`I-A`·`I-B`·`II`·`III`). 낙폭이 `PULLBACK_MARK` 이상이면 I-A,
+        낙폭을 모르면 I-B.
     """
     if judged is None:
         return PARTITION_III
@@ -222,6 +282,13 @@ def _percentile(x: float, peers: Sequence[float]) -> float:
     """`peers` 안에서 `x` 보다 작은 것의 비율. `peers` 는 `x` 자신을 포함한다.
 
     눈금이 없다 — 그래서 옮길 눈금도 없다 (스펙 §5.3).
+
+    Args:
+        x: 위치를 잴 값.
+        peers: 모집단 (`x` 포함).
+
+    Returns:
+        0~1 백분위. 모집단이 하나 이하면 1.0.
     """
     if len(peers) <= 1:
         return 1.0
@@ -237,6 +304,14 @@ def readiness(pick: Mapping[str, Any], peer_drawdowns: Sequence[float], tilt: fl
     `tilt` 는 매크로 레짐 계수다 (P2, `docs/25` §3.3). **R 에만 곱한다** — 레짐은 그 테마의
     가치함정 판별이 옳은지(J)에 대해서도 그 회사의 재무(C)에 대해서도 아무 말을 하지 않는다.
     레짐이 없으면 1.0 이고, 그것이 이 인자의 기본값인 이유다.
+
+    Args:
+        pick: 명단 행 (`from_52w_high`·`stage2`·`above_50d`).
+        peer_drawdowns: 같은 구획 종목들의 낙폭 (양수 비율).
+        tilt: 매크로 레짐 계수.
+
+    Returns:
+        R 축 값. 낙폭을 모르면 낙폭 성분은 0.
     """
     dd = _drawdown(pick)
     dd_part = 0.0 if dd is None else _percentile(dd, peer_drawdowns)
@@ -246,7 +321,18 @@ def readiness(pick: Mapping[str, Any], peer_drawdowns: Sequence[float], tilt: fl
 
 @dataclass(frozen=True)
 class TriageRow:
-    """종목 한 줄. `triage` 가 None 이면 계산 불가이고 `note` 가 이유를 든다."""
+    """종목 한 줄. `triage` 가 None 이면 계산 불가이고 `note` 가 이유를 든다.
+
+    Attributes:
+        ticker: 티커.
+        theme: 테마 id.
+        partition: 구획 (`I-A`·`I-B`·`II`·`III`).
+        triage: 가중합 점수 — 읽는 순서. J 를 모르면 None.
+        j: J 축 (판별·증거 신뢰). 계산 불가면 None.
+        c: C 축 (재무 재확인 필요도의 역).
+        r: R 축 (차트 준비도, 레짐 계수 반영).
+        note: 계산 불가 사유. 계산됐으면 빈 문자열.
+    """
 
     ticker: str
     theme: str
@@ -264,6 +350,13 @@ def blend_ticker_trust(theme_trust_value: float, ticker_trust: float | None) -> 
     **노트가 없으면 `J = J_theme` 이다** — 오늘의 식이 이 확장의 특수해가 된다. 없음을
     0 이나 0.5 로 채우면 분석가를 안 부른 종목이 "재무가 무너지는 종목" 과 섞인다
     (`CLAUDE.md` §2).
+
+    Args:
+        theme_trust_value: J 테마 성분.
+        ticker_trust: 종목 노트의 신뢰 값. None 이면 노트 없음.
+
+    Returns:
+        J 값.
     """
     if ticker_trust is None:
         return theme_trust_value
@@ -278,6 +371,15 @@ def score_digest(
 
     정렬은 **구획 먼저, 그 안에서 triage 내림차순**이다. 구획 간 정렬은 하지 않는다 —
     백분위가 구획별로 따로 매겨지므로 I-B 의 값이 I-A 보다 커질 수 있다 (스펙 §6).
+
+    Args:
+        digest: 다이제스트 dict (`themes`·`judged`·`evidence_audit`·`regime_tilts`·
+            `stock_notes`).
+        resolutions: 테마 → 증거 처리 대장 항목.
+
+    Returns:
+        구획·점수가 붙은 종목 줄. J 를 계산할 수 없으면 `triage` 가 None 이고 `note` 가
+        사유를 든다.
     """
     judged = {str(j["theme"]): j for j in (digest.get("judged") or [])}
     audits = digest.get("evidence_audit") or {}
@@ -361,7 +463,11 @@ CLAIM_NOTE = (
 
 
 def declared_constants() -> dict[str, Any]:
-    """산출물에 싣는 선언값 — 무엇을 어떤 값으로 돌렸는지 남긴다."""
+    """산출물에 싣는 선언값 — 무엇을 어떤 값으로 돌렸는지 남긴다.
+
+    Returns:
+        가중치·상한·감점 상수와 점수에서 뺀 입력 목록, 출처 문구를 담은 dict.
+    """
     return {
         "triage_weights": TRIAGE_WEIGHTS,
         "r_weights": R_WEIGHTS,

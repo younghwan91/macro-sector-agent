@@ -71,7 +71,6 @@ from __future__ import annotations
 import logging
 import math
 import os
-import sys
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field, replace
@@ -225,6 +224,10 @@ def count_trials() -> dict[str, int]:
     `E` 는 `axes.HARD_REASON_CODES` 의 길이라 사유 체계가 바뀌면 따라 움직인다 — 2026-08 실행은
     E=5(458), 같은 날 E6·E7 신설로 E=7(506), E7 철회 후 **E=6 → 482**. 끝난 실행의 458 은
     그 실행의 기록이므로 여기서 재계산하지 않는다.
+
+    Returns:
+        식의 각 인수(V·H·W·C·F·E)와 `per_window`·`windows_total`·`sensitivity_d1`·
+        `declared_only`·`total` 을 담은 사전.
     """
     v, h, w = len(VARIANTS), len(HORIZONS), len(WINDOWS)
     c, f, e = len(CYCLE_CLASSES), len(INDICATORS), len(axes.HARD_REASON_CODES)
@@ -252,7 +255,15 @@ def count_trials() -> dict[str, int]:
 
 
 def month_grid(start: pd.Timestamp, end: pd.Timestamp) -> pd.DatetimeIndex:
-    """월말 격자 (§2.4). 끝점은 마지막 **완결** 월말이다 — 부분 월은 쓰지 않는다."""
+    """월말 격자 (§2.4). 끝점은 마지막 **완결** 월말이다 — 부분 월은 쓰지 않는다.
+
+    Args:
+        start: 격자 시작.
+        end: 격자 끝 (호출자가 마지막 완결 월말을 넘긴다).
+
+    Returns:
+        `start`~`end` 사이의 달력 월말.
+    """
     return pd.date_range(start, pd.Timestamp(end), freq="ME")
 
 
@@ -261,6 +272,13 @@ def month_panel(fs: FeatureSet) -> tuple[pd.DataFrame, dict[str, Any]]:
 
     상장 판정(`FeatureSet.universe.listed`) → 하드 필터(`axes.hard_filter_flags`) → 적격 표에
     `axes.score`. 백분위·종합은 **적격 집합 안에서** 계산된다 — `picks.rank_theme` 과 같은 자리다.
+
+    Args:
+        fs: 한 테마-월(`fs.asof`)의 특성 묶음.
+
+    Returns:
+        `(패널, 계수)`. 패널은 상장 종목마다 한 행(`PANEL_COLUMNS`)이고 제외 종목은 점수·지표가
+        NaN 이다. 계수는 상장·폐지·적격·사유별 제외·축 결측 수. 특성 표가 비면 빈 패널과 0 계수.
     """
     uni = fs.universe
     listed = uni["listed"].astype(bool)
@@ -336,6 +354,20 @@ def theme_panel(
     (`CLAUDE.md` §2). 캐시 키는 (테마, 격자 첫·마지막 달, 달 수, **특성·축 코드 지문**) 이고
     파일 이름에 그대로 들어간다. 코드 지문이 없으면 `build_features`·`axes` 를 고쳐도 예전
     parquet 을 그대로 읽는다 — DSR·PBO 판정이 그 숫자 위에 선다 (2026-08-26 코드 리뷰).
+
+    Args:
+        store: 가격·재무 스토어.
+        themes: 테마 선언 집합.
+        membership: 테마 배정.
+        theme_id: 대상 테마 id.
+        dates: 월말 격자 (비어 있지 않아야 한다 — 캐시 키가 첫·마지막 달을 쓴다).
+        cache_dir: parquet 캐시 디렉터리. `None` 이면 캐시를 읽지도 쓰지도 않는다.
+
+    Returns:
+        `(패널, 계수)` — 둘 다 `theme` 열이 붙는다. 패널 행이 0개면 캐시하지 않고 경고를 남긴다.
+
+    Raises:
+        KeyError: 모르는 테마 id 일 때 (`ThemeSet.get`).
     """
     tag = (
         f"{theme_id}__{dates[0].date()}__{dates[-1].date()}__{len(dates)}"
@@ -386,6 +418,12 @@ def theme_panel(
 
 
 def _write_parquet_atomic(df: pd.DataFrame, path: Path) -> None:
+    """임시 파일에 쓰고 `os.replace` 로 바꿔 넣는다 — 병렬 워커가 반쯤 쓰인 파일을 읽지 않게.
+
+    Args:
+        df: 쓸 표 (index 는 쓰지 않는다).
+        path: 최종 경로. 상위 디렉터리가 없으면 만든다.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     df.to_parquet(tmp, index=False)
@@ -398,6 +436,13 @@ _W: dict[str, Any] = {}
 
 
 def _worker_init(db_path: str, themes_path: str | None, state_dir: str) -> None:
+    """워커 프로세스 초기화 — 자기 스토어 연결·테마·배정을 모듈 전역 `_W` 에 둔다.
+
+    Args:
+        db_path: DuckDB 스토어 경로.
+        themes_path: 테마 YAML 경로. `None` 이면 기본 경로.
+        state_dir: 이 워커의 `MSA_STATE` (캐시 경로가 여기서 나온다).
+    """
     os.environ["MSA_STATE"] = state_dir
     store = Store(db_path)
     themes = load_themes(themes_path) if themes_path else load_themes()
@@ -409,6 +454,14 @@ def _worker_init(db_path: str, themes_path: str | None, state_dir: str) -> None:
 def _worker_theme(
     args: tuple[str, list[pd.Timestamp], str | None],
 ) -> tuple[str, pd.DataFrame, pd.DataFrame]:
+    """워커에서 한 테마의 패널을 만든다 (`_worker_init` 이 먼저 돌아야 한다).
+
+    Args:
+        args: `(테마 id, 월말 목록, 캐시 디렉터리 문자열 또는 None)`.
+
+    Returns:
+        `(테마 id, 패널, 계수)` — `theme_panel` 결과에 테마 id 를 붙인 것.
+    """
     theme_id, dates, cache = args
     panel, counts = theme_panel(
         _W["store"],
@@ -428,6 +481,14 @@ def prewarm_rs_cache(store: Store, dates: Sequence[pd.Timestamp], *, progress: b
     같은 asof 를 14번 계산한다 — 값은 같지만 시간이 14배다. 부모가 한 번 만들어 두면 워커는 읽기만
     한다. 달력이 부족한 이른 달(SPY 200거래일 미만)은 여기서 못 만들고, 그 달은 워커가 사유와 함께
     센다 (`counts.error`). 반환값은 **만든 달 수**다.
+
+    Args:
+        store: 가격 스토어.
+        dates: 월말 격자.
+        progress: True 면 12개월마다 진행 상황을 INFO 로그로 남긴다.
+
+    Returns:
+        캐시를 만들었거나 이미 있던 달의 수. 실패한 달은 INFO 로그로 사유를 남기고 건너뛴다.
     """
     from msa.l4.features import _trading_dates, universe_rs_cached
 
@@ -442,16 +503,16 @@ def prewarm_rs_cache(store: Store, dates: Sequence[pd.Timestamp], *, progress: b
         except (StoreError, ValueError, KeyError) as e:
             log.info("l4-backtest: RS 캐시 건너뜀 %s — %s", pd.Timestamp(d).date(), e)
         if progress and i % 12 == 0:
-            print(
-                f"[l4-backtest] RS 유니버스 캐시 {i}/{len(dates)} 월 (만든 것 {made})",
-                file=sys.stderr,
-                flush=True,
-            )
+            log.info("l4-backtest: RS 유니버스 캐시 %d/%d 월 (만든 것 %d)", i, len(dates), made)
     return made
 
 
 def default_jobs() -> int:
-    """`--jobs` 기본 = min(14, cpu−2). 스토어 I/O 가 병목이라 코어를 다 쓰지 않는다."""
+    """`--jobs` 기본 = min(14, cpu−2). 스토어 I/O 가 병목이라 코어를 다 쓰지 않는다.
+
+    Returns:
+        1 이상의 프로세스 수.
+    """
     return max(1, min(14, (os.cpu_count() or 2) - 2))
 
 
@@ -466,7 +527,21 @@ def collect_panels(
     jobs: int = 1,
     progress: bool = True,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """테마 목록 × 월말 격자 → (전 테마 패널, 전 테마 계수). 테마 단위로 병렬."""
+    """테마 목록 × 월말 격자 → (전 테마 패널, 전 테마 계수). 테마 단위로 병렬.
+
+    Args:
+        theme_ids: 대상 테마 id.
+        dates: 월말 격자.
+        db_path: DuckDB 스토어 경로 (워커마다 연결을 따로 연다).
+        state_dir: 워커의 `MSA_STATE`.
+        themes_path: 테마 YAML 경로. `None` 이면 기본 경로.
+        cache_dir: 테마별 패널 parquet 캐시 디렉터리.
+        jobs: 프로세스 수. 1 이하면 이 프로세스에서 순차로 돈다.
+        progress: True 면 테마가 끝날 때마다 진행 상황을 INFO 로그로 남긴다.
+
+    Returns:
+        `(패널, 계수)` — 테마별 결과를 이어 붙인 긴 표. 테마가 없으면 열만 있는 빈 표.
+    """
     panels: list[pd.DataFrame] = []
     counts: list[pd.DataFrame] = []
     total = len(theme_ids)
@@ -476,11 +551,13 @@ def collect_panels(
         nonlocal done
         done += 1
         if progress:
-            print(
-                f"[l4-backtest] {done}/{total} 테마 · {theme_id} "
-                f"({len(panel):,} 종목-월) · 남은 {total - done}",
-                file=sys.stderr,
-                flush=True,
+            log.info(
+                "l4-backtest: %d/%d 테마 · %s (%s 종목-월) · 남은 %d",
+                done,
+                total,
+                theme_id,
+                f"{len(panel):,}",
+                total - done,
             )
 
     args = [(t, list(dates), str(cache_dir) if cache_dir else None) for t in theme_ids]
@@ -523,7 +600,16 @@ def collect_panels(
 
 @dataclass(frozen=True)
 class StockForward:
-    """월말 종목 전진 수익률 (date × ticker). `raw[h]` 는 §3.4 의 동결 규칙을 적용한 총수익."""
+    """월말 종목 전진 수익률 (date × ticker). `raw[h]` 는 §3.4 의 동결 규칙을 적용한 총수익.
+
+    Attributes:
+        raw: 지평(개월) → 동결 규칙 전진 수익률 (소수).
+        raw_d1: 지평 → D1 민감도 수익률 (구간 안 사망은 −1.0).
+        death: 지평 → `(t, t+h]` 안에 사망이 있었는가 (끝점 밖·시작 가격 없음은 NaN).
+        valid: 지평 → `raw` 값이 있는가.
+        last_complete: 스토어 최종 완결 월말. 이를 넘는 끝점은 NaN.
+        exclusions: 지평별로 버린·동결한·D1 로 바꾼 종목-월 수.
+    """
 
     raw: dict[int, pd.DataFrame]
     raw_d1: dict[int, pd.DataFrame]
@@ -535,7 +621,18 @@ class StockForward:
 
 def monthly_close(store: Store, tickers: Sequence[str]) -> pd.DataFrame:
     """월말 조정 종가 (date × ticker). 그 달 **마지막 거래일**의 `close` 다 (§3.1 표: 전진 수익률은
-    조정 종가). 스토어에서 한 번만 집계한다."""
+    조정 종가). 스토어에서 한 번만 집계한다.
+
+    Args:
+        store: 가격 스토어.
+        tickers: 대상 티커 (중복은 무시).
+
+    Returns:
+        index 월말(`last_day`) × 열 ticker 의 조정 종가 표 (월 오름차순).
+
+    Raises:
+        StoreError: 질의 결과가 0행일 때 (`min_rows=1`).
+    """
     sql = (
         "select p.ticker as ticker, last_day(p.date) as m, arg_max(p.close, p.date) as close "
         "from prices p join tk on p.ticker = tk.ticker "
@@ -550,7 +647,16 @@ def monthly_close(store: Store, tickers: Sequence[str]) -> pd.DataFrame:
 
 
 def death_months(store: Store, tickers: Sequence[str], index: pd.DatetimeIndex) -> pd.DataFrame:
-    """사망(파산·규제폐지) 이 일어난 달 (date × ticker, bool) — §2.5 · §3.4 D1."""
+    """사망(파산·규제폐지) 이 일어난 달 (date × ticker, bool) — §2.5 · §3.4 D1.
+
+    Args:
+        store: 기업 행위(`actions`) 스토어.
+        tickers: 대상 티커 (중복은 무시, 열은 정렬).
+        index: 월말 격자. 격자 밖의 사망은 버린다.
+
+    Returns:
+        사망한 달만 True 인 불리언 표. 해당 행위가 없으면 전부 False.
+    """
     act = store.actions(kinds=list(DEATH_ACTIONS), min_rows=0)
     out = pd.DataFrame(False, index=index, columns=pd.Index(sorted(set(tickers)), name="ticker"))
     if act.empty:
@@ -578,6 +684,15 @@ def stock_forward(
     - `t+h` 가 스토어 최종 완결 월을 넘으면 **NaN 으로 두고 센다**.
 
     민감도 **D1** (§3.4): `(t, t+h]` 안에 파산·규제폐지가 있으면 수익률을 −100% 로 둔다.
+
+    Args:
+        close: 월말 조정 종가 (date × ticker).
+        deaths: 사망 달 불리언 (`death_months` 출력).
+        horizons: 지평 (개월).
+        last_complete: 스토어 최종 완결 월말.
+
+    Returns:
+        지평별 수익률·D1 수익률·사망·유효 표와 제외 계수를 담은 `StockForward`.
     """
     filled = close.ffill()
     raw: dict[int, pd.DataFrame] = {}
@@ -633,6 +748,15 @@ def stock_forward(
 
 @dataclass(frozen=True)
 class ThemeMonthFrames:
+    """`theme_month_metrics` 가 내는 테마-월 단위 긴 표 4개.
+
+    Attributes:
+        ic: 변형·지평별 테마 내 rank-IC.
+        indicator_ic: 하위 지표·지평별 단독 rank-IC.
+        spread: 변형·지평별 테마 EW 초과의 상위 k − 하위 k.
+        filters: 사유·지평·눈금·수익률 기준별 제외군 − 통과군 차.
+    """
+
     ic: pd.DataFrame  # date, theme, variant, horizon, ic, n, n_eligible
     indicator_ic: pd.DataFrame  # date, theme, indicator, horizon, ic, n
     spread: pd.DataFrame  # date, theme, variant, horizon, spread, ret_top, ret_bot, n
@@ -646,6 +770,14 @@ def _matrices(
 
     (date, ticker) 는 유일하다 — 한 테마-월에 같은 종목이 두 번 오지 않는다. 그래서 `unstack`
     한 번으로 전 열을 한꺼번에 편다 (열마다 `pivot_table` 을 부르는 것과 같은 값이다).
+
+    Args:
+        panel: `date`·`ticker` 와 `columns` 를 가진 긴 표.
+        dates: 행 순서가 될 날짜 (없는 날짜는 NaN 행).
+        columns: 펼 열.
+
+    Returns:
+        열 이름 → float 배열 (dates × tickers), 그리고 키 `__tickers__` 에 티커 배열.
     """
     tickers = list(dict.fromkeys(panel["ticker"]))
     wide = panel.set_index(["date", "ticker"])[list(columns)].unstack("ticker")
@@ -658,7 +790,15 @@ def _matrices(
 
 
 def _group_mean(A: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """행별로 `mask` 이면서 값이 있는 항목의 (평균, 개수). 개수 0 이면 평균 NaN."""
+    """행별로 `mask` 이면서 값이 있는 항목의 (평균, 개수). 개수 0 이면 평균 NaN.
+
+    Args:
+        A: 2차원 값 배열.
+        mask: 같은 모양의 불리언 배열.
+
+    Returns:
+        `(행별 평균, 행별 개수)`.
+    """
     use = mask & ~np.isnan(A)
     n = use.sum(axis=1)
     tot = np.where(use, A, 0.0).sum(axis=1)
@@ -679,6 +819,17 @@ def theme_month_metrics(
 
     `n < min_n` 인 테마-월은 값을 NaN 으로 두되 **행은 만든다** — 빠진 달을 세기 위해서다
     (L1 `rank_ic_series` 와 같은 규약).
+
+    Args:
+        panel: 한 테마의 특성 패널 (`theme` 열 포함).
+        fwd: 종목 전진 수익률.
+        horizons: 지평 (개월).
+        min_n: 테마-월 횡단면 최소 종목 수.
+        k: 스프레드의 상위/하위 종목 수.
+
+    Returns:
+        IC · 지표 IC · 스프레드 · 필터 차 긴 표. IC·스프레드는 적격 종목만, 테마 EW 기준과
+        필터 차는 그 달 상장 구성원 전부로 잰다. 패널이 비면 빈 표 4개.
     """
     empty = pd.DataFrame()
     if panel.empty:
@@ -812,6 +963,15 @@ def theme_equal_weight(
 
     `partition` 이 있으면 (theme → 파티션 이름) 으로 나눠 파티션별 시계열도 만든다.
     반환 열: date, `keys`…, partition, `value`, n_themes, n_mean.
+
+    Args:
+        df: 테마-월 단위 긴 표 (`date`·`theme`·`keys`·`value`, 선택적으로 `n`).
+        keys: 날짜 외의 묶음 키 (예: variant·horizon).
+        value: 평균할 값 열.
+        partition: theme → 파티션 이름. 없으면 전체(`PARTITION_ALL`)만.
+
+    Returns:
+        위 열의 표. 값이 하나도 없던 (날짜, 키) 조합은 NaN 행으로 남는다. 입력이 비면 빈 표.
     """
     if df.empty:
         return pd.DataFrame()
@@ -846,6 +1006,12 @@ def theme_equal_weight(
 
 
 def _ic_extra(g: pd.DataFrame, rec: dict[str, Any]) -> None:
+    """요약 한 칸에 평균 테마 수·평균 종목 수를 덧붙인다 (`_summarize` 의 추가 열 콜백).
+
+    Args:
+        g: 그 칸의 월별 시계열 (`n_themes`·`n_mean` 열).
+        rec: 채울 요약 레코드. 제자리에서 고친다. 시계열이 비면 NaN.
+    """
     rec["mean_n_themes"] = float(g["n_themes"].mean()) if len(g) else float("nan")
     rec["mean_n_stocks"] = float(g["n_mean"].mean()) if len(g) else float("nan")
 
@@ -865,6 +1031,18 @@ def effective_sample(
     """§2.3 — 테마 간 IC 상관 · 테마 내 종목 수익률 평균 상관과 유효 종목 수. 리포트 첫 표.
 
     (AR1 → N_eff 는 `ic_summary` 의 열이다 — 여기서 다시 만들지 않는다.)
+
+    Args:
+        ic_theme_month: 테마-월 IC 긴 표.
+        close: 월말 조정 종가 (date × ticker).
+        panel: 특성 패널 (테마별 종목 목록의 출처).
+        horizon: IC 지평 (개월).
+        variant: IC 변형.
+        min_months: 쌍별 상관을 재는 최소 겹침 개월 수.
+
+    Returns:
+        주 창·전 구간의 테마 간 IC 상관(테마 수·평균 상관·유효 테마 수)과, 주 창의 테마 내
+        종목 월수익률 평균 상관 요약·테마별 기록. 종목이 2개 미만인 테마는 빠진다.
     """
     out: dict[str, Any] = {"min_months": min_months, "horizon": horizon, "variant": variant}
     sub = ic_theme_month[
@@ -910,7 +1088,18 @@ def overfitting_summary(
     *,
     pbo_max_splits: int = PBO_MAX_SPLITS,
 ) -> dict[str, Any]:
-    """DSR(선언 1 · 전 시도) · PBO(CSCV, 열 = 4 변형 1M 스프레드). 합격 기준이 아니다 (§4.1)."""
+    """DSR(선언 1 · 전 시도) · PBO(CSCV, 열 = 4 변형 1M 스프레드). 합격 기준이 아니다 (§4.1).
+
+    Args:
+        ic_monthly: 테마 동일가중 월별 IC (`partition` 열 포함).
+        spread_monthly: 테마 동일가중 월별 스프레드.
+        trials: `count_trials()` 결과 (`total` 을 DSR 시도 수로 쓴다).
+        pbo_max_splits: CSCV 분할 수 상한.
+
+    Returns:
+        `trials`·임계·`dsr`(창·변형·지평·계열별)·`pbo`(창·지평별)·`note` 사전. `dsr_n1` 은
+        `rank_score` 에만 붙는다.
+    """
     out: dict[str, Any] = {
         "trials": trials,
         "dsr_threshold": DSR_THRESHOLD,
@@ -971,7 +1160,15 @@ def overfitting_summary(
 
 
 def _cell(summ: pd.DataFrame, **where: Any) -> pd.Series | None:
-    """요약 표에서 정확히 한 칸. 열이 없거나 행이 없으면 None (그 칸을 재지 않았다는 뜻)."""
+    """요약 표에서 정확히 한 칸. 열이 없거나 행이 없으면 None (그 칸을 재지 않았다는 뜻).
+
+    Args:
+        summ: 요약 표.
+        **where: 열 이름 → 일치해야 할 값.
+
+    Returns:
+        조건을 만족하는 첫 행, 또는 `None`.
+    """
     if summ.empty or any(k not in summ.columns for k in where):
         return None
     m = pd.Series(True, index=summ.index)
@@ -983,7 +1180,16 @@ def _cell(summ: pd.DataFrame, **where: Any) -> pd.Series | None:
 
 def _works(lo: float, hi: float) -> str:
     """CI 경계가 NaN 이면 **재지 못했다** — `indistinguishable_from_0` 로 접지 않는다.
-    관측이 0개라 NaN 인 것과 CI 가 실제로 0 을 걸친 것은 다른 진술이다 (`CLAUDE.md` §2)."""
+    관측이 0개라 NaN 인 것과 CI 가 실제로 0 을 걸친 것은 다른 진술이다 (`CLAUDE.md` §2).
+
+    Args:
+        lo: CI 하한.
+        hi: CI 상한.
+
+    Returns:
+        `"works"`(하한 > 0) · `"negative"`(상한 < 0) · `"indistinguishable_from_0"` ·
+        `"undetermined"`(경계가 NaN).
+    """
     if pd.isna(lo) or pd.isna(hi):
         return "undetermined"
     if lo > 0:
@@ -996,7 +1202,17 @@ def _works(lo: float, hi: float) -> str:
 def verdict(
     ic_summary: pd.DataFrame, filters_summary: pd.DataFrame, overfit: dict[str, Any]
 ) -> dict[str, Any]:
-    """`docs/14` §4.1 의 표를 그대로 코드로. Q1 만 관문이고 Q2·Q4 는 진단, Q3 는 자기 기준."""
+    """`docs/14` §4.1 의 표를 그대로 코드로. Q1 만 관문이고 Q2·Q4 는 진단, Q3 는 자기 기준.
+
+    Args:
+        ic_summary: IC 요약 표 (창·지평·변형·파티션별).
+        filters_summary: 필터 차 요약 표 (창·지평·사유·눈금·기준별).
+        overfit: `overfitting_summary` 결과.
+
+    Returns:
+        규칙 문구 · `q1`(pass/fail/undetermined) · `q2_axes_12m_primary` ·
+        `q3_filters_12m_primary`(사유별 판정) · `reported_not_gated`(DSR·PBO) 사전.
+    """
     out: dict[str, Any] = {
         "rule_q1": (
             "주 창(2011-01–) · 12M · rank_score 의 테마 내 rank-IC 평균 "
@@ -1142,6 +1358,27 @@ def verdict(
 
 @dataclass(frozen=True)
 class L4BacktestResult:
+    """L4 백테스트 산출 묶음 — `write_outputs` 가 파일로 쓰는 것 전부.
+
+    Attributes:
+        ic_theme_month: 관문 지평(12M)의 테마-월 IC 원시.
+        ic_monthly: 테마 동일가중 월별 IC (파티션별).
+        ic_summary: IC 요약 (평균 · 부트스트랩 CI · N_eff 등).
+        indicator_ic_monthly: 하위 지표 단독 IC 월별 시계열.
+        indicator_ic_summary: 하위 지표 단독 IC 요약.
+        spread_monthly: 테마 내 상위 k − 하위 k 월별 시계열.
+        spread_summary: 스프레드 요약.
+        filters_monthly: 사유별 제외군 − 통과군 차 월별 시계열.
+        filters_summary: 필터 차 요약.
+        effective_sample: §2.3 유효 표본.
+        overfitting: DSR·PBO 정산.
+        verdict: §4.1 판정.
+        exclusions: 제외 집계.
+        meta: 실행 설정·선언값·한계.
+        counts: 테마-월 계수 원시.
+        out_dir: 저장 디렉터리. 저장하지 않았으면 `None`.
+    """
+
     ic_theme_month: pd.DataFrame
     ic_monthly: pd.DataFrame
     ic_summary: pd.DataFrame
@@ -1170,7 +1407,20 @@ def run_backtest_frames(
     horizons: Sequence[int] = HORIZONS,
     pbo_max_splits: int = PBO_MAX_SPLITS,
 ) -> L4BacktestResult:
-    """이미 만들어진 패널·전진 수익률로 검정 전체를 돈다 (스토어 불필요 — 테스트와 공용)."""
+    """이미 만들어진 패널·전진 수익률로 검정 전체를 돈다 (스토어 불필요 — 테스트와 공용).
+
+    Args:
+        panel: 전 테마 특성 패널 (`theme` 열 포함).
+        counts: 전 테마 테마-월 계수.
+        fwd: 종목 전진 수익률 (1M 과 `horizons` 를 모두 담아야 한다).
+        close: 월말 조정 종가 (유효 표본 계산용).
+        classes: theme → 사이클 클래스 (IC 파티션).
+        horizons: IC·지표·필터 지평. 1M 은 스프레드(PBO 입력)에만 더해진다.
+        pbo_max_splits: CSCV 분할 수 상한.
+
+    Returns:
+        `out_dir` 가 없는 `L4BacktestResult`.
+    """
     hs = (PBO_HORIZON, *horizons)
     ic_parts: list[pd.DataFrame] = []
     iic_parts: list[pd.DataFrame] = []
@@ -1257,7 +1507,14 @@ def run_backtest_frames(
 
 
 def _hist(s: pd.Series) -> dict[int, int]:
-    """값(입력 개수)별 종목-월 수 — JSON 에 그대로 실린다."""
+    """값(입력 개수)별 종목-월 수 — JSON 에 그대로 실린다.
+
+    Args:
+        s: 종목-월별 입력 개수.
+
+    Returns:
+        입력 개수 → 종목-월 수 (오름차순).
+    """
     return {int(str(k)): int(v) for k, v in s.value_counts().sort_index().items()}
 
 
@@ -1267,6 +1524,13 @@ def indicator_missing(panel: pd.DataFrame) -> dict[str, Any]:
     `price_beta_hist` 는 테마 `physical_ref` 와 그 소스 데이터가 있어야 계산된다. 없으면 T 축이
     6개가 아니라 5개로 돌고, `T_MIN_INPUTS = 3` 이라 그대로 통과한다 — **통과했다는 사실이
     입력이 다 있었다는 뜻이 아니다.** 몇 테마가 몇 개로 돌았는지를 세어 적는다 (`CLAUDE.md` §2).
+
+    Args:
+        panel: 전 테마 특성 패널 (`eligible`·`theme`·지표 열).
+
+    Returns:
+        적격 종목-월 수 · 지표별 결측률 · T/M 입력 수 분포 · `price_beta_hist` 가 전부 결측인
+        테마 수 · 테마별 기록. 패널이나 적격 행이 없으면 빈 사전.
     """
     if panel.empty:
         return {}
@@ -1308,6 +1572,16 @@ def pit_vintage_check(store: Store) -> dict[str, Any]:
 
     `(ticker, calendardate)` 당 `datekey` 가 전부 1개면 정정 이력이 없다는 뜻이고, 그렇다면
     **정정 최종치가 원 공시일에 붙어 소급 사용된다.** 고칠 수 없는 데이터 한계이므로 세어서 적는다.
+
+    Args:
+        store: 재무 스토어.
+
+    Returns:
+        ARQ `(ticker, calendardate)` 조 수 · `datekey` 가 2개 이상인 조 수 · 빈티지 유무 ·
+        한계 문구.
+
+    Raises:
+        StoreError: 질의 결과가 0행일 때 (`min_rows=1`).
     """
     sql = (
         "select count(*) as groups, sum(case when n > 1 then 1 else 0 end) as with_revision "
@@ -1333,7 +1607,18 @@ def pit_vintage_check(store: Store) -> dict[str, Any]:
 def exclusions_summary(
     counts: pd.DataFrame, ic_tm: pd.DataFrame, fwd: StockForward, panel: pd.DataFrame | None = None
 ) -> dict[str, Any]:
-    """§6.4 — 제외를 전부 센다. **하나라도 조용히 빠지면 조용한 절단이다** (`CLAUDE.md` §2)."""
+    """§6.4 — 제외를 전부 센다. **하나라도 조용히 빠지면 조용한 절단이다** (`CLAUDE.md` §2).
+
+    Args:
+        counts: 전 테마 테마-월 계수.
+        ic_tm: 테마-월 IC 긴 표 (n 미달로 빠진 테마-월을 센다).
+        fwd: 종목 전진 수익률 (`exclusions` 를 그대로 싣는다).
+        panel: 특성 패널. 주면 `indicator_missing` 을 더한다.
+
+    Returns:
+        `forward` · `indicator_missing` · 종목-월 계수 합 · 오류 테마-월 수와 종류 · 연도별
+        계수 · 관문 셀 기준 n 미달 테마-월(전체·테마별·연도별)을 담은 사전. 입력이 빈 부분은 빠진다.
+    """
     out: dict[str, Any] = {"forward": fwd.exclusions}
     if panel is not None:
         out["indicator_missing"] = indicator_missing(panel)
@@ -1389,10 +1674,29 @@ def exclusions_summary(
 
 
 def _pct(x: Any, w: int = 6, p: int = 1) -> str:
+    """비율을 백분율 칸으로 맞춘다.
+
+    Args:
+        x: 소수 비율. `None`·NaN 은 결측.
+        w: 칸 폭.
+        p: 소수 자릿수.
+
+    Returns:
+        `msa.fmt.num` 으로 맞춘 문자열 (결측은 그 함수의 결측 표기).
+    """
     return _fmt(float(x) * 100.0 if x is not None and pd.notna(x) else float("nan"), w, p)
 
 
 def render_report(res: L4BacktestResult) -> str:
+    """L4 백테스트의 사람용 리포트 (`report.txt`).
+
+    Args:
+        res: 백테스트 결과.
+
+    Returns:
+        Q1 판정 머리와 [1]~[9] 표·한계를 줄바꿈으로 이은 텍스트. 스모크 실행이면 판정이 아니라는
+        경고가 붙는다.
+    """
     m = res.meta
     v = res.verdict
     L: list[str] = []
@@ -1452,7 +1756,14 @@ def render_report(res: L4BacktestResult) -> str:
 
 
 def _limitation_lines(res: L4BacktestResult) -> list[str]:
-    """[9] 한계 — 결과를 읽는 사람이 반드시 함께 읽어야 하는 것 (docs/14 §5)."""
+    """[9] 한계 — 결과를 읽는 사람이 반드시 함께 읽어야 하는 것 (docs/14 §5).
+
+    Args:
+        res: 백테스트 결과 (`meta.pit_vintage`·`exclusions.indicator_missing`·`meta.limitations`).
+
+    Returns:
+        리포트 줄 목록.
+    """
     out = ["[9] 이 검정이 못 재는 것 (docs/14 §5) — 결과를 운용 성과로 옮겨 적지 않는다"]
     v = res.meta.get("pit_vintage")
     if v:
@@ -1479,6 +1790,14 @@ def _limitation_lines(res: L4BacktestResult) -> list[str]:
 
 
 def _effective_table(res: L4BacktestResult) -> list[str]:
+    """[1] 유효 표본 표.
+
+    Args:
+        res: 백테스트 결과.
+
+    Returns:
+        리포트 줄 목록.
+    """
     e = res.effective_sample
     out = ["[1] 유효 표본 (docs/14 §2.3) — 명목 n 이 유효 n 이 아니다"]
     for w in WINDOWS:
@@ -1499,6 +1818,14 @@ def _effective_table(res: L4BacktestResult) -> list[str]:
 
 
 def _ic_table(res: L4BacktestResult) -> list[str]:
+    """[2] 테마 내 rank-IC 요약 표 (전체 파티션).
+
+    Args:
+        res: 백테스트 결과.
+
+    Returns:
+        머리줄을 포함한 리포트 줄 목록.
+    """
     hdr = (
         f"{'window':<8}{'h':>3} {'variant':<11}{'N':>5}{'N_eff':>7}{'mean':>8}{'ci_lo':>8}"
         f"{'ci_hi':>8}{'t_eff':>7}{'AR1':>6}{'pos%':>6}{'drop':>5}{'테마':>6}{'종목':>7}"
@@ -1517,6 +1844,14 @@ def _ic_table(res: L4BacktestResult) -> list[str]:
 
 
 def _class_table(res: L4BacktestResult) -> list[str]:
+    """[3] 사이클 클래스별 IC 표 (주 창 · 관문 지평). 값이 없는 클래스는 빠진다.
+
+    Args:
+        res: 백테스트 결과.
+
+    Returns:
+        리포트 줄 목록.
+    """
     out = ["[3] cycle_class 별 IC (주 창 · 12M · 평균 [CI]) — 진단, 관문 아님"]
     sc = res.ic_summary[
         (res.ic_summary["window"] == "primary")
@@ -1546,6 +1881,14 @@ def _class_table(res: L4BacktestResult) -> list[str]:
 
 
 def _spread_table(res: L4BacktestResult) -> list[str]:
+    """[4] 테마 내 상위 k − 하위 k 스프레드 요약 표.
+
+    Args:
+        res: 백테스트 결과.
+
+    Returns:
+        머리줄을 포함한 리포트 줄 목록.
+    """
     hdr = (
         f"{'window':<8}{'h':>3} {'variant':<11}{'N':>5}{'mean':>9}{'ci_lo':>9}{'ci_hi':>9}"
         f"{'hit%':>6}{'AR1':>6}{'테마':>6}"
@@ -1564,6 +1907,14 @@ def _spread_table(res: L4BacktestResult) -> list[str]:
 
 
 def _filter_table(res: L4BacktestResult) -> list[str]:
+    """[5] Q3 하드 필터 표 — 사유별 초과수익 차 · D1 차 · 사망률 차와 판정.
+
+    Args:
+        res: 백테스트 결과.
+
+    Returns:
+        머리줄을 포함한 리포트 줄 목록.
+    """
     out = [
         "[5] Q3 하드 필터 — 제외군 − 통과군 (주 창 · 12M). "
         "E1~E3 만 판정한다; E4·E5 는 수치만 (docs/14 §4.1)",
@@ -1599,6 +1950,14 @@ def _filter_table(res: L4BacktestResult) -> list[str]:
 
 
 def _indicator_table(res: L4BacktestResult) -> list[str]:
+    """[6] 하위 지표 단독 IC 표 (주 창 · 관문 지평). 값이 없는 지표는 `—`.
+
+    Args:
+        res: 백테스트 결과.
+
+    Returns:
+        리포트 줄 목록.
+    """
     out = ["[6] 하위 지표 단독 IC (Q4 · 주 창 · 12M) — 판정 없음, 표로만"]
     s = res.indicator_ic_summary
     s = s[(s["window"] == "primary") & (s["horizon"] == GATE_HORIZON)]
@@ -1617,6 +1976,14 @@ def _indicator_table(res: L4BacktestResult) -> list[str]:
 
 
 def _overfit_lines(res: L4BacktestResult) -> list[str]:
+    """[7] 과최적화 정산 — 시도 수 식 · DSR 표 · PBO 줄.
+
+    Args:
+        res: 백테스트 결과.
+
+    Returns:
+        리포트 줄 목록.
+    """
     t = res.overfitting["trials"]
     out = ["[7] 과최적화 정산 (docs/14 §6) — **합격 기준에 들어가지 않는다**"]
     out.append(
@@ -1647,6 +2014,14 @@ def _overfit_lines(res: L4BacktestResult) -> list[str]:
 
 
 def _exclusion_lines(res: L4BacktestResult) -> list[str]:
+    """[8] 제외 요약 — 테마-월 · 종목-월 · 사유별 · 축 결측 · 실패 · 전진 수익률 제외.
+
+    Args:
+        res: 백테스트 결과.
+
+    Returns:
+        리포트 줄 목록.
+    """
     e = res.exclusions
     out = ["[8] 제외 (CLAUDE.md §2 · docs/14 §6.4) — 전문은 exclusions.json"]
     tm = e.get("theme_months", {})
@@ -1711,10 +2086,26 @@ _ORDER = {**{w: i for i, w in enumerate(WINDOWS)}, **{v: i for i, v in enumerate
 
 
 def _order(x: Any) -> int:
+    """창·변형 이름의 선언 순서. 모르는 값은 99 (맨 뒤).
+
+    Args:
+        x: 창 또는 변형 이름.
+
+    Returns:
+        정렬 키.
+    """
     return _ORDER.get(x, 99)
 
 
 def _sorted(df: pd.DataFrame) -> pd.DataFrame:
+    """요약 표를 창 → 지평 → 변형 순으로 정렬한다 (창·변형은 선언 순서).
+
+    Args:
+        df: `window`·`horizon`·`variant` 열을 가진 요약 표.
+
+    Returns:
+        정렬된 표.
+    """
     return df.sort_values(
         ["window", "horizon", "variant"],
         key=lambda c: c.map(_order) if c.name in ("window", "variant") else c,
@@ -1738,6 +2129,23 @@ def run_backtest(
 
     `themes_filter`·`max_months` 는 **스모크 전용**이다. 주면 산출물이 `-smoke` 로 갈리고
     판정에 `smoke` 표시가 붙는다 — 줄인 표본으로 관문을 통과시키지 않기 위해서다.
+
+    Args:
+        out_root: 저장 루트. `None` 이면 `paths().backtests_l4`.
+        write: True 면 `<root>/<store_end>[-smoke]/` 에 산출물을 쓴다.
+        force: True 면 그 실행 디렉터리의 패널 parquet 캐시를 지우고 다시 만든다.
+        jobs: 테마 단위 병렬 프로세스 수. `None` 이면 `default_jobs()`.
+        themes_filter: 스모크 전용 — 이 테마들만.
+        max_months: 스모크 전용 — 격자 마지막 N 개월만.
+        progress: True 면 RS 캐시·테마 패널 진행 상황을 INFO 로그로 남긴다.
+
+    Returns:
+        백테스트 결과. 저장했으면 `out_dir` 가 채워진다.
+
+    Raises:
+        BacktestStoreRefused: 스토어가 생존 편향 없는 스토어가 아닐 때.
+        StoreError: `--themes` 로 남은 테마가 0개이거나 패널이 비었을 때, 또는 스토어 질의가
+            실패할 때.
     """
     p = paths()
     require_backtest_store(p.duckdb)
@@ -1832,6 +2240,16 @@ def run_backtest(
 
 
 def write_outputs(res: L4BacktestResult, out_dir: Path) -> Path:
+    """백테스트 산출물을 쓴다 — report·verdict·overfitting·exclusions·effective_sample·meta,
+    요약·시계열 CSV, `trials.json`.
+
+    Args:
+        res: 백테스트 결과.
+        out_dir: 저장 디렉터리.
+
+    Returns:
+        `write_snapshot` 이 돌려준 실제 저장 디렉터리.
+    """
     d = write_snapshot(
         out_dir,
         frames={},

@@ -104,7 +104,17 @@ class RiskInputError(RefusedInput, ValueError):
 
 
 def _latest_panel_path(cache_dir: Path) -> Path:
-    """여러 지문이 있으면 가장 최근 수정본 (수정 시각 동률이면 이름 순)."""
+    """여러 지문이 있으면 가장 최근 수정본 (수정 시각 동률이면 이름 순).
+
+    Args:
+        cache_dir: L1 캐시 디렉터리.
+
+    Returns:
+        `l1_panel_*.parquet` 중 최신 경로.
+
+    Raises:
+        RiskInputError: 패널 캐시가 없을 때.
+    """
     files = glob.glob(str(cache_dir / "l1_panel_*.parquet"))
     if not files:
         raise RiskInputError(
@@ -119,6 +129,16 @@ def load_theme_ew_returns(
     """L1 패널 캐시에서 테마 EW **일별** 수익률 (date × theme) 을 읽는다.
 
     `themes` 를 주면 그 테마 행만 읽는다 (parquet 필터 — 94만 행 전체를 펼치지 않는다).
+
+    Args:
+        cache_dir: L1 캐시 디렉터리.
+        themes: 읽을 테마 id. None 이면 전부.
+
+    Returns:
+        날짜 인덱스 × 테마 열의 일별 EW 수익률 프레임 (날짜 정렬).
+
+    Raises:
+        RiskInputError: 패널 캐시가 없을 때.
     """
     # `msa.l1.panel.load_cached_panel` 은 94만 행 전체를 읽는다 — 여기서는 후보 테마 행만 parquet
     # 필터로 읽는 것이 3~4배 빠르므로 최신 패널 경로만 찾고 읽기는 필터로 한다.
@@ -135,6 +155,12 @@ def monthly_returns(daily: pd.DataFrame) -> pd.DataFrame:
     """일별 → 월말 복리 월간 수익률. 한 달 전부 NaN 이면 NaN 으로 남긴다 (0 으로 채우지 않는다).
 
     **월 중 결측일은 수익률 0 으로 곱한다.** 메운 일수는 `filled_gap_days` 가 센다.
+
+    Args:
+        daily: 날짜 인덱스 × 열의 일별 수익률.
+
+    Returns:
+        월말 인덱스의 월간 수익률 프레임.
     """
     has = daily.notna().resample("ME").sum() > 0
     comp = (1.0 + daily.fillna(0.0)).resample("ME").prod() - 1.0
@@ -150,6 +176,12 @@ def filled_gap_days(daily: pd.DataFrame) -> dict[str, int]:
 
     첫 관측일 **이후**의 NaN 만 센다 — 그 앞은 `index_level` 이 NaN 으로 남기고
     `monthly_returns` 도 관측 0 인 달로 떨어뜨리므로 메운 것이 아니다.
+
+    Args:
+        daily: 날짜 인덱스 × 열의 일별 수익률.
+
+    Returns:
+        열 이름 → 메운 일수.
     """
     out: dict[str, int] = {}
     for col in daily.columns:
@@ -164,6 +196,12 @@ def index_level(daily: pd.Series) -> pd.Series:
 
     첫 관측 **뒤**의 결측일은 수익률 0 으로 메운다 — 이 지수가 `L_i` 의 "과거 유사 국면"
     낙폭을 만들므로, 메운 일수를 `filled_gap_days` 로 세어 계획서에 함께 적는다.
+
+    Args:
+        daily: 일별 수익률 시리즈.
+
+    Returns:
+        같은 인덱스의 누적 지수 시리즈.
     """
     lvl: pd.Series = (1.0 + daily.fillna(0.0)).cumprod()
     mask: pd.Series = daily.notna().cummax()
@@ -180,6 +218,13 @@ def optimal_shrinkage_delta(returns: FArray, sample: FArray) -> float:
     `γ` 는 타깃과의 Frobenius 거리. **성과가 아니라 추정오차를 최소화한다.**
 
     `T < 3` 이거나 `γ = 0`(이미 타깃과 같다)이면 `0.0` — 축소할 근거가 없다.
+
+    Args:
+        returns: T × n 관측 행렬 (결측 없는 행만).
+        sample: n × n 표본 공분산.
+
+    Returns:
+        축소 계수 δ ∈ [0,1]. `n < 2` 여도 0.0.
     """
     x = np.asarray(returns, dtype=np.float64)
     t, n = x.shape
@@ -220,6 +265,16 @@ def shrink_constant_correlation(sample: FArray, delta: float = 0.5) -> FArray:
 
     `delta` 는 호출자가 준다 — 기본값 0.5 는 **직접 부르는 테스트·비교용**이고, 운영 경로는
     `optimal_shrinkage_delta` 가 표본에서 추정한 값을 넘긴다 (`_shrunk_cov`).
+
+    Args:
+        sample: n × n 표본 공분산.
+        delta: 축소 계수 δ ∈ [0,1].
+
+    Returns:
+        축소한 대칭 공분산 (n ≤ 1 이면 표본 그대로).
+
+    Raises:
+        ValueError: `delta` 가 [0,1] 밖일 때.
     """
     if not 0.0 <= delta <= 1.0:
         raise ValueError(f"delta 는 [0,1]: {delta}")
@@ -243,7 +298,19 @@ def shrink_constant_correlation(sample: FArray, delta: float = 0.5) -> FArray:
 
 @dataclass(frozen=True)
 class CovarianceResult:
-    """`Σ` (연율) 와 그것이 어디서 왔는지."""
+    """`Σ` (연율) 와 그것이 어디서 왔는지.
+
+    Attributes:
+        sigma: n × n 연율 공분산.
+        labels: 행·열 이름 (테마 또는 티커).
+        source: `stock_returns` 또는 `theme_ew_monthly`.
+        lookback_months: 룩백 길이 (종목 경로는 행 수).
+        n_obs: 룩백 창의 관측 수.
+        shrink_delta: 쓴 축소 계수.
+        shrink_n_obs: δ 추정에 쓴 완전 관측 수. δ 를 호출자가 줬으면 None.
+        window: 룩백 창의 (첫날, 끝날).
+        notes: 진단 메모.
+    """
 
     sigma: FArray  # n × n, annualized
     labels: tuple[str, ...]
@@ -283,6 +350,31 @@ def _shrunk_cov(
 
     관측이 절반 미만인 열은 예외 — 조용히 0 분산으로 들어가는 것보다 낫다. 문구 인자들은 두
     경로의 기존 오류 메시지를 그대로 두기 위한 것이다.
+
+    Args:
+        frame: 날짜 인덱스 × 열의 수익률.
+        cols: 쓸 열 (순서가 결과 순서다).
+        asof: 이 날짜 이후 행은 보지 않는다. None 이면 끝까지.
+        lookback: 룩백 행 수.
+        min_len: 최소 관측 행 수.
+        min_periods: 쌍별 공분산의 최소 겹침 관측 수.
+        ppy: 연율화 배수 (연간 기간 수).
+        shrink_delta: 축소 계수. None 이면 Ledoit-Wolf 로 추정한다.
+        source: 결과의 `source` 표기.
+        notes: 결과에 붙일 메모.
+        unit: 오류 문구의 열 단위 이름.
+        pair_unit: 오류 문구의 쌍 단위 이름.
+        missing_what: 열이 없을 때의 문구.
+        obs_what: 관측 부족 문구.
+        obs_unit: 관측 단위.
+        thin_fmt: 관측이 절반 미만인 열의 문구 (`{n}`·`{thin}`).
+
+    Returns:
+        연율 축소 공분산과 진단.
+
+    Raises:
+        RiskInputError: 열이 없거나, 관측이 `min_len` 미만이거나, 관측이 절반 미만인 열이
+            있거나, 표본 공분산에 NaN 이 남을 때.
     """
     missing = [c for c in cols if c not in frame.columns]
     if missing:
@@ -344,7 +436,21 @@ def theme_covariance(
     shrink_delta: float | None = SHRINK_DELTA,
 ) -> CovarianceResult:
     """테마 EW 월간 수익률에서 연율 축소 공분산. 룩백 안에 관측이 절반 미만인 테마는 예외 —
-    조용히 0 분산으로 들어가는 것보다 낫다."""
+    조용히 0 분산으로 들어가는 것보다 낫다.
+
+    Args:
+        monthly: 월말 인덱스 × 테마의 월간 수익률.
+        themes: 쓸 테마 id.
+        asof: 이 날짜 이후 행은 보지 않는다.
+        lookback_months: 룩백 개월 수.
+        shrink_delta: 축소 계수. None 이면 표본에서 추정한다.
+
+    Returns:
+        연율 축소 공분산 (최소 12개월, 쌍별 최소 6개월 겹침).
+
+    Raises:
+        RiskInputError: 테마가 없거나 관측이 부족할 때.
+    """
     return _shrunk_cov(
         monthly,
         themes,
@@ -374,7 +480,22 @@ def stock_covariance_from_returns(
     periods_per_year: int = 252,
     shrink_delta: float | None = SHRINK_DELTA,
 ) -> CovarianceResult:
-    """종목 수익률(date × ticker) 에서 연율 축소 공분산 — `returns.csv` 경로."""
+    """종목 수익률(date × ticker) 에서 연율 축소 공분산 — `returns.csv` 경로.
+
+    Args:
+        returns: 날짜 인덱스 × 티커의 수익률.
+        tickers: 쓸 티커.
+        asof: 이 날짜 이후 행은 보지 않는다.
+        lookback_rows: 룩백 행 수.
+        periods_per_year: 연율화 배수.
+        shrink_delta: 축소 계수. None 이면 표본에서 추정한다.
+
+    Returns:
+        연율 축소 공분산 (최소 60행, 쌍별 최소 30행 겹침).
+
+    Raises:
+        RiskInputError: 티커가 없거나 관측이 부족할 때.
+    """
     return _shrunk_cov(
         returns,
         tickers,
@@ -401,7 +522,20 @@ def map_theme_cov_to_stocks(
     idio_vol_ann: Sequence[float | None],
     labels: Sequence[str],
 ) -> CovarianceResult:
-    """`Σ_stock = B Σ_theme Bᵀ + diag(σ²_idio)`, B = 종목→테마 지시행렬 (β=1)."""
+    """`Σ_stock = B Σ_theme Bᵀ + diag(σ²_idio)`, B = 종목→테마 지시행렬 (β=1).
+
+    Args:
+        theme_cov: 테마 공분산.
+        stock_themes: 종목별 테마 id.
+        idio_vol_ann: 종목별 고유 연 변동성. None·0 이면 고유분산 0.
+        labels: 결과 행·열 이름 (티커).
+
+    Returns:
+        종목 공분산. 메모에 고유분산을 지정한 종목 수를 적는다.
+
+    Raises:
+        RiskInputError: 테마 공분산에 없는 테마가 있을 때.
+    """
     idx = {t: i for i, t in enumerate(theme_cov.labels)}
     n = len(stock_themes)
     b = np.zeros((n, len(theme_cov.labels)), dtype=np.float64)
@@ -432,17 +566,39 @@ def map_theme_cov_to_stocks(
 
 @dataclass(frozen=True)
 class ENBResult:
+    """분산 엔트로피 ENB 와 상위 고유팩터 리스크 기여.
+
+    Attributes:
+        enb: 유효 베팅 수 `exp(엔트로피)`. 포지션이 없으면 0.
+        p_top3: 상위 3 고유팩터의 리스크 기여 비율 (모자라면 0).
+        n_factors: 양의 고윳값 수.
+        port_var: 포트 분산 `wᵀΣw`.
+    """
+
     enb: float
     p_top3: tuple[float, float, float]
     n_factors: int
     port_var: float
 
     def as_dict(self) -> dict[str, object]:
+        """필드 전부를 dict 로 (`dataclasses.asdict`).
+
+        Returns:
+            진단 JSON 용 dict.
+        """
         return asdict(self)
 
 
 def effective_number_of_bets(sigma: FArray, w: FArray) -> ENBResult:
-    """분산 엔트로피 ENB 와 상위 3 고유팩터 리스크 기여. `wᵀΣw = 0` 이면 ENB=0 (포지션 없음)."""
+    """분산 엔트로피 ENB 와 상위 3 고유팩터 리스크 기여. `wᵀΣw = 0` 이면 ENB=0 (포지션 없음).
+
+    Args:
+        sigma: n × n 공분산.
+        w: 비중 벡터.
+
+    Returns:
+        ENB 와 상위 3 팩터 기여.
+    """
     s = np.asarray(sigma, dtype=np.float64)
     ww = np.asarray(w, dtype=np.float64)
     var = float(ww @ s @ ww)
@@ -470,6 +626,15 @@ def effective_number_of_bets(sigma: FArray, w: FArray) -> ENBResult:
 
 @dataclass(frozen=True)
 class RegimeEpisode:
+    """유사 국면 에피소드 하나 — 문턱 낙폭 최초 도달부터 고점 회복 직전까지.
+
+    Attributes:
+        entry_date: 문턱 최초 도달일.
+        trough_date: 에피소드 안 저점일.
+        loss_from_entry: 진입 이후 최대 추가 손실 `1 − 저점/진입` (양수 비율).
+        ongoing: 이력 끝까지 회복하지 못했는가.
+    """
+
     entry_date: str  # −50% 최초 도달일
     trough_date: str
     loss_from_entry: float  # 1 − min/entry  (양수 비율)
@@ -478,6 +643,16 @@ class RegimeEpisode:
 
 @dataclass(frozen=True)
 class HistoricalDrawdown:
+    """테마 지수의 과거 유사 국면 에피소드와 최대 추가 손실.
+
+    Attributes:
+        theme: 테마 id.
+        threshold: 에피소드 문턱 낙폭 (양수 비율) — 호출자가 준 현재 낙폭.
+        max_loss: 에피소드 중 가장 큰 추가 손실. 에피소드가 없으면 None.
+        episodes: 에피소드들 (시간순).
+        history: 이력의 (첫날, 끝날). 이력이 없으면 None.
+    """
+
     theme: str
     threshold: float
     max_loss: float | None  # 에피소드가 없으면 None
@@ -485,6 +660,11 @@ class HistoricalDrawdown:
     history: tuple[str, str] | None
 
     def as_dict(self) -> dict[str, object]:
+        """진단 JSON 용 dict — `theme` 는 빼고 에피소드 수를 더한다.
+
+        Returns:
+            `threshold`·`max_loss`·`n_episodes`·`episodes`·`history`.
+        """
         return {
             "threshold": self.threshold,
             "max_loss": self.max_loss,
@@ -502,6 +682,12 @@ def current_drawdown(level: pd.Series) -> float | None:
     단위가 다른 둘을 `max` 로 묶느라 한쪽에 0.5 를 곱해 스케일을 맞췄고, 그 0.5 와 그
     −50% 가 각각 근거 없는 상수였다 (`docs/21`·`docs/22`). 기준점을 하나로 하면 둘 다
     사라진다 — **값을 고르는 것이 아니라 질문을 맞추는 것이다** (`CLAUDE.md` §1).
+
+    Args:
+        level: 누적 지수 수준 시리즈 (NaN 은 버린다).
+
+    Returns:
+        누적 고점 대비 현재 낙폭 (양수 비율). 이력이 없거나 고점이 0 이하면 None.
     """
     x = level.dropna()
     if x.empty:
@@ -522,6 +708,13 @@ def further_loss_from(case_drawdown: float, entry_drawdown: float) -> float:
     - `e = 0` (고점): 사례 낙폭 그대로 — 맞다.
     - `e ≥ c` (이미 사례 저점보다 아래): 0 으로 자른다. **사례가 더 내려갈 근거가 아니다.**
       음수를 돌려주면 "여기서 오른다" 는 예측이 되는데, 이 함수는 손실 추정이지 예측이 아니다.
+
+    Args:
+        case_drawdown: 사례의 고점→저점 낙폭 c (양수 비율).
+        entry_drawdown: 지금 고점 대비 낙폭 e (양수 비율).
+
+    Returns:
+        남은 하락폭 (≥ 0). 둘 중 하나라도 [0,1) 밖이면 0.0.
     """
     if not 0.0 <= entry_drawdown < 1.0 or not 0.0 <= case_drawdown < 1.0:
         return 0.0
@@ -534,6 +727,14 @@ def similar_regime_drawdown(
     """테마 지수 수준 시계열에서 "유사 국면" 에피소드를 찾고 진입 후 최대 추가 손실을 잰다.
 
     에피소드 = 누적고점 대비 `−threshold` 최초 도달 → 고점 회복(낙폭 0) 직전까지.
+
+    Args:
+        level: 테마 누적 지수 수준 (NaN 은 버린다).
+        theme: 결과에 적을 테마 id.
+        threshold: 에피소드 문턱 낙폭 (양수 비율) — 호출자가 현재 낙폭을 넘긴다.
+
+    Returns:
+        에피소드와 최대 추가 손실. 이력이 없으면 `history=None` 인 빈 결과.
     """
     s = level.dropna()
     if s.empty:
@@ -580,7 +781,19 @@ def similar_regime_drawdown(
 
 @dataclass(frozen=True)
 class ScenarioLoss:
-    """테마 하나의 `L_i` 와 그 두 항. 계획서는 `value` 하나만 찍지 않는다 (`docs/07` §2.4)."""
+    """테마 하나의 `L_i` 와 그 두 항. 계획서는 `value` 하나만 찍지 않는다 (`docs/07` §2.4).
+
+    Attributes:
+        theme: 테마 id.
+        hist_term: 과거 유사 국면 최대 추가 손실.
+        case_raw: 사망 사례의 고점→저점 낙폭 (원값).
+        entry_drawdown: 두 항의 공통 기준점 — 현재 고점 대비 낙폭.
+        case_term: 사례의 남은 하락 `further_loss_from(case_raw, entry_drawdown)`.
+        case_id: 쓴 사례 id.
+        value: `L_i = max(hist_term, case_term)` — 둘 다 있을 때만.
+        binding: 이긴 항 (`hist`·`case`). 값이 없으면 None.
+        reasons: 못 만든 이유와 버린 케이스 사유.
+    """
 
     theme: str
     hist_term: float | None  # 과거 유사 국면 최대 낙폭
@@ -596,9 +809,15 @@ class ScenarioLoss:
 
     @property
     def computable(self) -> bool:
+        """`L_i` 값이 만들어졌는지 (두 항이 다 있었는지) 여부."""
         return self.value is not None
 
     def as_dict(self) -> dict[str, object]:
+        """필드 전부를 dict 로 (`dataclasses.asdict`).
+
+        Returns:
+            진단 JSON 용 dict.
+        """
         return asdict(self)
 
 
@@ -622,6 +841,18 @@ def scenario_loss(
 
     `entry_drawdown` 이 없으면 사례 항을 만들지 않는다 — 어디서부터인지 모르면 "여기서부터
     얼마" 를 말할 수 없다. 조용히 고점 기준으로 대체하지 않는다 (`CLAUDE.md` §2).
+
+    맞는 케이스가 여럿이면 낙폭이 가장 큰 사용 가능 행을 쓴다.
+
+    Args:
+        theme: 테마 id.
+        cluster: 테마의 상관 군집 (케이스 매칭을 넓힌다).
+        hist: 과거 유사 국면 결과. None 이면 이력 없음.
+        cases: 케이스 스터디 표.
+        entry_drawdown: 현재 고점 대비 낙폭. None 이면 사례 항을 만들지 않는다.
+
+    Returns:
+        두 항과 `L_i`, 못 만든 사유.
     """
     reasons: list[str] = []
     hist_term: float | None = None
@@ -702,7 +933,18 @@ def scenario_losses_for_themes(
     cases: CaseTable,
     asof: pd.Timestamp | None = None,
 ) -> dict[str, ScenarioLoss]:
-    """테마 목록 전부에 대해 `L_i` 를 만든다. 지수 이력이 없는 테마도 **항목은 남긴다** (사유)."""
+    """테마 목록 전부에 대해 `L_i` 를 만든다. 지수 이력이 없는 테마도 **항목은 남긴다** (사유).
+
+    Args:
+        themes: 테마 id 목록.
+        clusters: 테마 → 상관 군집.
+        daily_ew: 날짜 × 테마의 일별 EW 수익률. None 이면 지수 이력 없음.
+        cases: 케이스 스터디 표.
+        asof: 이 날짜 이후 수익률은 보지 않는다.
+
+    Returns:
+        테마 → 시나리오 손실 (모든 테마에 항목이 있다).
+    """
     out: dict[str, ScenarioLoss] = {}
     for t in themes:
         hist: HistoricalDrawdown | None = None

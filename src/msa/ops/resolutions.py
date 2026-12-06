@@ -44,6 +44,14 @@ class Resolution:
     이 필드가 필요했던 이유: 2026-08-29 에 `managed_care` [17] 을 `unresolvable`(403)로
     적었는데, 나중에 같은 문서가 열려 **판정이 뒤집혔다.** 고칠 수 없고 다시 쓸 수도 없으면
     대장은 첫 판정에 영원히 묶인다.
+
+    Attributes:
+        evidence_id: 그 테마 thesis 안의 증거 번호.
+        resolved_by: 원문을 확인한 사람.
+        date: 확인한 날짜 문자열.
+        verdict: 판정 — `VERDICTS` 중 하나.
+        note: 근거 메모. 비어도 된다.
+        supersedes: 참이면 같은 `evidence_id` 의 앞 기록을 대체한다.
     """
 
     evidence_id: int
@@ -55,11 +63,28 @@ class Resolution:
 
 
 def path_for(root: Path, theme: str) -> Path:
+    """테마의 대장 파일 경로.
+
+    Args:
+        root: 대장 디렉터리 (`state/evidence_resolutions/`).
+        theme: 테마 키.
+
+    Returns:
+        `<root>/<theme>.yaml`.
+    """
     return Path(root) / f"{theme}.yaml"
 
 
 def load(root: Path, theme: str) -> list[Resolution]:
-    """대장 **전문**을 파일 순서 그대로 읽는다 (승계된 옛 기록 포함)."""
+    """대장 **전문**을 파일 순서 그대로 읽는다 (승계된 옛 기록 포함).
+
+    Args:
+        root: 대장 디렉터리.
+        theme: 테마 키.
+
+    Returns:
+        파일에 적힌 순서의 `Resolution` 목록. 파일이 없거나 비면 빈 리스트.
+    """
     p = path_for(root, theme)
     if not p.exists():
         return []
@@ -72,6 +97,13 @@ def effective(root: Path, theme: str) -> list[Resolution]:
 
     점수(`triage.theme_trust`)가 읽는 것은 이것이다. `load` 는 이력 전문이라 옛 판정이
     섞여 있고, 그것을 그대로 점수에 넣으면 뒤집힌 판정이 두 번 세어진다.
+
+    Args:
+        root: 대장 디렉터리.
+        theme: 테마 키.
+
+    Returns:
+        `evidence_id` 마다 마지막 기록 하나씩, `evidence_id` 오름차순.
     """
     latest: dict[int, Resolution] = {}
     for e in load(root, theme):
@@ -80,7 +112,22 @@ def effective(root: Path, theme: str) -> list[Resolution]:
 
 
 def append(root: Path, theme: str, entry: Resolution) -> Path:
-    """항목 하나를 덧붙인다. **덮어쓰기는 거부한다** (`CLAUDE.md` §6)."""
+    """항목 하나를 덧붙인다. **덮어쓰기는 거부한다** (`CLAUDE.md` §6).
+
+    기존 기록을 모두 읽고 새 항목을 끝에 붙여 파일 전체를 다시 쓴다. 디렉터리가 없으면 만든다.
+
+    Args:
+        root: 대장 디렉터리.
+        theme: 테마 키.
+        entry: 덧붙일 항목.
+
+    Returns:
+        쓴 대장 파일 경로.
+
+    Raises:
+        ValueError: `verdict` 가 `VERDICTS` 밖이거나, 같은 `evidence_id` 가 이미 있는데
+            `supersedes` 가 거짓이거나, `supersedes` 가 참인데 앞 기록이 없을 때.
+    """
     if entry.verdict not in VERDICTS:
         raise ValueError(f"verdict 는 {VERDICTS} 중 하나여야 한다: {entry.verdict!r}")
     existing = load(root, theme)
@@ -107,5 +154,11 @@ def summary(entries: Sequence[Resolution]) -> dict[str, int]:
 
     **유효 판정을 세려면 `effective()` 의 결과를 넘긴다.** `load()` 를 그대로 넘기면
     승계된 옛 판정까지 세어진다.
+
+    Args:
+        entries: 셀 대장 항목들.
+
+    Returns:
+        `VERDICTS` 각각을 키로 한 건수 dict.
     """
     return {v: sum(1 for e in entries if e.verdict == v) for v in VERDICTS}

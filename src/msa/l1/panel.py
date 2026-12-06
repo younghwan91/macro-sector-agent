@@ -84,7 +84,13 @@ PANEL_COLUMNS = (
 
 @dataclass(frozen=True)
 class ThemePanel:
-    """테마 × 일 패널과 SPY 일별 시계열."""
+    """테마 × 일 패널과 SPY 일별 시계열.
+
+    Attributes:
+        frame: `(date, theme)` 인덱스, `PANEL_COLUMNS` 열의 패널.
+        spy: `date` 인덱스, `close`·`dv` 열의 SPY 일별 프레임.
+        built_from: 지문·스토어 최종일·위생 상수·SPY 커버리지 등 빌드 메타.
+    """
 
     frame: pd.DataFrame  # index: (date, theme) / columns: PANEL_COLUMNS
     spy: pd.DataFrame  # index: date / columns: close, dv
@@ -96,7 +102,17 @@ class ThemePanel:
         return cast(pd.DataFrame, self.frame.unstack("theme")).sort_index()
 
     def wide(self, column: str) -> pd.DataFrame:
-        """`column` 을 date × theme 행렬로."""
+        """`column` 을 date × theme 행렬로.
+
+        Args:
+            column: `frame` 의 컬럼 이름 (`PANEL_COLUMNS` 중 하나).
+
+        Returns:
+            날짜 오름차순 인덱스, 테마 열의 행렬. 열 이름은 `theme`.
+
+        Raises:
+            KeyError: `column` 이 패널에 없을 때.
+        """
         if column not in self.frame.columns:
             raise KeyError(f"패널에 없는 컬럼: {column}. 있는 것: {list(self.frame.columns)}")
         out = cast(pd.DataFrame, self._wide_all[column])
@@ -105,24 +121,59 @@ class ThemePanel:
 
     @cached_property
     def _level_ew(self) -> pd.DataFrame:
+        """동일가중(`ret_ew`) 누적 지수. 한 번만 계산한다."""
         return self._cum_index("ret_ew")
 
     @cached_property
     def _level_cw(self) -> pd.DataFrame:
+        """시총가중(`ret_cw`) 누적 지수. 한 번만 계산한다."""
         return self._cum_index("ret_cw")
 
     def _cum_index(self, col: str) -> pd.DataFrame:
+        """수익률 열을 누적 곱해 시작 1.0 의 지수로 만든다.
+
+        NaN 수익률은 0 으로 보아 지수가 정체하고, 테마의 첫 유효 수익률 이전은 NaN 으로 둔다.
+
+        Args:
+            col: 수익률 컬럼 (`ret_ew` 또는 `ret_cw`).
+
+        Returns:
+            date × theme 누적 지수 행렬.
+
+        Raises:
+            KeyError: `col` 이 패널에 없을 때.
+        """
         r = self.wide(col)
         return (1.0 + r.fillna(0.0)).cumprod().where(r.notna().cummax())
 
     def index_level(self, weighting: str = "ew") -> pd.DataFrame:
         """`P_t` — 수익률 누적 지수 (시작 1.0). 수익률이 NaN 인 날은 지수가 정체한다.
 
-        가중 방식별로 한 번만 계산해 둔다 (`compute_indicators`·백테스트가 여러 번 부른다)."""
+        가중 방식별로 한 번만 계산해 둔다 (`compute_indicators`·백테스트가 여러 번 부른다).
+
+        Args:
+            weighting: `ew`(동일가중) 또는 `cw`(전일 시총가중).
+
+        Returns:
+            date × theme 누적 지수 행렬. 첫 유효 수익률 이전은 NaN.
+
+        Raises:
+            KeyError: `weighting` 이 `ew`·`cw` 가 아닐 때.
+        """
         return {"ew": self._level_ew, "cw": self._level_cw}[weighting]
 
     def save(self, cache_dir: Path | None = None) -> FingerprintCache:
-        """`state/cache/l1_panel_<지문>.parquet` · `l1_spy_…` · `l1_panel_….json` 으로 쓴다."""
+        """`state/cache/l1_panel_<지문>.parquet` · `l1_spy_…` · `l1_panel_….json` 으로 쓴다.
+
+        Args:
+            cache_dir: 캐시 디렉터리. None 이면 `paths().cache`.
+
+        Returns:
+            쓴 파일들의 `FingerprintCache` (지문은 `built_from["fingerprint"]`).
+
+        Raises:
+            KeyError: `built_from` 에 `fingerprint` 가 없을 때.
+        """
         fc = FingerprintCache.at(self.built_from["fingerprint"], cache_dir)
         self.frame.to_parquet(fc.panel)
         self.spy.to_parquet(fc.spy)
@@ -136,6 +187,16 @@ def load_cached_panel(cache_dir: Path | None = None, fingerprint: str | None = N
 
     세 파일(frame·spy·json) 중 하나라도 없으면 `StoreError` — 다른 계층(L5·ops)이 스토어 없이
     테마 지수를 쓸 때의 진입점이다.
+
+    Args:
+        cache_dir: 캐시 디렉터리. None 이면 `paths().cache`.
+        fingerprint: 읽을 패널의 지문. None 이면 가장 최근 패널.
+
+    Returns:
+        캐시에서 읽은 `ThemePanel`.
+
+    Raises:
+        StoreError: 캐시된 패널이 하나도 없거나, 세 파일 중 하나라도 없을 때.
     """
     fc = FingerprintCache.at(fingerprint or "", cache_dir)
     if fingerprint is None:
@@ -237,6 +298,15 @@ def _spy_series(store: Store) -> pd.DataFrame:
 
     **조용히 비우지 않는다** — 양쪽 다 없으면 예외다 (`CLAUDE.md` §2). SPY 는 RS·상대
     거래대금의 기준이라 없으면 C 블록이 통째로 무의미해진다.
+
+    Args:
+        store: 가격 스토어.
+
+    Returns:
+        `date`·`close`·`dv` 열의 프레임 (`close` 는 조정 종가, `dv` 는 조정 종가 × 거래량).
+
+    Raises:
+        StoreError: 스토어에도 벌크에도 SPY 가 없거나 벌크를 읽지 못할 때.
     """
     spy = store.query(_SPY_SQL)
     if not spy.empty:
@@ -268,6 +338,9 @@ def _panel_code_version() -> str:
     `blocks.py` 소스까지 넣는 이유: 지표 캐시는 SQL 이 아니라 **지표 식**의 산물이다. 식 ·
     ORIENTATION · BLOCK_INDICATORS 를 고쳐도 SQL 이 그대로면 지문이 안 바뀌어 `msa scan` 이
     `--force` 없이 옛 지표 parquet 을 조용히 낸다 (2026-09-06 코드 리뷰).
+
+    Returns:
+        `blocks.py` 소스 지문과 SQL 본문들을 이어 만든 SHA-256 의 앞 12자리 16진 문자열.
     """
     from msa.io import code_fingerprint
     from msa.l1 import fundamentals as f
@@ -287,6 +360,15 @@ def _panel_code_version() -> str:
 
 
 def _fingerprint(members: pd.DataFrame, store_end: date | None) -> str:
+    """패널 캐시 지문 — 구성원 배정 + 스토어 최종일 + 위생 상수 + 집계 코드 버전의 해시.
+
+    Args:
+        members: `ticker`·`theme` 열의 구성원 프레임.
+        store_end: 스토어 최종일. None 이면 `"None"` 문자열로 해시한다.
+
+    Returns:
+        SHA-256 의 앞 16자리 16진 문자열.
+    """
     h = hashlib.sha256()
     hashed = pd.util.hash_pandas_object(members[["ticker", "theme"]], index=False)
     h.update(hashed.to_numpy().tobytes())
@@ -309,6 +391,20 @@ def build_panel(
 
     지문 = 구성원 배정 + 스토어 최종일 + 위생 상수 + **집계 SQL 본문 해시**.
     넷 중 하나라도 바뀌면 다시 만든다 — SQL 을 고치면 캐시가 자동으로 무효화된다.
+
+    Args:
+        store: 가격 스토어.
+        membership: 테마 구성원 배정.
+        cache_dir: 캐시 디렉터리. None 이면 `paths().cache`.
+        force: True 면 캐시가 있어도 다시 만든다.
+        threads: DuckDB 스레드 수.
+        memory_limit: DuckDB 메모리 한도 (예: `"10GB"`).
+
+    Returns:
+        테마 × 일 패널. 새로 만들었으면 캐시에 저장한 뒤 돌려준다.
+
+    Raises:
+        StoreError: 구성원이 0개이거나, 집계 결과가 0행이거나, SPY 를 얻지 못할 때.
     """
     members = membership.frame[["ticker", "theme"]].drop_duplicates()
     if members.empty:
@@ -373,6 +469,13 @@ def spy_coverage(frame: pd.DataFrame, spy: pd.DataFrame) -> dict[str, Any]:
     반환 `spy_end`(SPY 최종일) · `spy_lag_days`(패널 최종일 − SPY 최종일, 달력일; 양수면
     SPY 가 뒤처진 것). 경고 임계는 `SPY_LAG_WARN_DAYS`. 스토어가 없는 경로(`panel_from_frames`)
     에서도 같은 계산을 쓴다 — 캐시된 패널은 `built_from` 의 값을 그대로 읽는다.
+
+    Args:
+        frame: `(date, theme)` 인덱스 패널.
+        spy: `date` 인덱스 SPY 프레임.
+
+    Returns:
+        `spy_end`(ISO 날짜 문자열)·`spy_lag_days`(int) 딕셔너리.
     """
     frame_end = pd.Timestamp(frame.index.get_level_values("date").max())
     spy_end = pd.Timestamp(spy.index.max())
@@ -390,7 +493,18 @@ def spy_coverage(frame: pd.DataFrame, spy: pd.DataFrame) -> dict[str, Any]:
 
 
 def panel_from_frames(frame: pd.DataFrame, spy: pd.DataFrame) -> ThemePanel:
-    """테스트·합성 데이터용 — 이미 만들어진 프레임으로 패널 객체를 만든다."""
+    """테스트·합성 데이터용 — 이미 만들어진 프레임으로 패널 객체를 만든다.
+
+    Args:
+        frame: `(date, theme)` 인덱스, `PANEL_COLUMNS` 열을 가진 패널.
+        spy: `date` 인덱스 SPY 프레임.
+
+    Returns:
+        정렬된 프레임과 `synthetic: True` 메타를 단 `ThemePanel`.
+
+    Raises:
+        KeyError: `PANEL_COLUMNS` 중 빠진 열이 있거나 인덱스가 `(date, theme)` 가 아닐 때.
+    """
     need = set(PANEL_COLUMNS)
     missing = need - set(frame.columns)
     if missing:

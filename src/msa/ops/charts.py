@@ -20,7 +20,18 @@ WIDTH = 24
 
 
 def bar(value: float, *, vmax: float, width: int = WIDTH) -> str:
-    """`0..vmax` → 막대. `vmax` 가 0 이거나 값이 음수면 빈 막대."""
+    """`0..vmax` → 막대. `vmax` 가 0 이거나 값이 음수면 빈 막대.
+
+    `vmax` 를 넘는 값은 꽉 찬 막대로 자른다. 칸 끝은 8분의 1 단위 문자로 채운다.
+
+    Args:
+        value: 그릴 값. 0 이하이면 빈 문자열.
+        vmax: 막대가 꽉 차는 값. 0 이하이면 빈 문자열.
+        width: 꽉 찬 막대의 칸 수.
+
+    Returns:
+        유니코드 블록 문자로 된 막대 문자열 (최대 `width` 칸).
+    """
     if vmax <= 0 or value <= 0:
         return ""
     filled = min(1.0, value / vmax) * width
@@ -43,6 +54,17 @@ def hbar_rows(
 
     낙폭처럼 음수가 의미를 갖는 값을 그대로 쓰면 막대가 안 나온다. 부호는 숫자가 들고,
     막대는 크기만 보여 준다 — 그래서 라벨·숫자·막대가 서로를 대체하지 않는다.
+
+    막대 길이의 기준(`vmax`)은 행들의 절댓값 최댓값이다 (모두 0 이면 1.0).
+
+    Args:
+        rows: `(라벨, 값)` 목록. 비면 빈 리스트를 돌려준다.
+        width: 꽉 찬 막대의 칸 수.
+        fmt: 값을 찍는 `str.format` 서식 (기본은 부호 붙은 퍼센트).
+        label_width: 라벨 칸의 왼쪽 정렬 폭.
+
+    Returns:
+        행마다 한 줄씩 `라벨  값  막대` 문자열 목록.
     """
     if not rows:
         return []
@@ -56,7 +78,17 @@ def hbar_rows(
 def block(
     title: str, rows: Sequence[tuple[str, float]], *, note: str = "", **kw: object
 ) -> list[str]:
-    """제목 + 코드블록 막대. 마크다운·터미널 둘 다에서 같게 보인다."""
+    """제목 + 코드블록 막대. 마크다운·터미널 둘 다에서 같게 보인다.
+
+    Args:
+        title: 굵게 찍을 제목.
+        rows: `(라벨, 값)` 목록. 비면 빈 리스트를 돌려준다 (제목도 찍지 않는다).
+        note: 비어 있지 않으면 코드블록 아래 `<sub>` 로 붙이는 주석.
+        **kw: `hbar_rows` 에 그대로 넘기는 키워드 (`width`·`fmt`·`label_width`).
+
+    Returns:
+        마크다운 줄 목록 (제목, 코드블록, 선택적 주석, 끝의 빈 줄).
+    """
     lines = hbar_rows(rows, **kw)  # type: ignore[arg-type]
     if not lines:
         return []

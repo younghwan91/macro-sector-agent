@@ -140,7 +140,15 @@ for _b, _inds in SCORED.items():
 
 
 def xs_pct(values: pd.Series, orientation: int) -> pd.Series:
-    """횡단면 백분위 ∈ (0,1]. 값이 있는 테마 사이에서만. 동률은 평균 순위."""
+    """횡단면 백분위 ∈ (0,1]. 값이 있는 테마 사이에서만. 동률은 평균 순위.
+
+    Args:
+        values: 테마별 지표 값.
+        orientation: 방향. 음수면 부호를 뒤집어 작을수록 높은 백분위가 된다.
+
+    Returns:
+        같은 인덱스의 백분위 시리즈. 원값이 NaN 이면 NaN.
+    """
     v = values.astype(float)
     if orientation < 0:
         v = -v
@@ -148,6 +156,14 @@ def xs_pct(values: pd.Series, orientation: int) -> pd.Series:
 
 
 def _rowsum_sequential(f: np.ndarray) -> np.ndarray:
+    """행별 합을 열 0 부터 차례로 더해 구한다 (F-순서 원본에서 numpy 가 쓰는 순서).
+
+    Args:
+        f: 2차원 배열 (행 × 열). 열이 하나 이상이어야 한다.
+
+    Returns:
+        행별 합 1차원 배열.
+    """
     acc: np.ndarray = f[:, 0].copy()
     for j in range(1, f.shape[1]):
         acc = acc + f[:, j]
@@ -155,7 +171,14 @@ def _rowsum_sequential(f: np.ndarray) -> np.ndarray:
 
 
 def _rowsum_pairwise(f: np.ndarray) -> np.ndarray:
-    """numpy 연속축 합산 순서 (`pairwise_sum`, 열 ≤ 128): 누산기 8개 → 쌍별 결합 → 나머지 순차."""
+    """numpy 연속축 합산 순서 (`pairwise_sum`, 열 ≤ 128): 누산기 8개 → 쌍별 결합 → 나머지 순차.
+
+    Args:
+        f: 2차원 배열 (행 × 열). 열이 8개 미만이면 순차 합산으로 넘긴다.
+
+    Returns:
+        행별 합 1차원 배열.
+    """
     k = f.shape[1]
     if k < 8:
         return _rowsum_sequential(f)
@@ -178,7 +201,14 @@ def _row_mean_as_per_date(df: pd.DataFrame) -> pd.Series:
     NaN 이 하나라도 있으면 C-순서 사본을 만들어 numpy 가 연속축 쌍별 합산을 쓰고, 없으면 F-순서
     원본을 순차 합산한다 — 지표 8개 이상인 블록(C)에서 두 순서는 마지막 비트가 다르고, 그 1 ulp 가
     블록 점수 동률을 깨 횡단면 순위를 바꾼다. 그래서 월말(인덱스 0 수준)마다 NaN 유무로 같은
-    순서를 고른다. 수학은 단순 평균이며 바뀐 것은 없다."""
+    순서를 고른다. 수학은 단순 평균이며 바뀐 것은 없다.
+
+    Args:
+        df: `(date, theme)` 인덱스(첫 수준이 월말), 지표 백분위 열의 표.
+
+    Returns:
+        같은 인덱스의 행 평균. 행에 값이 하나도 없거나 표가 비면 NaN.
+    """
     vals = df.to_numpy(dtype=float)
     if vals.shape[1] == 0 or vals.shape[0] == 0:
         return pd.Series(np.nan, index=df.index)
@@ -195,14 +225,33 @@ def _row_mean_as_per_date(df: pd.DataFrame) -> pd.Series:
 
 
 def _weights(classes: pd.Series) -> pd.DataFrame:
-    """테마 → 블록 가중치 행렬 (index 는 `classes` 의 index, 열 A..F) — `BLOCK_WEIGHTS` 조회."""
+    """테마 → 블록 가중치 행렬 (index 는 `classes` 의 index, 열 A..F) — `BLOCK_WEIGHTS` 조회.
+
+    Args:
+        classes: 행별 `cycle_class`.
+
+    Returns:
+        `classes` 인덱스, `BLOCKS` 열의 가중치 행렬.
+
+    Raises:
+        KeyError: `BLOCK_WEIGHTS` 에 없는 `cycle_class` 가 있을 때.
+    """
     return pd.DataFrame(
         {b: classes.map(lambda c, b=b: BLOCK_WEIGHTS[c][b]) for b in BLOCKS}, index=classes.index
     )
 
 
 def _weighted_score(BP: pd.DataFrame, W: pd.DataFrame) -> tuple[pd.Series, pd.DataFrame]:
-    """`score = Σ w × block_pct` — 블록이 빠지면 남은 가중치로 재정규화. 반환 (score, avail)."""
+    """`score = Σ w × block_pct` — 블록이 빠지면 남은 가중치로 재정규화. 반환 (score, avail).
+
+    Args:
+        BP: 블록 백분위 표 (행 × 블록).
+        W: 같은 모양의 가중치 표.
+
+    Returns:
+        `(score, avail)`. 남은 가중치 합이 0 인 행의 `score` 는 NaN, `avail` 은 블록별
+        값 존재 여부.
+    """
     avail = BP.notna()
     w_sum = W.where(avail).sum(axis=1)
     score = (BP.fillna(0.0) * W).sum(axis=1) / w_sum.replace(0.0, np.nan)
@@ -216,6 +265,14 @@ def aggregate_scores(
 
     `score` 는 자격(`pool ≥ POOL_MIN`) 테마의 C·E·F 재정규화 가중합, 나머지는 NaN.
     `score_s0` 는 6블록 가산(구 복합) — 감사용. `avail` 은 전 블록의 결측 표시(`blocks_missing` 용).
+
+    Args:
+        BP: 블록 백분위 표 (행 × `BLOCKS`).
+        W: 같은 모양의 블록 가중치 표.
+
+    Returns:
+        `(score, score_s0, pool, eligible, avail)`. `pool` 은 A·B 백분위의 평균(NaN 제외),
+        `eligible` 은 `pool ≥ POOL_MIN` (pool 이 NaN 이면 False).
     """
     score_s0, avail = _weighted_score(BP, W)
     pool = BP[list(POOL_BLOCKS)].mean(axis=1, skipna=True)
@@ -227,6 +284,16 @@ def aggregate_scores(
 
 @dataclass(frozen=True)
 class Scoreboard:
+    """한 월 버킷의 테마 스코어보드.
+
+    Attributes:
+        date: 실제로 쓴 지표 버킷 날짜.
+        table: 테마 인덱스 표. `rank`·`score`·`score_s0`·`pool`·`eligible`, 블록 점수 A..F 와
+            `A_pct`..`F_pct`, 플래그 재료 열과 `flags` 문자열. 점수 내림차순.
+        indicator_pct: 테마 × 점수에 들어간 지표의 횡단면 백분위.
+        meta: `date`·`requested`·`n` 등.
+    """
+
     date: pd.Timestamp
     table: (
         pd.DataFrame
@@ -235,13 +302,28 @@ class Scoreboard:
     meta: dict[str, Any] = field(default_factory=dict)
 
     def top_k(self, k: int = 8) -> pd.DataFrame:
-        """상위 K — 소표본 버킷은 뒤로 보낸다 (점수는 그대로)."""
+        """상위 K — 소표본 버킷은 뒤로 보낸다 (점수는 그대로).
+
+        Args:
+            k: 돌려줄 행 수.
+
+        Returns:
+            소표본 아님 → 소표본 순, 그 안에서 점수 내림차순으로 정렬한 앞 `k` 행.
+        """
         t = self.table.copy()
         t["_penal"] = t["small_sample"].astype(int)
         t = t.sort_values(["_penal", "score"], ascending=[True, False])
         return t.drop(columns="_penal").head(k)
 
     def render(self, top: int | None = None) -> str:
+        """고정폭 텍스트 표로 그린다 — 순위·테마·클래스·점수·블록 백분위·플래그.
+
+        Args:
+            top: 앞에서부터 그릴 행 수. None 이면 전부.
+
+        Returns:
+            머리줄을 포함한 여러 줄 문자열. 결측 블록은 `.`, 순위 없음은 `—`.
+        """
         t = self.table if top is None else self.table.head(top)
         lines = [
             f"테마 스코어보드 · {self.date.date()} · {len(self.table)} buckets",
@@ -265,7 +347,17 @@ class Scoreboard:
 def build_scoreboard(
     ind: Indicators, themes: ThemeSet, date: pd.Timestamp, *, n_live: pd.Series | None = None
 ) -> Scoreboard:
-    """한 월말의 스코어보드."""
+    """한 월말의 스코어보드.
+
+    Args:
+        ind: 테마 × 월말 지표.
+        themes: 테마 집합. 지표에 있어도 여기 없는 테마는 뺀다.
+        date: 요청 날짜. `ind.bucket_for` 로 실제 버킷을 고른다.
+        n_live: 테마별 생존 구성원 수. None 이면 `n_live` 가 NaN 이고 소표본 플래그가 서지 않는다.
+
+    Returns:
+        점수 내림차순으로 정렬하고 순위(자격 테마만)를 붙인 `Scoreboard`.
+    """
     actual_date = ind.bucket_for(pd.Timestamp(date))
     row = ind.monthly.xs(actual_date, level="date")
     by_id = themes.by_id()
@@ -343,7 +435,17 @@ _AXIS1_OK = {Axis1Status.OK_EXTERNAL, Axis1Status.OK_FALLBACK}
 
 
 def render_flags(r: pd.Series) -> str:
-    """스코어보드 한 행의 구조화 열 → `flags` 문자열 (CSV·리포트 표시 전용 파생값)."""
+    """스코어보드 한 행의 구조화 열 → `flags` 문자열 (CSV·리포트 표시 전용 파생값).
+
+    Args:
+        r: 스코어보드 표의 한 행.
+
+    Returns:
+        `[a; b; ...]` 꼴 문자열. 달 플래그가 없으면 빈 문자열.
+
+    Raises:
+        KeyError: 플래그 재료 열(`small_sample`·`secular`·`breadth_lead` 등)이 행에 없을 때.
+    """
     f: list[str] = []
     if "eligible" in r and not bool(r["eligible"]):
         f.append("풀 미달(관찰)")
@@ -374,6 +476,13 @@ def scoreboard_history(ind: Indicators, themes: ThemeSet) -> pd.DataFrame:
     열: score(S2)·score_s0·pool·eligible, cycle_class, A..F, A_pct..F_pct. 월말마다
     `build_scoreboard` 를 부른 것과 같은 값을
     한 번의 벡터 연산으로 만든다 (횡단면 백분위 = 월말별 `groupby(level="date").rank(pct=True)`).
+
+    Args:
+        ind: 테마 × 월말 지표.
+        themes: 테마 집합. 여기 없는 테마의 행은 뺀다.
+
+    Returns:
+        `(date, theme)` 인덱스로 정렬된 긴 표.
     """
     by_id = themes.by_id()
     themes_idx = ind.monthly.index.get_level_values("theme")

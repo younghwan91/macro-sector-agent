@@ -152,7 +152,17 @@ _DUP_REASON = "티커 중복"
 
 @dataclass(frozen=True)
 class PicksAssembly:
-    """`picks_csv_from_rankings` 의 결과 — 계약 프레임 + 제외 장부."""
+    """`picks_csv_from_rankings` 의 결과 — 계약 프레임 + 제외 장부.
+
+    Attributes:
+        frame: `PICKS_COLUMNS` 순서의 `picks.csv` 계약 프레임.
+        excluded: 제외된 행 장부 (`theme`·`ticker`·`reason` 열).
+        counts: 제외 사유 → 건수 (사유 오름차순).
+        themes_without_picks: 한 행도 남지 않은 테마 (입력 순서).
+        missing_inputs: 테마 → `ranking.csv` 에 없던 내보내기 열.
+        empty_reasons: 테마 → 0건이 된 실제 이유. 전부 티커 중복일 때만 채워진다.
+        columns_omitted: 쓰지 않은 계약 열 → 이유 (`OMITTED_COLUMNS` 사본).
+    """
 
     frame: pd.DataFrame  # PICKS_COLUMNS
     excluded: pd.DataFrame  # theme · ticker · reason
@@ -166,11 +176,20 @@ class PicksAssembly:
 
     @property
     def n_included(self) -> int:
+        """`frame` 에 포함된 종목 행 수."""
         return len(self.frame)
 
 
 def _cell(row: pd.Series, key: str) -> Any:
-    """행의 값 — 열이 없거나 NaN/None 이면 None."""
+    """행의 값 — 열이 없거나 NaN/None 이면 None.
+
+    Args:
+        row: `ranking.csv` 한 행.
+        key: 읽을 열 이름.
+
+    Returns:
+        셀 값. 열이 없거나 None·float NaN·`pd.NA` 면 None.
+    """
     if key not in row.index:
         return None
     v = row[key]
@@ -180,6 +199,15 @@ def _cell(row: pd.Series, key: str) -> Any:
 
 
 def _fnum(v: Any, digits: int = 2) -> str:
+    """값을 고정 소수점 문자열로 적는다 — 표기용.
+
+    Args:
+        v: 숫자로 바꿀 값.
+        digits: 소수점 아래 자릿수.
+
+    Returns:
+        `f"{v:.{digits}f}"` 문자열. 숫자로 바꿀 수 없거나 NaN 이면 `"n/a"`.
+    """
     try:
         f = float(v)
     except (TypeError, ValueError):
@@ -192,6 +220,13 @@ def _pick_notes(row: pd.Series, group: str) -> str:
 
     값만 옮기고 판단은 넣지 않는다. 등수·종합·바벨 라벨이 **선정에 쓰이지 않는다**는 사실을
     문구가 직접 말한다 (2026-08-24 · 머리말).
+
+    Args:
+        row: `ranking.csv` 한 행. `rank`·`composite` 열이 있어야 한다.
+        group: 대문자로 정규화한 선정 라벨 (예: `ELIGIBLE`).
+
+    Returns:
+        조각을 ` · ` 로 이은 한 줄 문자열 (줄바꿈은 공백으로 바꾼다).
     """
     parts = [f"L4 {group}"]
     if group == "ELIGIBLE":
@@ -220,6 +255,14 @@ def _pick_notes(row: pd.Series, group: str) -> str:
 
 
 def _optional_float(v: Any) -> float | None:
+    """값을 float 로 바꾼다 — 없거나 바꿀 수 없으면 None.
+
+    Args:
+        v: 변환할 값.
+
+    Returns:
+        float 값. None·숫자가 아닌 값·NaN 이면 None.
+    """
     if v is None:
         return None
     try:
@@ -245,6 +288,18 @@ def picks_csv_from_rankings(
     - 한 티커는 한 테마에만 — 먼저 온 테마(dict 순서)가 갖고 뒤는 제외하고 센다 (`load_picks` 규칙).
     - `entry_price`·`adv20_usd` 는 `ranking.csv` 에 해당 열이 없으면 빈 값이고 그 사실이
       `missing_inputs` 에 남는다. 나머지 계약 열은 `OMITTED_COLUMNS` 의 이유로 쓰지 않는다.
+
+    Args:
+        theme_to_ranking: 테마 → `ranking.csv` 프레임 또는 경로. 경로면 `read_ranking` 으로
+            읽고 그 오류는 그대로 올라온다. dict 순서가 티커 중복 시 우선순위다.
+        top_per_theme: 테마당 남길 종목 상한 (사람이 주는 값). None 이면 상한 없음.
+
+    Returns:
+        계약 프레임·제외 장부·사유별 건수·0건 테마와 그 이유를 담은 `PicksAssembly`.
+
+    Raises:
+        AssembleError: `top_per_theme` 이 1 미만이거나, 행이 있는 ranking 에
+            `group`·`rank`·`composite` 열이 없을 때.
     """
     if top_per_theme is not None and top_per_theme < 1:
         raise AssembleError("top_per_theme 은 1 이상이어야 한다")
@@ -339,7 +394,14 @@ def picks_csv_from_rankings(
 
 def _obs_items(raw: Any) -> list[Any]:
     """트리거/무효화 목록 — 매핑은 `_OBS_KEYS` 부분집합으로, 문자열은 그대로. 목록이 아니면 빈 목록
-    (검증은 `parse_thesis` 가 한다 — 여기서 조용히 고치지 않는다)."""
+    (검증은 `parse_thesis` 가 한다 — 여기서 조용히 고치지 않는다).
+
+    Args:
+        raw: thesis 의 `triggers` 또는 `invalidations` 값.
+
+    Returns:
+        항목 목록. 매핑 항목은 `_OBS_KEYS` 에 있는 키만 남긴 dict, 그 밖의 항목은 그대로.
+    """
     if not isinstance(raw, Sequence) or isinstance(raw, str):
         return []
     out: list[Any] = []
@@ -368,6 +430,16 @@ def _declared_source(thesis: Mapping[str, Any]) -> str | None:
 
     `cycle_confidence_by` 의 값에서 enum 을 읽지 못하면 조용히 넘기지 않고 예외로 알린다
     (`CLAUDE.md` §2).
+
+    Args:
+        thesis: 원본 thesis 매핑.
+
+    Returns:
+        `cycle_confidence_by` 첫 낱말(소문자), 없으면 `confidence_provenance` 또는
+        `cycle_confidence_source` 값(문자열, enum 검사 없음). 셋 다 없으면 None.
+
+    Raises:
+        AssembleError: `cycle_confidence_by` 의 첫 낱말이 `CONFIDENCE_PROVENANCE` 밖일 때.
     """
     by = thesis.get("cycle_confidence_by")
     if by is not None:
@@ -396,6 +468,20 @@ def thesis_input_from_l3(
     `cycle_confidence_source` 를 선언했으면 **그 선언이 이긴다** — 파일이 어디 있든 누가 `c` 를
     만들었는지는 파일이 더 잘 안다 (`docs/09` §2 · `docs/11` M6). 선언값이 enum 밖이면 거부.
     나머지 필드(evidence·bear_case·…)는 옮기지 않는다 — 전문은 `state/theses/`·저널에 있다.
+
+    Args:
+        thesis: 원본 thesis 매핑 (L3 산출 또는 사람 논지 yaml).
+        confidence_source: 파일 위치로 정한 확신도 산출 주체 (`referee` 또는 `human` 등).
+        source_path: 오류 문구와 `assembled_from` 에 쓰는 원본 경로. 비면 둘 다 생략.
+
+    Returns:
+        `theme_id`·`horizon_months`·`cycle_confidence`·`cycle_confidence_source`·
+        `triggers`·`invalidations` 와, 있으면 `gate_result`·`value_trap_axes` 부분집합을
+        담은 dict.
+
+    Raises:
+        AssembleError: `confidence_source` 나 yaml 선언 주체가 enum 밖이거나,
+            `theme_id`(또는 `theme`)가 없거나 문자열이 아닐 때.
     """
     if confidence_source not in CONFIDENCE_PROVENANCE:
         raise AssembleError(
@@ -447,7 +533,17 @@ def thesis_input_from_l3(
 
 @dataclass(frozen=True)
 class AssembleResult:
-    """`assemble_inputs` 의 결과. `out_dir` 가 `msa portfolio --inputs` 의 인자다."""
+    """`assemble_inputs` 의 결과. `out_dir` 가 `msa portfolio --inputs` 의 인자다.
+
+    Attributes:
+        asof: 기준일 (`YYYY-MM-DD`).
+        out_dir: 묶음을 쓴 디렉터리. `write=False` 면 None.
+        picks: picks 모음 결과와 제외 장부.
+        theses: 포함된 테마 → L5 yaml 부분집합.
+        parsed: 포함된 테마 → 검증된 `ThesisInput`.
+        report: `assemble_report.json` 에 쓰는 리포트 dict.
+        report_text: 사람이 읽는 리포트 (`report.txt`).
+    """
 
     asof: str
     out_dir: Path | None
@@ -459,20 +555,39 @@ class AssembleResult:
 
     @property
     def themes_included(self) -> list[str]:
+        """묶음에 포함된 테마 (요청 순서)."""
         return list(self.report["themes_included"])
 
     @property
     def themes_skipped(self) -> dict[str, str]:
+        """건너뛴 테마 → 사유."""
         return dict(self.report["themes_skipped"])
 
 
 def _date_dirs_le(root: Path, asof: str) -> list[Path]:
-    """`root/<YYYY-MM-DD>/` 중 `asof` 이하를 **최신 → 과거** 순으로."""
+    """`root/<YYYY-MM-DD>/` 중 `asof` 이하를 **최신 → 과거** 순으로.
+
+    Args:
+        root: 날짜 디렉터리들을 담은 루트. 없으면 빈 목록.
+        asof: 기준일 (`YYYY-MM-DD`). 문자열 비교로 이하를 고른다.
+
+    Returns:
+        `asof` 이하 날짜 디렉터리 경로, 최신부터.
+    """
     return [p for d, p in reversed(scan_dirs(root)) if d.isoformat() <= asof]
 
 
 def _find_latest(root: Path, asof: str, relpath: str) -> Path | None:
-    """`root/<date≤asof>/<relpath>` 가 있는 최신 날짜의 그 파일."""
+    """`root/<date≤asof>/<relpath>` 가 있는 최신 날짜의 그 파일.
+
+    Args:
+        root: 날짜 디렉터리들을 담은 루트.
+        asof: 기준일 (`YYYY-MM-DD`).
+        relpath: 날짜 디렉터리 아래 상대 경로.
+
+    Returns:
+        존재하는 가장 최신 파일 경로. 어느 날짜에도 없으면 None.
+    """
     for d in _date_dirs_le(root, asof):
         f = d / relpath
         if f.exists():
@@ -481,6 +596,17 @@ def _find_latest(root: Path, asof: str, relpath: str) -> Path | None:
 
 
 def _find_human_thesis(human_dir: Path, theme: str) -> Path | None:
+    """사람 논지 디렉터리에서 테마의 논지 파일을 찾는다.
+
+    `<theme>.yaml` → `<theme>.yml` → `thesis_filename(theme)` 순으로 먼저 있는 것을 쓴다.
+
+    Args:
+        human_dir: 사람 논지 디렉터리.
+        theme: 테마 id.
+
+    Returns:
+        찾은 파일 경로. 셋 다 없으면 None.
+    """
     for name in (f"{theme}.yaml", f"{theme}.yml", thesis_filename(theme)):
         f = human_dir / name
         if f.exists():
@@ -489,6 +615,17 @@ def _find_human_thesis(human_dir: Path, theme: str) -> Path | None:
 
 
 def _asof_str(asof: str | date) -> str:
+    """기준일을 `YYYY-MM-DD` 문자열로 정규화하고 형식을 검사한다.
+
+    Args:
+        asof: 기준일 (문자열 또는 `date`).
+
+    Returns:
+        `YYYY-MM-DD` 문자열.
+
+    Raises:
+        AssembleError: `parse_date` 가 읽지 못하는 값일 때.
+    """
     s = asof.isoformat() if isinstance(asof, date) else str(asof)
     try:
         parse_date(s)
@@ -525,6 +662,25 @@ def assemble_inputs(
 
     쓰고 나서 `load_picks`·`load_theses` 로 **자기 산출물을 다시 읽어** 계약을 확인한다.
     기본 경로: `Paths.picks` · `Paths.theses` · `Paths.portfolio_inputs/<asof>/`.
+
+    Args:
+        asof: 기준일. 이 날짜 이하의 날짜 디렉터리만 본다.
+        themes: 묶을 테마 id. 앞뒤 공백을 지우고 중복·빈 값은 뺀다 (순서 유지).
+        picks_root: L4 산출 루트. None 이면 `Paths.picks`.
+        theses_root: L3 thesis 루트. None 이면 `Paths.theses`.
+        out_dir: 묶음을 쓸 디렉터리. None 이면 `Paths.portfolio_inputs/<asof>/`.
+        human_theses_dir: 사람 논지 디렉터리. 있으면 테마별로 L3 thesis 보다 먼저 본다.
+        top_per_theme: 테마당 종목 상한 (사람이 주는 값). None 이면 적격 전부.
+        write: 참이면 파일을 쓰고 다시 읽어 계약을 확인한다. 거짓이면 아무것도 쓰지 않는다.
+        theses_fallback_root: `theses_root` 에 thesis 가 없을 때 한 번 더 보는 루트.
+
+    Returns:
+        포함 테마의 picks·thesis·리포트를 담은 `AssembleResult`.
+
+    Raises:
+        AssembleError: `asof` 형식이 틀렸거나, `human_theses_dir` 가 없거나, 테마가 0개거나,
+            포함될 테마가 하나도 남지 않을 때. `top_per_theme` 검사 실패도 여기로 온다.
+        InputError: `write` 후 자기 산출물을 다시 읽을 때 L5 계약을 어겼을 때.
     """
     p = paths()
     asof_s = _asof_str(asof)
@@ -671,7 +827,14 @@ def assemble_inputs(
 
 
 def render_report(r: Mapping[str, Any]) -> str:
-    """사람이 읽는 묶음 리포트 — 포함·건너뜀·제외를 전부 찍는다."""
+    """사람이 읽는 묶음 리포트 — 포함·건너뜀·제외를 전부 찍는다.
+
+    Args:
+        r: `assemble_inputs` 가 만든 리포트 dict.
+
+    Returns:
+        줄바꿈으로 이은 리포트 텍스트.
+    """
     pk = r["picks"]
     L: list[str] = [
         f"L5 입력 묶음 — asof {r['asof']}  (L4 picks + L3/사람 thesis → picks.csv · theses/)",

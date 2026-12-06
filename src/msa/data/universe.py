@@ -23,6 +23,13 @@ def count_by(values: pd.Series, *, na_label: str = "(category 없음)") -> dict[
 
     "제외한 것은 세어서 돌려준다" 규약(`CLAUDE.md` §2)의 공용 꼴 — `common_stock`·
     `drop_secondary_class`·`assign_members` 가 같은 딕셔너리를 만든다.
+
+    Args:
+        values: 셀 대상 시리즈 (보통 `category` 열).
+        na_label: 결측값에 붙일 라벨.
+
+    Returns:
+        라벨별 건수 딕셔너리. 입력이 비면 빈 딕셔너리.
     """
     return {str(k): int(v) for k, v in values.fillna(na_label).value_counts().items()}
 
@@ -62,7 +69,13 @@ SECONDARY_CLASS_CATEGORIES: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class UniverseResult:
-    """필터 결과 + **왜 몇 개가 빠졌는지**."""
+    """필터 결과 + **왜 몇 개가 빠졌는지**.
+
+    Attributes:
+        frame: 남은 종목의 메타 프레임 (인덱스 재설정).
+        total_in: 필터 전 입력 행 수.
+        excluded_by_category: 제외된 종목의 category 별 건수.
+    """
 
     frame: pd.DataFrame
     total_in: int
@@ -70,17 +83,25 @@ class UniverseResult:
 
     @property
     def kept(self) -> int:
+        """남은 종목 수."""
         return len(self.frame)
 
     @property
     def excluded(self) -> int:
+        """제외된 종목 수 (`total_in - kept`)."""
         return self.total_in - self.kept
 
     @property
     def tickers(self) -> list[str]:
+        """남은 종목의 티커 목록."""
         return self.frame["ticker"].tolist()
 
     def report(self) -> str:
+        """남은 수·입력 수·제외 내역(건수 상위 8개 category)을 한 줄로 요약한다.
+
+        Returns:
+            로그용 한 줄 요약 문자열. 제외가 없으면 내역은 "없음".
+        """
         top = sorted(self.excluded_by_category.items(), key=lambda kv: -kv[1])
         detail = ", ".join(f"{k}={v:,}" for k, v in top[:8]) or "없음"
         return (
@@ -99,6 +120,18 @@ def common_stock(
 
     워런트·우선주·2종주는 `DAILY` 가 시총을 주지 않아 테마 집계를 오염시킨다
     (`docs/08` §2). 제외된 종목 수는 `UniverseResult.excluded_by_category` 로 돌려준다.
+
+    Args:
+        meta: `tickers` 메타 프레임. `category` 열이 있어야 한다.
+        categories: 보통주로 인정할 category 값들. 비면 안 된다.
+        include_canadian: 참이면 캐나다 상장 보통주 category 도 포함한다.
+
+    Returns:
+        남은 종목 프레임과 category 별 제외 건수를 담은 `UniverseResult`.
+
+    Raises:
+        KeyError: `meta` 에 `category` 열이 없을 때.
+        ValueError: `categories` 가 비었을 때.
     """
     if "category" not in meta.columns:
         raise KeyError("meta 에 category 컬럼이 없다.")
@@ -118,7 +151,15 @@ def common_stock(
 
 
 def drop_secondary_class(universe: UniverseResult) -> UniverseResult:
-    """2종주 제외 — 테마 시총 집계에서 같은 기업이 두 번 세어지는 것을 막는다."""
+    """2종주 제외 — 테마 시총 집계에서 같은 기업이 두 번 세어지는 것을 막는다.
+
+    Args:
+        universe: `common_stock` 등이 만든 기존 필터 결과.
+
+    Returns:
+        Secondary Class 종목을 뺀 새 `UniverseResult`. `total_in` 은 그대로이고
+        이번에 뺀 건수는 기존 `excluded_by_category` 에 더해진다.
+    """
     meta = universe.frame
     mask = ~meta["category"].isin(SECONDARY_CLASS_CATEGORIES)
     merged = dict(universe.excluded_by_category)
@@ -133,7 +174,16 @@ def drop_secondary_class(universe: UniverseResult) -> UniverseResult:
 
 @dataclass(frozen=True)
 class DelistedCoverage:
-    """폐지 종목이 자기이력 구간에 실제로 들어 있는지 (`docs/01` §5 감사 항목)."""
+    """폐지 종목이 자기이력 구간에 실제로 들어 있는지 (`docs/01` §5 감사 항목).
+
+    Attributes:
+        delisted_total: 검사한 폐지 종목 수 (보통주 모집단).
+        delisted_with_prices: 그중 구간 안에 가격 행이 있는 종목 수.
+        delisted_missing: 가격 행이 없는 폐지 종목 티커.
+        excluded_non_equity: 검사 모집단 밖이라 뺀 폐지 종목의 category 별 건수.
+        window_start: 검사 구간 시작일 (`YYYY-MM-DD`).
+        window_end: 검사 구간 종료일 (`YYYY-MM-DD`).
+    """
 
     delisted_total: int
     delisted_with_prices: int
@@ -144,13 +194,20 @@ class DelistedCoverage:
 
     @property
     def ok(self) -> bool:
+        """누락된 폐지 종목이 하나도 없으면 참."""
         return not self.delisted_missing
 
     @property
     def coverage(self) -> float:
+        """가격 이력이 있는 폐지 종목 비율 (0~1). 검사 대상이 없으면 1.0."""
         return 1.0 if not self.delisted_total else self.delisted_with_prices / self.delisted_total
 
     def report(self) -> str:
+        """구간·포함 비율·판정·검사 대상 밖 건수를 한 줄로 요약한다.
+
+        Returns:
+            로그용 한 줄 요약 문자열.
+        """
         verdict = "통과" if self.ok else f"실패 — {len(self.delisted_missing)}종목 누락"
         skipped = sum(self.excluded_non_equity.values())
         return (
@@ -185,6 +242,16 @@ def audit_delisted_included(
     구조적으로 없는 펀드류(ETF·CEF·ETN·ETD·ETMF·MF·UNIT)와, `prices` 에는 있지만
     보통주 모집단이 아닌 것(우선주·캐나다 상장)이 함께 들어간다 — 뺀 이유가 다르므로
     category 별로 세어서 돌려준다.
+
+    Args:
+        store: 읽기 전용 DuckDB 스토어.
+        start: 검사 구간 시작일 (`YYYY-MM-DD`). 폐지 이벤트와 가격 모두 이 구간으로 본다.
+        end: 검사 구간 종료일 (`YYYY-MM-DD`).
+        categories: 검사 모집단으로 삼을 category 값들.
+        meta: 이미 읽은 `tickers_meta` 프레임. `None` 이면 스토어에서 읽는다.
+
+    Returns:
+        검사 결과 `DelistedCoverage`. 누락 종목은 `delisted_missing` 에 모두 담긴다.
     """
     acts = store.actions(kinds=["delisted"], start=start, end=end, min_rows=1)
     cands = sorted(acts["ticker"].unique())
@@ -215,15 +282,25 @@ def audit_delisted_included(
 
 @dataclass(frozen=True)
 class DuplicateMembership:
-    """한 티커가 두 개 이상의 테마 버킷에 속하면 L5 집중도 계산이 오염된다 (`docs/01` §5)."""
+    """한 티커가 두 개 이상의 테마 버킷에 속하면 L5 집중도 계산이 오염된다 (`docs/01` §5).
+
+    Attributes:
+        duplicates: 대문자 티커 → 그 티커가 속한 버킷 이름 목록 (둘 이상인 것만).
+    """
 
     duplicates: dict[str, list[str]]
 
     @property
     def ok(self) -> bool:
+        """중복 소속 티커가 없으면 참."""
         return not self.duplicates
 
     def report(self) -> str:
+        """중복 소속 개수와 예시(최대 5개)를 한 줄로 요약한다.
+
+        Returns:
+            로그용 한 줄 요약 문자열.
+        """
         if self.ok:
             return "중복 소속: 0개 · 통과"
         sample = list(self.duplicates.items())[:5]
@@ -231,7 +308,14 @@ class DuplicateMembership:
 
 
 def audit_duplicate_membership(buckets: Mapping[str, Sequence[str]]) -> DuplicateMembership:
-    """버킷 → 티커 목록 매핑에서 중복 소속을 찾는다. 순수 함수."""
+    """버킷 → 티커 목록 매핑에서 중복 소속을 찾는다. 순수 함수.
+
+    Args:
+        buckets: 버킷 이름 → 소속 티커 목록. 티커는 대문자로 맞춰 비교한다.
+
+    Returns:
+        두 버킷 이상에 속한 티커만 담은 `DuplicateMembership`.
+    """
     owners: dict[str, list[str]] = {}
     for bucket, members in buckets.items():
         for t in members:

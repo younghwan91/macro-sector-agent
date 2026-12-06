@@ -119,6 +119,12 @@ def store_note(meta: dict[str, str]) -> str | None:
 
     합성·무료 스토어로 만든 순위를 Sharadar 스토어의 것과 구분할 수 없으면, 읽는 사람은 다른
     데이터로 만든 두 결과를 같은 것으로 읽는다 (`docs/28` §3.6).
+
+    Args:
+        meta: `Store.meta()` 가 돌려준 `store_meta` 딕셔너리.
+
+    Returns:
+        출처·가격 제공자·생존 편향 여부를 `·` 로 이은 한 줄. `meta` 가 비면 None.
     """
     if not meta:
         return None
@@ -139,6 +145,13 @@ def require_backtest_store(db_path: Path | str | None = None) -> None:
     스토어가 자기를 선언했는데(`store_meta`) 생존 편향이 없다고 하지 않으면 거부한다.
 
     Sharadar 스토어(`store_meta` 없음)는 폐지 종목을 포함하므로 통과한다 (`docs/01` §5).
+
+    Args:
+        db_path: DuckDB 스토어 경로. `None` 이면 `paths().duckdb`.
+
+    Raises:
+        BacktestStoreRefused: `store_meta` 가 있고 `survivorship_free` 가 `"true"` 가 아닐 때.
+        StoreError: 스토어 파일이 없을 때 (`Store` 생성자가 던진다).
     """
     with Store(db_path) as s:
         meta = s.meta()
@@ -152,6 +165,18 @@ def require_backtest_store(db_path: Path | str | None = None) -> None:
 
 @dataclass(frozen=True)
 class TableStat:
+    """`msa data status` 가 테이블 하나마다 찍는 통계.
+
+    Attributes:
+        name: 테이블 이름 (`KNOWN_TABLES` 중 하나).
+        rows: 전체 행수.
+        tickers: 고유 티커 수. `ticker` 열이 없거나 0행이면 None.
+        start: 날짜 열(`date`·`datekey`·`calendardate` 순)의 최솟값. 없으면 None.
+        end: 같은 날짜 열의 최댓값. 없으면 None.
+        loaded: 행이 하나라도 있으면 참.
+        known_empty: 벤더가 원래 0행을 주는 테이블(`EMPTY_TABLES`)이면 참.
+    """
+
     name: str
     rows: int
     tickers: int | None
@@ -171,6 +196,14 @@ class TableStat:
 
 
 def _expand(path: Path) -> Path:
+    """`~` 를 펼치고 절대 경로로 정규화한다.
+
+    Args:
+        path: 펼칠 경로.
+
+    Returns:
+        `expanduser().resolve()` 를 거친 절대 경로.
+    """
     return path.expanduser().resolve()
 
 
@@ -179,9 +212,21 @@ class Store:
 
     쓰기 경로는 제공하지 않는다. `duckdb.connect(read_only=True)` 로 열기 때문에
     실수로 DDL 을 날려도 드라이버가 거부한다.
+
+    Attributes:
+        path: 연 DuckDB 파일의 절대 경로.
     """
 
     def __init__(self, db_path: Path | str | None = None) -> None:
+        """스토어를 읽기 전용으로 열고 기대한 테이블이 다 있는지 확인한다.
+
+        Args:
+            db_path: DuckDB 스토어 경로. `None` 이면 `paths().duckdb` (`MSA_DUCKDB`).
+
+        Raises:
+            StoreError: 스토어 파일이 없을 때.
+            SchemaDrift: `KNOWN_TABLES` 중 없는 테이블이 있을 때.
+        """
         self.path = _expand(Path(db_path) if db_path is not None else paths().duckdb)
         if not self.path.exists():
             raise StoreError(
@@ -196,6 +241,11 @@ class Store:
     # ------------------------------------------------------------------ 내부
 
     def _verify_schema(self) -> None:
+        """`KNOWN_TABLES` 가 전부 스토어에 있는지 확인한다.
+
+        Raises:
+            SchemaDrift: 기대한 테이블 중 하나라도 없을 때.
+        """
         rows = self._con.execute("select table_name from information_schema.tables").fetchall()
         present = {r[0] for r in rows}
         missing = [t for t in KNOWN_TABLES if t not in present]
@@ -205,10 +255,23 @@ class Store:
             )
 
     def _df(self, sql: str, params: Sequence[Any] | None = None) -> pd.DataFrame:
+        """SQL 을 실행해 결과를 DataFrame 으로 받는다. 행수 검사는 하지 않는다.
+
+        Args:
+            sql: 실행할 SQL (`?` 자리표시자).
+            params: 바인딩 값. `None` 이면 없음.
+
+        Returns:
+            질의 결과 프레임. 0행일 수 있다.
+        """
         return self._con.execute(sql, list(params or [])).fetch_df()
 
     def meta(self) -> dict[str, str]:
-        """`store_meta` 자기 선언 (key → value). 테이블이 없으면(Sharadar 스토어) 빈 dict."""
+        """`store_meta` 자기 선언 (key → value). 테이블이 없으면(Sharadar 스토어) 빈 dict.
+
+        Returns:
+            키·값을 모두 문자열로 바꾼 딕셔너리.
+        """
         from msa.data.schema import STORE_META_TABLE
 
         present = self.scalar(
@@ -224,6 +287,12 @@ class Store:
         """`tickers` 최소 행수 — 스토어가 선언했으면 그 값, 아니면 `TICKERS_META_MIN_ROWS`.
 
         선언값은 양의 정수여야 한다. 0 을 받으면 절단 검사가 꺼지므로 `SchemaDrift` 로 거부한다.
+
+        Returns:
+            `tickers` 메타 조회에 쓸 최소 행수.
+
+        Raises:
+            SchemaDrift: `store_meta.min_tickers` 가 정수가 아니거나 1 미만일 때.
         """
         raw = self.meta().get("min_tickers")
         if raw is None:
@@ -237,12 +306,30 @@ class Store:
         return n
 
     def scalar(self, sql: str, params: Sequence[Any] | None = None) -> Any:
-        """단일 값 조회 (`select max(date) …`·`select count(*) …`). 행이 없으면 None."""
+        """단일 값 조회 (`select max(date) …`·`select count(*) …`). 행이 없으면 None.
+
+        Args:
+            sql: 실행할 SQL (`?` 자리표시자).
+            params: 바인딩 값. `None` 이면 없음.
+
+        Returns:
+            첫 행의 첫 열 값. 행이 없으면 None.
+        """
         row = self._con.execute(sql, list(params or [])).fetchone()
         return None if row is None else row[0]
 
     def columns(self, table: str) -> list[str]:
-        """테이블 컬럼 목록 (ordinal 순). 읽기 전용 연결이라 한 번 읽으면 캐시한다."""
+        """테이블 컬럼 목록 (ordinal 순). 읽기 전용 연결이라 한 번 읽으면 캐시한다.
+
+        Args:
+            table: 테이블 이름. `KNOWN_TABLES` 안이어야 한다.
+
+        Returns:
+            컬럼 이름 목록의 사본 (호출자가 고쳐도 캐시는 그대로).
+
+        Raises:
+            SchemaDrift: `table` 이 `KNOWN_TABLES` 밖일 때.
+        """
         if table not in KNOWN_TABLES:
             raise SchemaDrift(f"모르는 테이블: {table}")
         if table not in self._columns:
@@ -261,7 +348,14 @@ class Store:
 
     @contextmanager
     def temp_tables(self, **frames: pd.DataFrame) -> Iterator[None]:
-        """`frames` 를 이름대로 DuckDB 뷰로 등록하고 블록이 끝나면 해제한다."""
+        """`frames` 를 이름대로 DuckDB 뷰로 등록하고 블록이 끝나면 해제한다.
+
+        Args:
+            **frames: 뷰 이름 → 등록할 DataFrame. 비면 아무것도 등록하지 않는다.
+
+        Yields:
+            None. 블록 안에서 등록된 이름으로 SQL 을 쓸 수 있다.
+        """
         names = list(frames)
         for name, df in frames.items():
             self._con.register(name, df)
@@ -280,25 +374,53 @@ class Store:
         frames: dict[str, pd.DataFrame] | None = None,
         what: str | None = None,
     ) -> pd.DataFrame:
-        """임의 SQL → DataFrame. `frames` 는 질의 동안만 등록되는 뷰. `min_rows` 미만이면 던진다."""
+        """임의 SQL → DataFrame. `frames` 는 질의 동안만 등록되는 뷰. `min_rows` 미만이면 던진다.
+
+        Args:
+            sql: 실행할 SQL (`?` 자리표시자).
+            params: 바인딩 값. `None` 이면 없음.
+            min_rows: 이 행수 미만이면 `ShortRead`. 기본 0 은 검사하지 않는다는 뜻이다.
+            frames: 질의 동안만 등록할 뷰 이름 → DataFrame.
+            what: 오류·로그에 쓸 이름. `None` 이면 SQL 앞 60자.
+
+        Returns:
+            질의 결과 프레임.
+
+        Raises:
+            ShortRead: 결과 행수가 `min_rows` 미만일 때.
+        """
         with self.temp_tables(**(frames or {})):
             df = self._df(sql, params)
         _guard(df, what or f"query({' '.join(sql.split())[:60]}…)", min_rows=min_rows)
         return df
 
     def execute(self, sql: str, params: Sequence[Any] | None = None) -> None:
-        """결과가 없는 문장 (임시 테이블 생성·삭제). 읽기 전용 연결이라 DDL 은 임시 객체뿐이다."""
+        """결과가 없는 문장 (임시 테이블 생성·삭제). 읽기 전용 연결이라 DDL 은 임시 객체뿐이다.
+
+        Args:
+            sql: 실행할 SQL (`?` 자리표시자).
+            params: 바인딩 값. `None` 이면 없음.
+        """
         self._con.execute(sql, list(params or []))
 
     def configure(self, *, threads: int | None = None, memory_limit: str | None = None) -> None:
-        """세션 설정 (`set threads`·`set memory_limit`) — 큰 집계 전에 호출한다."""
+        """세션 설정 (`set threads`·`set memory_limit`) — 큰 집계 전에 호출한다.
+
+        Args:
+            threads: DuckDB 스레드 수. `None` 이면 바꾸지 않는다.
+            memory_limit: DuckDB 메모리 한도 문자열 (예: `"4GB"`). `None` 이면 바꾸지 않는다.
+        """
         if threads is not None:
             self._con.execute(f"set threads = {int(threads)}")
         if memory_limit is not None:
             self._con.execute(f"set memory_limit = '{memory_limit}'")
 
     def store_end(self) -> date | None:
-        """`prices` 의 최종일 — 스캔·피처의 기본 기준일. 행이 없으면 None."""
+        """`prices` 의 최종일 — 스캔·피처의 기본 기준일. 행이 없으면 None.
+
+        Returns:
+            `max(date)` 를 `datetime.date` 로 바꾼 값. 행이 없으면 None.
+        """
         v = self.scalar("select max(date) from prices")
         return None if v is None else _as_date(v)
 
@@ -309,6 +431,13 @@ class Store:
 
         `arg_max(mcap, date)` 해시 집계 — `row_number() over (order by date desc) = 1` 과 같다.
         `asof` 를 주면 `date ≤ asof` 안에서 고른다.
+
+        Args:
+            tickers: 대상 티커 (대문자로 맞춘다). `None` 이면 전 종목.
+            asof: 기준일. 주면 이 날짜 이후 행은 보지 않는다.
+
+        Returns:
+            티커별 최근 시총 시리즈. 해당 행이 없으면 빈 시리즈 (행수 검사 없음).
         """
         clauses = ["mcap is not null"]
         params: list[Any] = []
@@ -335,6 +464,17 @@ class Store:
         ETF 가 `prices` 에 있느냐는 스토어를 어떻게 빌드했느냐에 달린 우연이고(주식 `SEP` 과
         펀드 `SFP` 는 다른 파일이다), 2026-08-25 재빌드에서 실제로 SPY 가 0행이 되어
         L1 패널과 L4 달력이 동시에 멈췄다. 벌크에도 없으면 빈 시리즈다 — 호출자가 판단한다.
+
+        Args:
+            ticker: 대상 티커.
+            start: 구간 시작일 (포함). `None` 이면 제한 없음.
+            end: 구간 종료일 (포함). `None` 이면 제한 없음.
+
+        Returns:
+            날짜 오름차순 조정 종가 시리즈 (float, name = 대문자 티커).
+
+        Raises:
+            SchemaDrift: 벌크 폴백 중 `funds.csv` 스키마가 기대와 다를 때.
         """
         where, params = _ticker_date_where([ticker], start, end)
         df = self._df(f"select date, close from prices {where} order by date", params)
@@ -349,7 +489,16 @@ class Store:
     def tickers_with_prices(
         self, tickers: Iterable[str], start: date | str | None = None, end: date | str | None = None
     ) -> set[str]:
-        """요청 종목 중 구간 안에 가격 행이 **하나라도** 있는 것 (`select distinct ticker`)."""
+        """요청 종목 중 구간 안에 가격 행이 **하나라도** 있는 것 (`select distinct ticker`).
+
+        Args:
+            tickers: 확인할 티커. 비면 질의하지 않고 빈 집합을 돌려준다.
+            start: 구간 시작일 (포함). `None` 이면 제한 없음.
+            end: 구간 종료일 (포함). `None` 이면 제한 없음.
+
+        Returns:
+            가격 행이 있는 티커 집합 (스토어에 적힌 대문자 그대로).
+        """
         ts = list(tickers)
         if not ts:
             return set()
@@ -358,12 +507,23 @@ class Store:
         return set(df["ticker"].astype(str))
 
     def close(self) -> None:
+        """DuckDB 연결을 닫는다."""
         self._con.close()
 
     def __enter__(self) -> Store:
+        """컨텍스트 매니저 진입 — 자기 자신을 돌려준다.
+
+        Returns:
+            이 `Store`.
+        """
         return self
 
     def __exit__(self, *exc: object) -> None:
+        """컨텍스트 매니저 종료 — 예외 여부와 무관하게 연결을 닫는다.
+
+        Args:
+            *exc: 예외 타입·값·트레이스백 (쓰지 않는다).
+        """
         self.close()
 
     # ------------------------------------------------------------------ 조회
@@ -391,10 +551,24 @@ class Store:
         - PIT: 가격은 개정되지 않으므로 PIT 구분이 필요 없다.
 
         Args:
+            tickers: 대상 티커 (대문자로 맞춘다). `None` 이면 전 종목, 빈 목록이면 `ValueError`.
+            start: 구간 시작일 (포함). `None` 이면 제한 없음.
+            end: 구간 종료일 (포함). `None` 이면 제한 없음.
             min_rows: 이 행수 미만이면 `ShortRead`. 호출자는 반드시 기대치를 밝힌다 —
                 기본값을 주면 "0행이 나왔는데 아무도 몰랐다" 가 다시 가능해진다.
             expect_tickers: 요청 티커 중 최소 몇 개가 결과에 있어야 하는지.
                 `None` 이면 검사하지 않는다.
+            columns: 읽을 열. `None` 이면 `PRICE_COLUMNS` 전부.
+            absent_expected: 참이면 결과에 없는 요청 티커를 WARNING 이 아니라 DEBUG 로 적는다.
+                호출자가 결측을 직접 세어 보고할 때만 준다.
+
+        Returns:
+            `ticker, date` 오름차순 가격 프레임.
+
+        Raises:
+            SchemaDrift: `columns` 에 `PRICE_COLUMNS` 밖의 열이 있을 때.
+            ValueError: `tickers` 가 빈 목록일 때.
+            ShortRead: 행수가 `min_rows` 미만이거나 종목 수가 `expect_tickers` 미만일 때.
         """
         # 한 번만 소비되는 이터레이터를 받아도 `_guard` 의 결측 티커 검사가 살아 있게 한다
         tickers = None if tickers is None else list(tickers)
@@ -436,6 +610,18 @@ class Store:
         컬럼: `ticker, name, category, sector, industry, siccode, location, is_delisted`.
         문서 §2 는 `isdelisted` 로 적었지만 실제 컬럼명은 `is_delisted` 다.
         `sicsector`·`firstpricedate`·`lastpricedate` 는 스토어에 없다.
+
+        Args:
+            categories: 남길 `category` 값. `None` 이면 필터 없음.
+            min_rows: 이 행수 미만이면 `ShortRead`.
+            include_delisted: 거짓이면 `is_delisted = 'Y'` 인 종목을 뺀다.
+
+        Returns:
+            티커 오름차순 메타 프레임.
+
+        Raises:
+            ValueError: `categories` 가 빈 목록일 때.
+            ShortRead: 행수가 `min_rows` 미만일 때.
         """
         clauses: list[str] = []
         params: list[Any] = []
@@ -478,6 +664,24 @@ class Store:
         실측: `dimension` 은 `ARQ` 한 종류뿐이다(`ART` 없음). 문서 §2 의 경고대로
         `assetsavg`·`equityavg`·`invcapavg` 는 655,000행 **전부 null** 이라 직접 계산해야 한다.
         `roic`·`grossmargin`·`evebitda`·`pb`·`ps` 도 스토어에 없다 (파생 계산 대상).
+
+        Args:
+            tickers: 대상 티커 (대문자로 맞춘다). `None` 이면 전 종목, 빈 목록이면 `ValueError`.
+            fields: 읽을 재무 필드. `ticker, calendardate, datekey, dimension` 은 항상 붙는다.
+                `None` 이면 모든 열(`*`).
+            start: `date_column` 기준 구간 시작일 (포함).
+            end: `date_column` 기준 구간 종료일 (포함).
+            min_rows: 이 행수 미만이면 `ShortRead`.
+            date_column: 구간을 자를 날짜 열 — `datekey`(PIT, 기본) 또는 `calendardate`.
+            absent_expected: 참이면 결과에 없는 요청 티커를 DEBUG 로만 적는다.
+
+        Returns:
+            `ticker, date_column` 오름차순 재무 프레임.
+
+        Raises:
+            ValueError: `date_column` 이 허용 값이 아니거나 `tickers` 가 빈 목록일 때.
+            SchemaDrift: `fields` 에 `fundamentals` 에 없는 필드가 있을 때.
+            ShortRead: 행수가 `min_rows` 미만일 때.
         """
         # 한 번만 소비되는 이터레이터를 받아도 `_guard` 의 결측 티커 검사가 살아 있게 한다
         tickers = None if tickers is None else list(tickers)
@@ -521,6 +725,20 @@ class Store:
         실측 `action` 값 19종 — 진입: `listed`, 이탈: `delisted`·`bankruptcyliquidation`·
         `acquisitionby`·`mergerto`·`regulatorydelisting`·`voluntarydelisting`.
         `EXIT_ACTIONS`·`ENTRY_ACTIONS` 상수를 쓰면 오타로 조용히 0건이 되는 일이 없다.
+
+        Args:
+            kinds: 남길 `action` 값. `None` 이면 전부. 결과가 0건인 종류는 경고로 남긴다.
+            start: 구간 시작일 (포함). `None` 이면 제한 없음.
+            end: 구간 종료일 (포함). `None` 이면 제한 없음.
+            min_rows: 이 행수 미만이면 `ShortRead`.
+
+        Returns:
+            `date, ticker` 오름차순 액션 프레임
+            (`ticker, date, action, value, name, contraticker`).
+
+        Raises:
+            ValueError: `kinds` 가 빈 목록일 때.
+            ShortRead: 행수가 `min_rows` 미만일 때.
         """
         clauses: list[str] = []
         params: list[Any] = []
@@ -547,7 +765,11 @@ class Store:
         return df
 
     def table_stats(self) -> list[TableStat]:
-        """`msa data status` 의 재료. 각 테이블의 행수·기간·종목수."""
+        """`msa data status` 의 재료. 각 테이블의 행수·기간·종목수.
+
+        Returns:
+            `KNOWN_TABLES` 순서의 `TableStat` 목록.
+        """
         out: list[TableStat] = []
         for name in KNOWN_TABLES:
             cols = set(self.columns(name))
@@ -575,7 +797,18 @@ class Store:
         return out
 
     def null_rates(self, table: str, columns: Sequence[str]) -> dict[str, float]:
-        """결측률. `msa data status` 가 쓴다."""
+        """결측률. `msa data status` 가 쓴다.
+
+        Args:
+            table: 테이블 이름 (`KNOWN_TABLES` 안).
+            columns: 결측률을 잴 열.
+
+        Returns:
+            열 → 결측률(0~1). 테이블이 0행이면 모든 열이 1.0.
+
+        Raises:
+            SchemaDrift: `table` 이 모르는 테이블이거나 `columns` 에 없는 열이 있을 때.
+        """
         available = set(self.columns(table))
         unknown = [c for c in columns if c not in available]
         if unknown:
@@ -618,7 +851,20 @@ _ETF_READ_TYPES = {c: pa.string() for c in ETF_COLUMNS}
 def _etf_close_from_bulk(
     ticker: str, start: date | str | None, end: date | str | None
 ) -> pd.DataFrame:
-    """벌크에서 한 ETF 의 `date,close` — 조정 종가(`closeadj`)를 쓴다. 실패하면 빈 프레임."""
+    """벌크에서 한 ETF 의 `date,close` — 조정 종가(`closeadj`)를 쓴다. 실패하면 빈 프레임.
+
+    Args:
+        ticker: ETF 티커.
+        start: 구간 시작일 (포함). `None` 이면 제한 없음.
+        end: 구간 종료일 (포함). `None` 이면 제한 없음.
+
+    Returns:
+        날짜 오름차순 `date, close` 프레임. 벌크를 못 읽거나 티커가 없으면 경고와 함께
+        빈 프레임.
+
+    Raises:
+        SchemaDrift: 벌크 `funds.csv` 스키마가 기대와 다를 때 (폴백하지 않는다).
+    """
     try:
         raw = etf_prices([ticker], min_rows=1)
     except SchemaDrift:
@@ -649,7 +895,11 @@ def _etf_close_from_bulk(
 
 
 def empty_etf_frame() -> pd.DataFrame:
-    """`etf_prices()` 와 같은 컬럼의 빈 프레임 — 벌크를 못 읽었을 때 하류가 같은 모양을 본다."""
+    """`etf_prices()` 와 같은 컬럼의 빈 프레임 — 벌크를 못 읽었을 때 하류가 같은 모양을 본다.
+
+    Returns:
+        `ETF_COLUMNS` 열을 가진 0행 프레임.
+    """
     return pd.DataFrame(columns=list(ETF_COLUMNS))
 
 
@@ -676,6 +926,23 @@ def etf_prices(
     않는다. `cache_dir=None` 이면 `paths().cache`.
 
     반환: `ETF_COLUMNS` — `date` 는 `datetime.date`, 나머지 숫자는 float, `ticker, date` 오름차순.
+
+    Args:
+        tickers: 요청 ETF 티커 (대문자로 맞춘다). 비면 안 된다.
+        min_rows: 이 행수 미만이면 `ShortRead`.
+        raw_dir: 벌크 원본 디렉터리. `None` 이면 `paths().sharadar_raw`.
+            `raw/funds.csv.zip` 과 `funds.csv.zip` 순으로 찾는다.
+        cache_dir: 사이드 캐시 디렉터리. `None` 이면 `paths().cache`.
+        absent_expected: 참이면 결과에 없는 요청 티커를 DEBUG 로만 적는다.
+
+    Returns:
+        `ETF_COLUMNS` 꼴의 ETF 가격 프레임.
+
+    Raises:
+        ValueError: `tickers` 가 비었을 때.
+        StoreError: `funds.csv.zip` 을 찾지 못했거나 zip 안에 csv 가 없을 때.
+        SchemaDrift: `funds.csv` 헤더에 `ETF_COLUMNS` 중 없는 열이 있을 때.
+        ShortRead: 행수가 `min_rows` 미만일 때.
     """
     want = {t.upper() for t in tickers}
     if not want:
@@ -719,6 +986,15 @@ def etf_prices(
 
 
 def _etf_cache_key(want: set[str], zip_path: Path) -> str:
+    """ETF 사이드 캐시 지문 — 요청 티커 집합 + zip 크기·수정시각(초)의 SHA-256 앞 16자.
+
+    Args:
+        want: 요청 티커 집합 (대문자).
+        zip_path: 벌크 `funds.csv.zip` 경로.
+
+    Returns:
+        16자 16진수 지문. 벌크가 바뀌면 지문도 바뀐다.
+    """
     st = zip_path.stat()
     h = hashlib.sha256()
     h.update(",".join(sorted(want)).encode())
@@ -727,7 +1003,19 @@ def _etf_cache_key(want: set[str], zip_path: Path) -> str:
 
 
 def _scan_funds_zip(zip_path: Path, want: set[str]) -> pd.DataFrame:
-    """zip 안 CSV 를 pyarrow 로 배치 스트리밍하며 `want` 티커만 남긴다. 한 번 통과."""
+    """zip 안 CSV 를 pyarrow 로 배치 스트리밍하며 `want` 티커만 남긴다. 한 번 통과.
+
+    Args:
+        zip_path: 벌크 `funds.csv.zip` 경로.
+        want: 남길 티커 집합 (대문자).
+
+    Returns:
+        `ticker, date` 오름차순 `ETF_COLUMNS` 프레임. 일치하는 행이 없으면 빈 프레임.
+
+    Raises:
+        StoreError: zip 안에 csv 가 없을 때.
+        SchemaDrift: csv 헤더에 `ETF_COLUMNS` 중 없는 열이 있을 때.
+    """
     with zipfile.ZipFile(zip_path) as zf:
         name = next((n for n in zf.namelist() if n.endswith(".csv")), None)
         if name is None:
@@ -768,6 +1056,14 @@ def _etf_from_store(store: Store, tickers: Sequence[str], *, absent_expected: bo
 
     스토어의 `close` 는 조정 종가, `closeunadj` 는 원가다. 벌크 `funds.csv` 는 `closeadj` 가 조정,
     `close` 가 원가이므로 이름을 그쪽에 맞춘다.
+
+    Args:
+        store: `store_meta` 를 선언한 스토어.
+        tickers: 요청 ETF 티커 (대문자로 맞춘다).
+        absent_expected: 참이면 결과에 없는 요청 티커를 DEBUG 로만 적는다.
+
+    Returns:
+        `ETF_COLUMNS` 꼴 프레임 (`date` 는 `datetime.date`). 행수 하한은 없다.
     """
     want = sorted({t.upper() for t in tickers})
     frag, vals = _in_clause("ticker", want)
@@ -794,6 +1090,17 @@ def etf_prices_or_empty(
     스캔·백테스트처럼 ETF 없이도 진행하는 경로용이다 — 조용히 비우지 않고 경고는 반드시 남긴다.
     요청이 비었으면(ETF 프록시가 없는 테마 집합) 벌크를 열지 않고 빈 프레임이다 — 받은 것이
     요청한 것과 같으니 절단이 아니다.
+
+    Args:
+        tickers: 요청 ETF 티커. 비면 빈 프레임.
+        store: 스토어. 자기를 선언한 스토어(`store_meta` 있음)면 벌크 대신 `prices` 에서 읽는다.
+        raw_dir: 벌크 원본 디렉터리. `None` 이면 `paths().sharadar_raw`.
+        cache_dir: 사이드 캐시 디렉터리. `None` 이면 `paths().cache`.
+        absent_expected: 참이면 결과에 없는 요청 티커를 DEBUG 로만 적는다.
+
+    Returns:
+        `ETF_COLUMNS` 꼴 프레임. 벌크를 못 읽으면(`StoreError` 와 그 하위 `ShortRead`·
+        `SchemaDrift` 포함) 경고 후 빈 프레임.
     """
     if not tickers:
         return empty_etf_frame()
@@ -816,7 +1123,15 @@ def etf_prices_or_empty(
 
 def etf_series(df: pd.DataFrame, symbol: str) -> pd.Series | None:
     """`etf_prices` 프레임에서 한 심볼의 `closeadj` 시계열 (`DatetimeIndex`, 결측 제거, 오름차순).
-    프레임에 없으면 None."""
+    프레임에 없으면 None.
+
+    Args:
+        df: `etf_prices` 꼴 프레임.
+        symbol: 꺼낼 ETF 심볼 (대문자로 맞춘다).
+
+    Returns:
+        날짜 오름차순 조정 종가 시리즈. 프레임에 심볼이 없으면 None.
+    """
     sub = df.loc[df["ticker"] == symbol.upper()]
     if sub.empty:
         return None
@@ -834,6 +1149,15 @@ def _date_clauses(
     end: date | str | None,
     col: str,
 ) -> None:
+    """`col >= ?`·`col <= ?` 조건과 바인딩 값을 제자리에서 덧붙인다.
+
+    Args:
+        clauses: WHERE 조각 목록. 제자리에서 늘어난다.
+        params: 바인딩 값 목록. 제자리에서 늘어난다.
+        start: 구간 시작일 (포함). `None` 이면 조건을 붙이지 않는다.
+        end: 구간 종료일 (포함). `None` 이면 조건을 붙이지 않는다.
+        col: 비교할 날짜 열 이름.
+    """
     if start is not None:
         clauses.append(f"{col} >= ?")
         params.append(str(start))
@@ -843,14 +1167,29 @@ def _date_clauses(
 
 
 def _as_date(v: Any) -> date:
-    """DuckDB 가 돌려주는 `date`/`datetime`/`Timestamp` → `datetime.date`."""
+    """DuckDB 가 돌려주는 `date`/`datetime`/`Timestamp` → `datetime.date`.
+
+    Args:
+        v: 날짜류 값.
+
+    Returns:
+        시각을 버린 `datetime.date`.
+    """
     if isinstance(v, date) and not hasattr(v, "hour"):
         return v
     return pd.Timestamp(v).date()
 
 
 def _in_clause(col: str, values: Sequence[Any]) -> tuple[str, list[Any]]:
-    """`col in (?,?,…)` 조각과 바인딩 값. 빈 목록은 호출자가 먼저 거른다."""
+    """`col in (?,?,…)` 조각과 바인딩 값. 빈 목록은 호출자가 먼저 거른다.
+
+    Args:
+        col: 비교할 열 이름.
+        values: 바인딩할 값들.
+
+    Returns:
+        (`col in (...)` SQL 조각, 바인딩 값 목록).
+    """
     return f"{col} in ({','.join('?' * len(values))})", list(values)
 
 
@@ -861,6 +1200,20 @@ def _ticker_date_where(
     *,
     date_col: str = "date",
 ) -> tuple[str, list[Any]]:
+    """티커·날짜 조건으로 WHERE 절을 만든다.
+
+    Args:
+        tickers: 대상 티커 (대문자로 맞춘다). `None` 이면 티커 조건 없음.
+        start: 구간 시작일 (포함). `None` 이면 제한 없음.
+        end: 구간 종료일 (포함). `None` 이면 제한 없음.
+        date_col: 구간을 자를 날짜 열 이름.
+
+    Returns:
+        (`where ...` 문자열 — 조건이 없으면 빈 문자열, 바인딩 값 목록).
+
+    Raises:
+        ValueError: `tickers` 가 빈 목록일 때 (전부 거르라는 뜻이 되므로).
+    """
     clauses: list[str] = []
     params: list[Any] = []
     if tickers is not None:
@@ -891,7 +1244,19 @@ def _guard(
     requested: Iterable[str] | None = None,
     absent_expected: bool = False,
 ) -> None:
-    """기대에 못 미치면 던진다. 빈 결과를 조용히 흘려보내지 않는다."""
+    """기대에 못 미치면 던진다. 빈 결과를 조용히 흘려보내지 않는다.
+
+    Args:
+        df: 검사할 결과 프레임.
+        what: 오류·로그에 쓸 조회 이름.
+        min_rows: 이 행수 미만이면 `ShortRead`.
+        expect_tickers: 결과의 고유 티커가 이 수 미만이면 `ShortRead`. `None` 이면 검사 안 함.
+        requested: 요청 티커. 결과에 없는 것을 세어 로그로 남긴다 (던지지 않는다).
+        absent_expected: 참이면 결과에 없는 요청 티커를 WARNING 대신 DEBUG 로 적는다.
+
+    Raises:
+        ShortRead: 행수가 `min_rows` 미만이거나 종목 수가 `expect_tickers` 미만일 때.
+    """
     if len(df) < min_rows:
         raise ShortRead(
             f"{what}: {len(df):,}행 — 최소 {min_rows:,}행을 기대했다. "

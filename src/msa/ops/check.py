@@ -67,8 +67,18 @@ PRICE_STALE_DAYS = STORE_LAG_WARN_DAYS
 
 
 class PriceSource(Protocol):
+    """`msa check` 가 쓰는 가격 소스의 모양 — 스토어든 합성이든 같다."""
+
     def closes(self, ticker: str, end: date) -> pd.Series:
-        """`end` 까지의 조정 종가 (index: Timestamp 오름차순). 없으면 빈 Series."""
+        """`end` 까지의 조정 종가 (index: Timestamp 오름차순). 없으면 빈 Series.
+
+        Args:
+            ticker: 티커.
+            end: 마지막 날짜 (포함).
+
+        Returns:
+            종가 시계열.
+        """
         ...
 
 
@@ -76,9 +86,23 @@ class DictPriceSource:
     """테스트·오프라인용: {ticker: Series}."""
 
     def __init__(self, data: dict[str, pd.Series]) -> None:
+        """티커를 대문자로, 시계열을 인덱스 오름차순으로 맞춰 잡는다.
+
+        Args:
+            data: 티커 → 종가 시계열 (index: Timestamp).
+        """
         self.data = {k.upper(): v.sort_index() for k, v in data.items()}
 
     def closes(self, ticker: str, end: date) -> pd.Series:
+        """`end` 까지 자른 종가. 티커는 대소문자를 가리지 않는다.
+
+        Args:
+            ticker: 티커.
+            end: 마지막 날짜 (포함).
+
+        Returns:
+            종가 시계열. 없는 티커면 빈 Series.
+        """
         s = self.data.get(ticker.upper())
         if s is None:
             return pd.Series(dtype=float)
@@ -94,13 +118,27 @@ class StorePriceSource:
     """
 
     def __init__(self, store: Any, lookback_days: int = 400) -> None:
+        """스토어와 조회 창을 잡는다. 메모는 비어 있다.
+
+        Args:
+            store: `msa.data.store.Store` (또는 같은 `prices` 메서드를 가진 객체).
+            lookback_days: `end` 에서 거슬러 읽을 달력일 수.
+        """
         self.store = store
         self.lookback_days = lookback_days
         self._memo: dict[str, pd.Series] = {}
         self._memo_end: date | None = None
 
     def _query(self, tickers: list[str], end: date) -> pd.DataFrame:
-        """없으면 빈 프레임 — 가격이 없는 것은 `check_position` 이 problems 로 적는다."""
+        """없으면 빈 프레임 — 가격이 없는 것은 `check_position` 이 problems 로 적는다.
+
+        Args:
+            tickers: 읽을 티커들.
+            end: 마지막 날짜. 시작일은 `end - lookback_days` 달력일.
+
+        Returns:
+            `ticker`·`date`·`close` 열 프레임. 스토어가 `StoreError` 를 내면 빈 프레임.
+        """
         from msa.data.store import StoreError
 
         start = end - timedelta(days=self.lookback_days)
@@ -114,6 +152,15 @@ class StorePriceSource:
 
     @staticmethod
     def _series(df: pd.DataFrame, ticker: str) -> pd.Series:
+        """`ticker`·`date`·`close` 프레임을 날짜 인덱스 종가 시계열로 바꾼다.
+
+        Args:
+            df: 한 티커의 가격 행.
+            ticker: 시계열 이름으로 붙일 티커.
+
+        Returns:
+            날짜 오름차순 `float` 종가. `df` 가 비면 빈 Series.
+        """
         if df.empty:
             return pd.Series(dtype=float)
         s: pd.Series = df.set_index(pd.to_datetime(df["date"]))["close"].astype(float)
@@ -122,6 +169,14 @@ class StorePriceSource:
         return s
 
     def prefetch(self, tickers: Iterable[str], end: date) -> None:
+        """티커들을 한 질의로 읽어 메모에 둔다. 이전 메모는 버린다.
+
+        가격이 없는 티커는 빈 Series 로 메모한다. 티커가 없으면 아무것도 하지 않는다.
+
+        Args:
+            tickers: 읽을 티커들 (대소문자 무관, 중복 허용).
+            end: 마지막 날짜. 이후 같은 `end` 의 `closes` 만 메모를 쓴다.
+        """
         want = sorted({t.upper() for t in tickers})
         if not want:
             return
@@ -132,6 +187,15 @@ class StorePriceSource:
         self._memo_end = end
 
     def closes(self, ticker: str, end: date) -> pd.Series:
+        """`end` 까지의 종가. 같은 `end` 로 선적재된 티커면 메모를, 아니면 새로 읽는다.
+
+        Args:
+            ticker: 티커 (대소문자 무관).
+            end: 마지막 날짜 (포함).
+
+        Returns:
+            종가 시계열. 가격이 없으면 빈 Series.
+        """
         t = ticker.upper()
         if end == self._memo_end and t in self._memo:
             return self._memo[t]
@@ -145,6 +209,19 @@ class StorePriceSource:
 
 @dataclass
 class ConditionStatus:
+    """트리거·무효화 조건 하나의 이번 점검 판정.
+
+    Attributes:
+        kind: `trigger` 또는 `invalidation`.
+        observable: 조건 문구 (저널과 맞추는 키).
+        source: 조건의 출처.
+        action: 무효화 시 규정 조치. 트리거면 None.
+        prior: 이전 상태 (최근 점검 저널, 없으면 thesis 스냅샷).
+        status: 이번 판정 (`pending`·`met`·`missed`·`fired`·`manual`).
+        machine: 기계가 판정했으면 True.
+        detail: 판정 설명.
+    """
+
     kind: str  # trigger | invalidation
     observable: str
     source: str
@@ -156,11 +233,25 @@ class ConditionStatus:
 
     @property
     def changed(self) -> bool:
+        """기계가 이번에 이전 상태와 다르게 판정했으면 True (`manual` 은 변화가 아니다)."""
         return self.machine and self.status != self.prior and self.status != "manual"
 
 
 def _eval_check(check: dict[str, Any], prices: PriceSource, asof: date) -> tuple[bool | None, str]:
-    """DSL 평가 → (충족 여부 | None=평가 불가, 설명)."""
+    """DSL 평가 → (충족 여부 | None=평가 불가, 설명).
+
+    `price_below`·`price_above` 는 최근 `days` 거래일 종가가 모두 `level` 미만/초과인지,
+    `drawdown_from_high` 는 최근 `lookback_days` 고점 대비 하락이 `pct` 이상인지 본다.
+
+    Args:
+        check: 가격 DSL dict (`kind`, `ticker`, `level`/`days` 또는 `pct`/`lookback_days`).
+        prices: 가격 소스.
+        asof: 기준일. 이날까지의 종가만 본다.
+
+    Returns:
+        `(충족 여부, 설명)`. `manual`, 가격 없음, 이력 부족, 알 수 없는 `kind` 면 충족 여부가
+        None.
+    """
     kind = str(check.get("kind", "manual"))
     if kind == "manual":
         return None, "manual"
@@ -202,6 +293,13 @@ def prior_statuses_by_theme(jdir: Path) -> dict[str, PriorStatuses]:
     """테마별 **가장 최근** 점검 저널 항목의 after 값. theme → {(kind, observable): status}.
 
     저널은 한 번만 읽는다 (`load_entries` 는 날짜 순이므로 마지막 항목이 최근이다).
+
+    Args:
+        jdir: 저널 디렉터리.
+
+    Returns:
+        테마 → {(`trigger`·`invalidation`, observable): after 상태}. 점검 항목이 없는 테마는
+        키가 없다.
     """
     last: dict[str, dict[str, Any]] = {}
     for e in load_entries(jdir, "check"):
@@ -219,7 +317,21 @@ def prior_statuses_by_theme(jdir: Path) -> dict[str, PriorStatuses]:
 def _judge(
     kind: str, item: dict[str, Any], prior: str, prices: PriceSource, asof: date, fired_word: str
 ) -> tuple[str, bool, str]:
-    """(status, machine, detail). 확정 → 유지 · DSL 없음/평가 불가 → manual · 아니면 기계 판정."""
+    """(status, machine, detail). 확정 → 유지 · DSL 없음/평가 불가 → manual · 아니면 기계 판정.
+
+    트리거가 미충족이고 `by` 가 ISO 날짜이며 기준일 전이면 `missed` 로 본다.
+
+    Args:
+        kind: `trigger` 또는 `invalidation`.
+        item: thesis 의 조건 항목 dict (`check`, `by` 등).
+        prior: 이전 상태. `met`·`missed`·`fired` 면 그대로 유지한다.
+        prices: 가격 소스.
+        asof: 기준일.
+        fired_word: 충족 시 쓸 상태 (`met` 또는 `fired`).
+
+    Returns:
+        `(상태, 기계 판정 여부, 설명)`.
+    """
     if prior in ("met", "missed", "fired"):
         # 이미 확정된 상태는 되돌리지 않는다 (사람이 저널에 적은 판정)
         return prior, False, "확정 상태 유지"
@@ -247,6 +359,19 @@ def evaluate_conditions(
     prices: PriceSource,
     asof: date,
 ) -> list[ConditionStatus]:
+    """thesis 의 트리거·무효화를 하나씩 판정한다.
+
+    이전 상태는 `prior` 에서, 없으면 항목의 `status`(기본 `pending`)에서 온다.
+
+    Args:
+        thesis: thesis 스냅샷 dict (`triggers`, `invalidations`).
+        prior: 최근 점검 저널의 상태 (`prior_statuses_by_theme` 의 한 테마 값).
+        prices: 가격 소스.
+        asof: 기준일.
+
+    Returns:
+        트리거 먼저, 무효화 다음 순서의 조건 판정 목록.
+    """
     out: list[ConditionStatus] = []
     for kind, key, fired_word in (
         ("trigger", "triggers", "met"),
@@ -272,7 +397,14 @@ def evaluate_conditions(
 
 
 def dsl_tickers(thesis: dict[str, Any]) -> set[str]:
-    """가격 DSL 이 참조하는 티커 — 가격 선적재용."""
+    """가격 DSL 이 참조하는 티커 — 가격 선적재용.
+
+    Args:
+        thesis: thesis 스냅샷 dict.
+
+    Returns:
+        트리거·무효화의 `check.ticker` 집합 (대문자).
+    """
     out: set[str] = set()
     for key in ("triggers", "invalidations"):
         for item in thesis.get(key) or []:
@@ -289,6 +421,17 @@ def dsl_tickers(thesis: dict[str, Any]) -> set[str]:
 
 @dataclass
 class LadderStatus:
+    """사다리 한 단의 점검 결과.
+
+    Attributes:
+        step: 단 번호.
+        filled: 이미 체결됐으면 True.
+        trigger_price: 발동 가격.
+        price_met: 종가가 발동 가격 이하이면 True (1단은 늘 False).
+        thesis_met: 논지 조건(무효화 0건 · 트리거 ≥1, 3단은 2단 체결까지) 충족 여부.
+        detail: 논지 조건 설명.
+    """
+
     step: int
     filled: bool
     trigger_price: float
@@ -298,11 +441,22 @@ class LadderStatus:
 
     @property
     def both(self) -> bool:
+        """가격·논지 조건이 둘 다 충족됐고 아직 체결 전이면 True."""
         return self.price_met and self.thesis_met and not self.filled
 
 
 @dataclass
 class TpStatus:
+    """익절 단계 하나의 점검 결과.
+
+    Attributes:
+        level: 단계 이름 (`tp1`·`tp2`·`runner`).
+        filled: 이미 체결됐으면 True.
+        machine: 기계가 판정했으면 True (가격 없는 조건은 False).
+        met: 조건 충족 여부.
+        detail: 판정 설명.
+    """
+
     level: str
     filled: bool
     machine: bool
@@ -312,6 +466,36 @@ class TpStatus:
 
 @dataclass
 class PositionCheck:
+    """포지션 하나의 점검 결과.
+
+    Attributes:
+        ticker: 종목 티커.
+        theme: 테마 키.
+        asof: 점검 기준일.
+        close: 기준일까지의 마지막 종가. 가격이 없으면 None.
+        entry_price: 1단 진입가.
+        avg_price: 체결 평단. 체결이 없으면 None.
+        move_from_entry: 초기가 대비 등락률. 가격이 없으면 None.
+        move_from_avg: 평단 대비 등락률. 가격이나 평단이 없으면 None.
+        conditions: 트리거·무효화 판정.
+        triggers_met: 충족 트리거 수.
+        triggers_total: 전체 트리거 수.
+        invalidations_fired: 발동 무효화 수.
+        manual_count: 사람이 봐야 하는 조건 수.
+        ladder: 사다리 단별 결과 (단 번호 순).
+        tier2_stop_price: 적용한 Tier-2 스탑가 (TP1 체결 후엔 평단 = 본전).
+        tier2_basis: 스탑 근거.
+        tier2_hit: 종가가 스탑가 이하이면 True.
+        tier2_expected_from_avg: 체결 평단으로 다시 세운 유효 Tier-2 스탑 (대조용).
+        time_stop_date: 시간 스탑일.
+        days_to_time_stop: 시간 스탑일까지 남은 달력일 (음수면 경과).
+        time_stop_warning: 30일 이내 예고 (충족 트리거 0건일 때만).
+        time_stop_due: 시간 스탑 경과 (당일 포함, 충족 트리거 0건일 때만).
+        tp: 익절 단계별 결과.
+        alerts: 이 포지션에서 나온 알림.
+        problems: 데이터·정합성 문제 문구.
+    """
+
     ticker: str
     theme: str
     asof: date
@@ -340,6 +524,15 @@ class PositionCheck:
 
 
 def _sma(s: pd.Series, n: int) -> float | None:
+    """마지막 `n` 개 값의 단순 평균.
+
+    Args:
+        s: 시계열.
+        n: 창 길이 (관측 수).
+
+    Returns:
+        평균. 관측이 `n` 개 미만이면 None.
+    """
     if len(s) < n:
         return None
     return float(s.tail(n).mean())
@@ -352,6 +545,22 @@ def check_position(
     prices: PriceSource,
     asof: date,
 ) -> PositionCheck:
+    """포지션 하나의 조건 · 사다리 · Tier-2 · 시간 스탑 · TP 를 점검하고 알림을 만든다.
+
+    가격이 없거나 마지막 종가가 기준일보다 `PRICE_STALE_DAYS` 넘게 앞이면 `problems` 에
+    적는다 (판정은 그 종가로 한다). 기록된 Tier-2 스탑이 체결 평단으로 다시 세운 값과
+    1% 넘게 다르면 역시 `problems` 에 적는다. 주문은 내지 않는다.
+
+    Args:
+        pos: 열린 포지션.
+        thesis: 그 포지션의 thesis 스냅샷 dict.
+        prior: 그 테마의 이전 조건 상태.
+        prices: 가격 소스.
+        asof: 기준일.
+
+    Returns:
+        `PositionCheck` (알림 포함).
+    """
     s = prices.closes(pos.ticker, asof)
     close = float(s.iloc[-1]) if not s.empty else None
     problems: list[str] = []
@@ -499,6 +708,20 @@ def check_position(
 
 
 def _alerts_for(pc: PositionCheck) -> list[Alert]:
+    """점검 결과에서 알림을 만든다 (문구까지 채운다).
+
+    무효화 발동, 가격·논지 둘 다 충족된 미체결 사다리 단, 시간 스탑 예고·경과, 충족된
+    미체결 TP, Tier-2 스탑 도달마다 하나씩.
+
+    Args:
+        pc: 포지션 점검 결과.
+
+    Returns:
+        알림 목록.
+
+    Raises:
+        WordingViolation: 만든 문구에 권유 표현이 걸릴 때 (`format_alert`).
+    """
     out: list[Alert] = []
 
     def mk(kind: AlertKind, **facts: Any) -> None:
@@ -557,6 +780,18 @@ def _alerts_for(pc: PositionCheck) -> list[Alert]:
 
 @dataclass
 class CheckReport:
+    """`msa check` 한 번의 결과.
+
+    Attributes:
+        asof: 점검 기준일.
+        mode: 케이던스 (`daily` · `weekly`).
+        positions: 점검한 포지션별 결과.
+        alerts: 모든 포지션의 알림.
+        out_dir: 산출물 디렉터리. 파일을 쓰지 않았으면 None.
+        problems: 점검하지 못한 포지션 등 실행 수준 문제.
+        unchecked: 점검하지 않은 미체결 제안(`proposed`) 목록.
+    """
+
     asof: date
     mode: str  # daily | weekly
     positions: list[PositionCheck]
@@ -568,11 +803,16 @@ class CheckReport:
     unchecked: list[str] = field(default_factory=list)
 
     def render(self) -> str:
-        """리포트 본문. 한 번 만들면 재사용한다 (`run_check` 가 쓰고 CLI 가 또 찍는다)."""
+        """리포트 본문. 한 번 만들면 재사용한다 (`run_check` 가 쓰고 CLI 가 또 찍는다).
+
+        Returns:
+            `text` 와 같은 문자열.
+        """
         return self.text
 
     @cached_property
     def text(self) -> str:
+        """리포트 본문 (처음 읽을 때 한 번 그린다)."""
         L = [
             f"포지션 점검 · {self.asof} · {self.mode} · 포지션 {len(self.positions)}개 · "
             f"알림 {len(self.alerts)}건",
@@ -638,7 +878,21 @@ class CheckReport:
 def _journal_draft(
     theme: str, checks: list[PositionCheck], asof: date, mode: str, report_path: str
 ) -> dict[str, Any]:
-    """테마 단위 점검 저널 초안 — 사람이 확인해 `msa journal new --from` 으로 넣는다."""
+    """테마 단위 점검 저널 초안 — 사람이 확인해 `msa journal new --from` 으로 넣는다.
+
+    같은 조건이 여러 포지션에 있으면 처음 것만 쓴다. `manual` 판정은 after 에 이전 상태를
+    그대로 둔다.
+
+    Args:
+        theme: 테마 키.
+        checks: 그 테마의 포지션 점검 결과.
+        asof: 점검 기준일.
+        mode: 케이던스.
+        report_path: 리포트 경로 (가능하면 저장소 상대 경로).
+
+    Returns:
+        `type: check` 저널 레코드 dict.
+    """
     seen: dict[tuple[str, str], ConditionStatus] = {}
     for pc in checks:
         for c in pc.conditions:
@@ -681,6 +935,29 @@ def run_check(
     out_root: Path | None,
     positions: PositionsFile | None = None,
 ) -> CheckReport:
+    """열린 포지션 전부를 점검하고, `out_root` 가 있으면 산출물을 쓴다.
+
+    thesis 스냅샷이 비었거나 파일이 없는 포지션은 점검하지 않고 `problems` 에 적는다.
+    `proposed` 행은 `unchecked` 에 목록만 남긴다. 가격 소스에 `prefetch` 가 있으면 포지션·DSL
+    티커를 한 번에 선적재한다. 쓰는 파일: `<out_root>/<asof>/report.txt` · `positions.json` ·
+    테마별 `journal-draft-<theme>.yaml`. 알림 배달은 하지 않는다.
+
+    Args:
+        asof: 점검 기준일.
+        mode: 케이던스 (`daily` · `weekly`).
+        prices: 가격 소스.
+        positions_path: `positions.yaml` 경로 (`positions` 를 주면 읽지 않는다).
+        journal_dir: 저널 디렉터리 (이전 조건 상태를 읽는다).
+        repo_root: thesis 스냅샷 상대 경로의 기준 디렉터리.
+        out_root: 산출물 루트. None 이면 파일을 쓰지 않는다.
+        positions: 이미 읽은 포지션 파일. None 이면 `positions_path` 에서 읽는다.
+
+    Returns:
+        `CheckReport`.
+
+    Raises:
+        StateFileError: `positions.yaml` 이 스키마를 어길 때.
+    """
     pf = positions if positions is not None else load_positions(positions_path)
     problems: list[str] = []
     # 0) `proposed`(L5 미체결 제안) 는 점검하지 않는다 — 체결도 저널도 없다. 목록만 남긴다

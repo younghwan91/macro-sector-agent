@@ -40,6 +40,20 @@ CONDITIONAL_CAVEAT = (
 
 @dataclass(frozen=True)
 class Sample:
+    """캘리브레이션 표본 하나 — 저널 청산 항목 하나에서 읽은 값.
+
+    Attributes:
+        theme: 테마 키.
+        date: 청산 항목 날짜 문자열.
+        c: 편입 당시 `cycle_confidence`.
+        provenance: 확신도 산출 주체 (`human` · `referee`, 모르면 `?`).
+        o: 사후 판정 (0 · 0.5 · 1, `outcome` 규칙).
+        triggers_met: 충족된 트리거 수.
+        triggers_total: 전체 트리거 수.
+        invalidations_fired: 발동한 무효화 수.
+        exit_via: 청산 경로 (예 `time_stop`).
+    """
+
     theme: str
     date: str
     c: float
@@ -52,13 +66,25 @@ class Sample:
 
     @property
     def resolved(self) -> bool:
+        """판정이 끝났으면(o 가 0 또는 1) True — 0.5 는 미결로 이월한다."""
         return self.o in (0.0, 1.0)
 
 
 def outcome(
     *, triggers_met: int, triggers_total: int, invalidations_fired: int, exit_via: str
 ) -> float:
-    """docs/10 §4 의 o_j 규칙 — 사전 고정, 사후 해석 금지."""
+    """docs/10 §4 의 o_j 규칙 — 사전 고정, 사후 해석 금지.
+
+    Args:
+        triggers_met: 충족된 트리거 수.
+        triggers_total: 전체 트리거 수.
+        invalidations_fired: 발동한 무효화 수.
+        exit_via: 청산 경로 (`time_stop` 이면 시간 스탑).
+
+    Returns:
+        무효화가 있거나 트리거 0건 시간 스탑이면 0.0, 트리거 과반 충족이면 1.0,
+        그 밖에는 미결 0.5.
+    """
     if invalidations_fired > 0:
         return 0.0
     if exit_via == "time_stop" and triggers_met == 0:
@@ -71,6 +97,17 @@ def outcome(
 
 
 def samples_from_journal(jdir: Path) -> list[Sample]:
+    """저널의 청산 항목(`type: exit`)을 캘리브레이션 표본으로 읽는다.
+
+    `cycle_confidence`·`triggers_met`·`triggers_total`·`invalidations_fired` 중 하나라도
+    없거나 숫자로 읽을 수 없는 항목은 건너뛴다 (`write_record` 가 막았어야 할 손으로 쓴 파일).
+
+    Args:
+        jdir: 저널 디렉터리.
+
+    Returns:
+        표본 목록 (`load_entries` 순서).
+    """
     out: list[Sample] = []
     for e in load_entries(jdir, "exit"):
         try:
@@ -106,6 +143,16 @@ def samples_from_journal(jdir: Path) -> list[Sample]:
 
 @dataclass(frozen=True)
 class BinStat:
+    """확신도 구간 하나의 집계.
+
+    Attributes:
+        lo: 구간 하한 (포함).
+        hi: 구간 상한 (1.0 으로 자른 값. 마지막 구간만 1.0 포함).
+        n: 구간 안 판정 완료 표본 수.
+        hit_rate: 구간 안 o 의 평균 (적중률). 표본이 없으면 None.
+        mean_c: 구간 안 c 의 평균. 표본이 없으면 None.
+    """
+
     lo: float
     hi: float
     n: int
@@ -115,6 +162,21 @@ class BinStat:
 
 @dataclass
 class Calibration:
+    """표본 묶음 하나의 캘리브레이션 결과.
+
+    Attributes:
+        label: 묶음 이름 (예 `전체`, `산출 주체 = human`).
+        n: 판정 완료(o ∈ {0, 1}) 표본 수 — Brier 의 N.
+        n_unresolved: 미결(o = 0.5) 표본 수.
+        brier: Brier 점수. 판정 완료 표본이 없으면 None.
+        bins: `BINS` 구간별 집계.
+        slope: 가중 최소자승 기울기. 결론을 내지 않으면 None.
+        lambda_hint: λ 의 실측 근거 clip(1 − slope, 0, 1). 기울기가 없으면 None.
+        conclusive: 두 관문(N ≥ `MIN_N`, 3개 이상 구간)을 다 지났으면 True.
+        reason: 결론 여부와 그 이유 문장.
+        samples: 묶음의 전체 표본 (미결 포함).
+    """
+
     label: str
     n: int
     n_unresolved: int
@@ -128,6 +190,14 @@ class Calibration:
 
 
 def _bins(samples: list[Sample]) -> list[BinStat]:
+    """`BINS` 구간마다 표본 수 · 적중률 · 평균 c 를 낸다.
+
+    Args:
+        samples: 판정 완료 표본. c < 0.5 인 표본은 어느 구간에도 들지 않는다.
+
+    Returns:
+        `BINS` 순서의 구간 집계 (빈 구간도 n=0 으로 포함).
+    """
     out: list[BinStat] = []
     for lo, hi in BINS:
         xs = [s for s in samples if lo <= s.c < hi]
@@ -144,7 +214,14 @@ def _bins(samples: list[Sample]) -> list[BinStat]:
 
 
 def weighted_slope(bins: list[BinStat]) -> float | None:
-    """(구간 중앙값 c, 적중률) 를 구간 n 으로 가중한 최소자승 기울기. 점이 2개 미만이면 None."""
+    """(구간 중앙값 c, 적중률) 를 구간 n 으로 가중한 최소자승 기울기. 점이 2개 미만이면 None.
+
+    Args:
+        bins: 구간 집계. 표본이 없는 구간은 점에서 뺀다.
+
+    Returns:
+        기울기. 점이 2개 미만이거나 x 분산이 0 이면 None.
+    """
     pts = [
         ((b.lo + min(b.hi, 1.0)) / 2.0, b.hit_rate, b.n)
         for b in bins
@@ -164,6 +241,18 @@ def weighted_slope(bins: list[BinStat]) -> float | None:
 
 
 def calibrate(samples: list[Sample], label: str = "전체") -> Calibration:
+    """표본 묶음의 Brier · 구간 적중률 · (조건이 맞으면) 기울기와 λ 근거를 낸다.
+
+    판정 완료 표본이 `MIN_N` 미만이거나 2개 이하 구간에 몰려 있으면 기울기를 내지 않는다
+    (`conclusive=False`). c < 0.5 표본이 있으면 이유 문장에 그 수를 적는다.
+
+    Args:
+        samples: 표본 (미결 포함).
+        label: 결과에 붙일 묶음 이름.
+
+    Returns:
+        `Calibration`.
+    """
     resolved = [s for s in samples if s.resolved]
     unresolved = [s for s in samples if not s.resolved]
     n = len(resolved)
@@ -199,6 +288,16 @@ def calibrate(samples: list[Sample], label: str = "전체") -> Calibration:
 
 
 def render(cals: list[Calibration]) -> str:
+    """캘리브레이션 결과를 사람이 읽는 텍스트로 그린다.
+
+    맨 앞에 조건부 캘리브레이션 경고, 맨 끝에 "이 수치로 조정하지 않는다" 문장을 붙인다.
+
+    Args:
+        cals: 그릴 결과들 (묶음마다 한 절).
+
+    Returns:
+        여러 줄 텍스트.
+    """
     L = ["cycle_confidence 캘리브레이션 (docs/10 §4)", "", CONDITIONAL_CAVEAT, ""]
     for c in cals:
         L += [
@@ -237,6 +336,14 @@ def render(cals: list[Calibration]) -> str:
 
 
 def run(jdir: Path) -> tuple[str, list[Calibration]]:
+    """저널에서 표본을 읽어 전체 · `human` · `referee` 세 묶음으로 캘리브레이션한다.
+
+    Args:
+        jdir: 저널 디렉터리.
+
+    Returns:
+        `(render 텍스트, [전체, human, referee] 결과)`.
+    """
     samples = samples_from_journal(jdir)
     cals = [calibrate(samples, "전체")]
     for prov in ("human", "referee"):
@@ -246,6 +353,14 @@ def run(jdir: Path) -> tuple[str, list[Calibration]]:
 
 
 def to_json(cals: list[Calibration]) -> list[dict[str, Any]]:
+    """결과를 JSON 직렬화용 dict 목록으로 바꾼다. 표본 목록(`samples`)은 넣지 않는다.
+
+    Args:
+        cals: 캘리브레이션 결과들.
+
+    Returns:
+        결과마다 요약 필드와 `bins` 를 담은 dict.
+    """
     out: list[dict[str, Any]] = []
     for c in cals:
         out.append(

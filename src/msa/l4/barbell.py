@@ -49,18 +49,35 @@ DEFAULT_TOP = 4
 
 @dataclass(frozen=True)
 class Barbell:
+    """`classify()` 가 고른 앵커/토크 명단 — 관찰용 라벨이며 선정에 쓰이지 않는다.
+
+    Attributes:
+        anchors: 앵커로 분류된 티커 (T̃ ↓ → S̃ ↓ → 티커 ↑ 순서).
+        torques: 토크로 분류된 티커 (같은 순서).
+    """
+
     anchors: list[str]
     torques: list[str]
 
     @property
     def n(self) -> int:
+        """앵커와 토크를 합친 종목 수."""
         return len(self.anchors) + len(self.torques)
 
     @property
     def anchor_share(self) -> float:
+        """종목 수 기준 앵커 비율. 고른 종목이 없으면 NaN."""
         return len(self.anchors) / self.n if self.n else math.nan
 
     def label(self, ticker: str) -> str:
+        """티커의 바벨 라벨.
+
+        Args:
+            ticker: 조회할 티커.
+
+        Returns:
+            앵커면 `"ANCHOR"`, 토크면 `"TORQUE"`, 둘 다 아니면 빈 문자열.
+        """
         if ticker in self.anchors:
             return "ANCHOR"
         if ticker in self.torques:
@@ -74,6 +91,17 @@ def classify(scored: pd.DataFrame, top: int = DEFAULT_TOP) -> Barbell:
 
     **관찰용이다 — 이 반환값은 무엇을 사는지를 정하지 않는다** (2026-08-24, 모듈 docstring).
     `picks.rank_theme` 이 이것을 `barbell_obs` 열에 싣고, 선정은 적격 종목 전부다.
+
+    Args:
+        scored: `axes.score()` 출력. index 는 티커, `s_pct`·`t_pct` 열이 필요하고
+            `marginal_producer` 열은 없으면 전부 결측(한계생산자 아님)으로 본다.
+        top: 고를 최대 종목 수. 앵커 몫은 `max(1, top // 2)`, 나머지는 토크.
+
+    Returns:
+        앵커/토크 명단. `scored` 가 비면 빈 `Barbell`. 후보가 모자라면 자리는 빈 채로 둔다.
+
+    Raises:
+        ValueError: `top` 이 1 미만일 때.
     """
     if top < 1:
         raise ValueError("top 은 1 이상이어야 한다")

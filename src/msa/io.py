@@ -33,6 +33,18 @@ class _NoDuplicateKeyLoader(yaml.SafeLoader):
     """
 
     def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
+        """매핑 노드를 dict 로 만들되, 같은 키가 두 번 나오면 거부한다.
+
+        Args:
+            node: YAML 매핑 노드.
+            deep: 하위 객체까지 즉시 만들지 (`SafeLoader` 와 같은 뜻).
+
+        Returns:
+            키 중복이 없는 매핑.
+
+        Raises:
+            yaml.constructor.ConstructorError: 같은 키가 두 번 있을 때.
+        """
         seen: list[Any] = []
         for key_node, _ in node.value:
             key = self.construct_object(key_node, deep=deep)
@@ -54,6 +66,20 @@ def load_yaml_mapping(
 
     `err` 에 계층의 예외 클래스(`ThemeSpecError`·`DagError`·…)를 넘긴다 — 메시지 문구는
     기존 로더들과 같은 꼴(`"{path}: 최상위에 {key} 키가 없다"`)을 유지한다.
+
+    중복 키도 `err` 로 거부한다 (`_NoDuplicateKeyLoader`).
+
+    Args:
+        path: YAML 파일 경로.
+        required_keys: 최상위에 반드시 있어야 하는 키.
+        err: 던질 예외 형. 기본 `ValueError`.
+
+    Returns:
+        최상위 매핑의 dict 사본.
+
+    Raises:
+        Exception: 파일이 없거나, 중복 키가 있거나, 최상위가 매핑이 아니거나, 필수 키가
+            빠졌을 때 — 형은 `err`.
     """
     p = Path(path)
     if not p.exists():
@@ -74,6 +100,15 @@ def to_plain(obj: Any, *, drop: frozenset[str] = frozenset()) -> Any:
     """dataclass → yaml/json 친화 평문 (date 는 ISO 문자열, tuple 은 list, Enum 은 값).
 
     `drop` 에 든 키는 **어느 깊이의 dict 에서든** 뺀다 (`ops/check.py` 가 `alerts` 를 빼던 규약).
+
+    numpy 스칼라는 파이썬 스칼라로 바꾼다. 그 밖의 형은 그대로 둔다.
+
+    Args:
+        obj: dataclass·dict·list·tuple·Enum·date·스칼라.
+        drop: 결과의 모든 dict 에서 뺄 키.
+
+    Returns:
+        재귀적으로 평문화한 값.
     """
     if isinstance(obj, np.generic):  # np.float64/int64/bool_ — yaml 이 표현하지 못한다
         return obj.item()
@@ -91,7 +126,17 @@ def to_plain(obj: Any, *, drop: frozenset[str] = frozenset()) -> Any:
 
 
 def dump_json(path: Path | str, obj: Any) -> Path:
-    """`json.dumps(obj, ensure_ascii=False, indent=1, default=str)` 를 UTF-8 로 쓴다."""
+    """`json.dumps(obj, ensure_ascii=False, indent=1, default=str)` 를 UTF-8 로 쓴다.
+
+    부모 디렉터리가 없으면 만든다. 기존 파일은 덮어쓴다.
+
+    Args:
+        path: 쓸 파일 경로.
+        obj: JSON 으로 직렬화할 객체. 모르는 형은 `str()` 로 적힌다.
+
+    Returns:
+        쓴 파일 경로.
+    """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(obj, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
@@ -100,13 +145,29 @@ def dump_json(path: Path | str, obj: Any) -> Path:
 
 def yaml_text(obj: Any) -> str:
     """`yaml.safe_dump(to_plain(obj), allow_unicode=True, sort_keys=False,
-    default_flow_style=False)` — `ops/state_files._dump`·`ops/journal._yaml` 과 같은 옵션."""
+    default_flow_style=False)` — `ops/state_files._dump`·`ops/journal._yaml` 과 같은 옵션.
+
+    Args:
+        obj: 덤프할 객체 (`to_plain` 을 먼저 거친다).
+
+    Returns:
+        YAML 문자열.
+    """
     return yaml.safe_dump(
         to_plain(obj), allow_unicode=True, sort_keys=False, default_flow_style=False
     )
 
 
 def dump_yaml(path: Path | str, obj: Any) -> Path:
+    """`yaml_text(obj)` 를 UTF-8 로 쓴다. 부모 디렉터리가 없으면 만든다.
+
+    Args:
+        path: 쓸 파일 경로. 기존 파일은 덮어쓴다.
+        obj: 덤프할 객체.
+
+    Returns:
+        쓴 파일 경로.
+    """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(yaml_text(obj), encoding="utf-8")
@@ -124,6 +185,15 @@ def write_snapshot(
 
     키는 **확장자를 포함한 파일명**이다 (`"scoreboard.csv"`, `"report.txt"`, `"meta.json"`).
     프레임은 `DataFrame.to_csv(path)` 기본값(인덱스 포함)으로 쓴다 — 기존 계층들과 같다.
+
+    Args:
+        out_dir: 스냅샷 디렉터리. 없으면 만든다.
+        frames: 파일명 → CSV 로 쓸 프레임.
+        texts: 파일명 → UTF-8 텍스트.
+        jsons: 파일명 → `dump_json` 으로 쓸 객체.
+
+    Returns:
+        스냅샷 디렉터리 경로.
     """
     d = Path(out_dir)
     d.mkdir(parents=True, exist_ok=True)
@@ -145,6 +215,13 @@ def dir_lock(directory: Path | str, name: str = ".lock") -> Iterator[None]:
     사라지는 기록이야말로 `CLAUDE.md` §2 가 금지하는 것이다.
 
     잠금 파일은 남겨둔다 (지우면 잠금을 든 다른 프로세스와 경합한다).
+
+    Args:
+        directory: 잠글 디렉터리. 없으면 만든다.
+        name: 잠금 파일 이름.
+
+    Yields:
+        잠금을 든 동안 한 번. 블록을 나가면 (예외여도) 푼다.
     """
     d = Path(directory)
     d.mkdir(parents=True, exist_ok=True)
@@ -164,6 +241,11 @@ if sys.platform == "win32":
     import os
 
     def _lock(fd: int) -> None:
+        """파일 첫 바이트에 배타 잠금을 건다. 얻을 때까지 기다린다 (Windows).
+
+        Args:
+            fd: 잠금 파일의 파일 디스크립터.
+        """
         os.lseek(fd, 0, os.SEEK_SET)
         while True:  # LK_LOCK 은 10초 재시도 뒤 OSError — flock 처럼 얻을 때까지 기다린다
             try:
@@ -173,6 +255,11 @@ if sys.platform == "win32":
                 continue
 
     def _unlock(fd: int) -> None:
+        """파일 첫 바이트의 잠금을 푼다 (Windows).
+
+        Args:
+            fd: 잠금 파일의 파일 디스크립터.
+        """
         os.lseek(fd, 0, os.SEEK_SET)
         msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 
@@ -180,9 +267,19 @@ else:
     import fcntl
 
     def _lock(fd: int) -> None:
+        """파일에 배타 잠금(`LOCK_EX`)을 건다. 얻을 때까지 기다린다 (POSIX).
+
+        Args:
+            fd: 잠금 파일의 파일 디스크립터.
+        """
         fcntl.flock(fd, fcntl.LOCK_EX)
 
     def _unlock(fd: int) -> None:
+        """파일 잠금을 푼다 (POSIX).
+
+        Args:
+            fd: 잠금 파일의 파일 디스크립터.
+        """
         fcntl.flock(fd, fcntl.LOCK_UN)
 
 
@@ -195,6 +292,15 @@ def code_fingerprint(*modules: str) -> str:
 
     파일을 못 읽으면 **예외를 삼키지 않는다** — 지문을 못 만들었는데 만든 척하면 캐시가
     다시 조용해진다 (`CLAUDE.md` §2).
+
+    Args:
+        *modules: 점 표기 모듈 이름. 순서는 상관없다 (정렬해서 해시한다).
+
+    Returns:
+        모듈 소스 바이트의 SHA-256 앞 12자리 16진수.
+
+    Raises:
+        OSError: 모듈 소스 경로를 찾지 못했거나 읽지 못했을 때.
     """
     import hashlib
     import importlib.util

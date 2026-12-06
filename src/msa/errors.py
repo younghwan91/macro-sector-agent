@@ -19,7 +19,11 @@ from __future__ import annotations
 
 
 class MsaError(Exception):
-    """이 저장소의 도메인 예외 뿌리. `exit_code` 는 CLI 가 그대로 쓴다."""
+    """이 저장소의 도메인 예외 뿌리. `exit_code` 는 CLI 가 그대로 쓴다.
+
+    Attributes:
+        exit_code: CLI 종료 코드. 뿌리마다 덮어쓴다 (기본 1).
+    """
 
     exit_code: int = 1
 

@@ -76,12 +76,29 @@ def c4_active(capital_usd: float | None) -> TypeGuard[float]:
     이 판정이 세 군데(제약 생성 · 진단 `c4_applied` · 계획서 본문)에 흩어져 있었고
     `0.0` 에서 서로 다른 답을 냈다 — 제약은 안 걸었는데 진단은 `true` 였다
     (2026-09-06 코드 리뷰). 판정은 여기 한 곳이다.
+
+    Args:
+        capital_usd: 운용 자본 (달러).
+
+    Returns:
+        자본이 양수면 True (타입 가드 — True 면 `float`).
     """
     return capital_usd is not None and capital_usd > 0
 
 
 def compress_confidence(c: Mapping[str, float], lam: float = LAMBDA_COMPRESS) -> dict[str, float]:
-    """`c̃_t = c̄ + (1−λ)(c_t − c̄)`. 빈 입력이면 빈 출력."""
+    """`c̃_t = c̄ + (1−λ)(c_t − c̄)`. 빈 입력이면 빈 출력.
+
+    Args:
+        c: 테마 → 확신도.
+        lam: 압축 계수 λ ∈ [0,1].
+
+    Returns:
+        테마 → 압축 확신도 (평균 `c̄` 쪽으로 λ 만큼 당긴다).
+
+    Raises:
+        ValueError: `lam` 이 [0,1] 밖일 때.
+    """
     if not 0.0 <= lam <= 1.0:
         raise ValueError(f"λ 는 [0,1]: {lam}")
     if not c:
@@ -95,6 +112,22 @@ class Problem:
     """종목 단위로 정렬된 최적화 입력. 길이는 전부 n.
 
     `loss_vec`/`has_loss`/`sigma_half` 는 한 번 계산해 완화 시도마다 다시 쓴다 (`cached_property`).
+
+    Attributes:
+        tickers: 종목 순서.
+        themes: 종목별 테마 id.
+        classes: 종목별 사이클 클래스.
+        clusters: 종목별 상관 군집 (없으면 None).
+        coef: 목적함수 계수 `c̃_{t(i)} · μ_i`.
+        sigma: n × n 연율 공분산.
+        scenario_loss: 종목별 시나리오 손실 `L_i` (없으면 None).
+        adv20_usd: 종목별 20일 평균 거래대금 (달러).
+        min_weight: 종목별 하한 비중.
+        capital_usd: 운용 자본 (달러). C4 에 쓴다.
+        min_gross: 비중 합 하한.
+        cluster_caps: 상관 군집 → 비중 상한.
+        mdd_budget: MDD 예산.
+        k: 변동성 → MDD 배수.
     """
 
     tickers: tuple[str, ...]
@@ -113,6 +146,12 @@ class Problem:
     k: float = MDD_K
 
     def __post_init__(self) -> None:
+        """길이·모양을 검사한다.
+
+        Raises:
+            ValueError: 종목 단위 필드 길이가 n 과 다르거나, `sigma` 가 n×n 이 아니거나,
+                n 이 0 일 때.
+        """
         n = len(self.tickers)
         for name in ("themes", "classes", "clusters", "coef", "scenario_loss", "adv20_usd"):
             if len(getattr(self, name)) != n:
@@ -126,6 +165,7 @@ class Problem:
 
     @property
     def n(self) -> int:
+        """변수(종목) 수."""
         return len(self.tickers)
 
     @cached_property
@@ -140,11 +180,37 @@ class Problem:
 
     @cached_property
     def sigma_half(self) -> FArray:
+        """`sigma` 의 대칭 PSD 제곱근 (`_sigma_half`) — 한 번만 계산한다."""
         return _sigma_half(self.sigma)
 
 
 @dataclass(frozen=True)
 class Solution:
+    """최적화 해와 진단 — 비중·완화 단계·MDD 구속·경계 제약.
+
+    Attributes:
+        weights: 티커 → 비중.
+        status: 솔버 상태 (`optimal`·`optimal_inaccurate`).
+        solver: 쓴 솔버 이름.
+        stage: 완화 단계 — 0 없음, 1 C3 완화, 2 C1 예산 완화.
+        relaxed: 완화한 제약 설명.
+        budget_used: 실제 쓰인 MDD 예산.
+        mdd_vol: 변동성 근사 MDD `k·σ_p`.
+        mdd_scenario: 시나리오 손실 부분합 `Σ w_i L_i`. `L_i` 가 하나도 없으면 None.
+        mdd_binding: 예산에 붙은 쪽 (`vol`·`scenario`·`both`·`none`).
+        scenario_missing: `L_i` 가 없어 부분합에서 빠진 종목.
+        c4_applied: C4 유동성 제약을 걸었는가.
+        c4_skipped: ADV 가 없어 C4 를 못 건 종목.
+        gross: 비중 합.
+        cash: 1 − gross.
+        theme_weights: 테마 → 비중 합.
+        class_weights: 사이클 클래스 → 비중 합.
+        cluster_weights: 상관 군집 → 비중 합.
+        objective: 목적함수 값 `coef · w`.
+        binding_caps: 경계에 붙은 C3·C4·C5·군집 상한 이름.
+        bounds: 티커 → (하한, 상한) 허용 구간.
+    """
+
     weights: dict[str, float]
     status: str
     solver: str
@@ -172,12 +238,23 @@ class Solution:
     bounds: dict[str, tuple[float, float | None]]
 
     def as_dict(self) -> dict[str, object]:
-        """진단용 — `weights` 는 빼고 전부 (비중은 weights.csv·positions 가 들고 있다)."""
+        """진단용 — `weights` 는 빼고 전부 (비중은 weights.csv·positions 가 들고 있다).
+
+        Returns:
+            `weights` 를 뺀 필드 dict.
+        """
         return {k: v for k, v in asdict(self).items() if k != "weights"}
 
 
 def _sigma_half(sigma: FArray) -> FArray:
-    """대칭 PSD 제곱근 — `‖Σ^{1/2} w‖₂ = σ_p`."""
+    """대칭 PSD 제곱근 — `‖Σ^{1/2} w‖₂ = σ_p`.
+
+    Args:
+        sigma: 공분산 행렬. 대칭화한 뒤 음의 고윳값은 0 으로 자른다.
+
+    Returns:
+        `Σ^{1/2}` (n × n).
+    """
     s = np.asarray((sigma + sigma.T) / 2.0, dtype=np.float64)
     lam, vec = np.linalg.eigh(s)
     lam = np.clip(lam, 0.0, None)
@@ -185,6 +262,14 @@ def _sigma_half(sigma: FArray) -> FArray:
 
 
 def _pick_solver() -> str:
+    """`SOLVER_PREFERENCE` 순서로 설치된 첫 원뿔 솔버를 고른다.
+
+    Returns:
+        솔버 이름.
+
+    Raises:
+        OptimizeError: 설치된 선호 솔버가 하나도 없을 때.
+    """
     installed = set(cp.installed_solvers())
     for s in SOLVER_PREFERENCE:
         if s in installed:
@@ -193,6 +278,14 @@ def _pick_solver() -> str:
 
 
 def _groups(keys: Sequence[str | None]) -> dict[str, list[int]]:
+    """키 → 그 키를 가진 위치 목록. None 키는 뺀다.
+
+    Args:
+        keys: 종목 순서의 그룹 키 (테마·클래스·군집).
+
+    Returns:
+        그룹 이름 → 인덱스 목록 (처음 나온 순서).
+    """
     g: dict[str, list[int]] = {}
     for i, k in enumerate(keys):
         if k is None:
@@ -203,7 +296,14 @@ def _groups(keys: Sequence[str | None]) -> dict[str, list[int]]:
 
 @dataclass(frozen=True)
 class _Built:
-    """한 번 만든 cvxpy 문제 — `budget` 만 파라미터라 완화 2단의 예산 변경에 다시 만들지 않는다."""
+    """한 번 만든 cvxpy 문제 — `budget` 만 파라미터라 완화 2단의 예산 변경에 다시 만들지 않는다.
+
+    Attributes:
+        prob: cvxpy 문제.
+        w: 비중 변수.
+        budget: MDD 예산 파라미터.
+        named: 제약 이름 → cvxpy 제약 (경계 판정용).
+    """
 
     prob: cp.Problem
     w: cp.Variable
@@ -212,7 +312,18 @@ class _Built:
 
 
 def _build(p: Problem, *, with_c3: bool) -> _Built:
-    """제약을 전부 세운다. `named` 는 경계 판정(슬랙)에 쓰는 제약들이다."""
+    """제약을 전부 세운다. `named` 는 경계 판정(슬랙)에 쓰는 제약들이다.
+
+    Args:
+        p: 최적화 입력.
+        with_c3: C3(종목·테마·클래스 상한)를 걸지.
+
+    Returns:
+        만든 문제 묶음.
+
+    Raises:
+        OptimizeError: 군집 상한의 이름이 후보에 없는 군집일 때.
+    """
     n = p.n
     w = cp.Variable(n, nonneg=True)
     budget = cp.Parameter(nonneg=True)
@@ -266,7 +377,19 @@ def _build(p: Problem, *, with_c3: bool) -> _Built:
 def _try_solve(
     built: _Built, *, budget: float, solver: str
 ) -> tuple[str, FArray | None, dict[str, float]]:
-    """한 번 푼다. (status, w, 제약 슬랙) 을 돌려준다."""
+    """한 번 푼다. (status, w, 제약 슬랙) 을 돌려준다.
+
+    Args:
+        built: 만든 문제 묶음.
+        budget: 이번 시도의 MDD 예산.
+        solver: 솔버 이름.
+
+    Returns:
+        `(status, w, slacks)`. 최적이 아니면 `w` 는 None, 슬랙은 빈 dict.
+
+    Raises:
+        OptimizeError: 솔버가 내부 오류를 냈을 때.
+    """
     built.budget.value = budget
     try:
         built.prob.solve(solver=solver)
@@ -288,7 +411,21 @@ def _try_solve(
 
 
 def solve(p: Problem, *, relax: bool = True) -> Solution:
-    """풀고, 필요하면 C3 → C1 순으로 완화한다."""
+    """풀고, 필요하면 C3 → C1 순으로 완화한다.
+
+    시도 순서: 완화 없음 → C3 제외 → C3 제외 + `RELAX_BUDGETS` 예산. 실패한 시도는 경고
+    로그를 남긴다.
+
+    Args:
+        p: 최적화 입력.
+        relax: False 면 완화 없이 한 번만 푼다.
+
+    Returns:
+        첫 번째로 풀린 해.
+
+    Raises:
+        OptimizeError: 솔버가 없거나, 완화를 다 써도 infeasible 일 때.
+    """
     solver = _pick_solver()
     attempts: list[tuple[int, bool, float, tuple[str, ...]]] = [(0, True, p.mdd_budget, ())]
     if relax:
@@ -323,6 +460,22 @@ def _finish(
     *,
     with_c3: bool,
 ) -> Solution:
+    """푼 비중에서 진단(MDD 두 근사·구속 여부·C4·경계 제약·종목 허용 구간)을 계산해 해를 만든다.
+
+    Args:
+        p: 최적화 입력.
+        w: 푼 비중 벡터 (1e-9 미만은 0 으로 정리된 것).
+        status: 솔버 상태.
+        solver: 솔버 이름.
+        stage: 완화 단계.
+        relaxed: 완화한 제약 설명.
+        budget: 이 단계에서 쓴 MDD 예산.
+        slacks: 이름 붙은 제약의 슬랙 (0 근방이면 경계).
+        with_c3: C3 를 걸고 풀었는가 — 아니면 종목 상한은 None 이다.
+
+    Returns:
+        해와 진단.
+    """
     sigma_p = float(np.sqrt(max(float(w @ p.sigma @ w), 0.0)))
     mdd_vol = p.k * sigma_p
     has_l = p.has_loss

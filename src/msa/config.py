@@ -28,12 +28,29 @@ JOURNAL_DIRNAME = "journal"
 
 
 def _env_path(name: str, default: Path) -> Path:
+    """환경변수 경로를 읽는다. 없거나 공백뿐이면 기본값.
+
+    Args:
+        name: 환경변수 이름.
+        default: 변수가 비었을 때 쓸 경로.
+
+    Returns:
+        `~` 를 펼친 경로, 또는 `default`.
+    """
     raw = os.environ.get(name)
     return default if raw is None or raw.strip() == "" else Path(raw).expanduser()
 
 
 @dataclass(frozen=True)
 class Paths:
+    """데이터·산출물 경로 묶음. 하위 경로는 전부 속성으로 계산한다.
+
+    Attributes:
+        duckdb: Sharadar 적재 DuckDB 스토어 (`MSA_DUCKDB`, 읽기 전용).
+        sharadar_raw: 벤더 벌크 CSV 원본 디렉터리 (`MSA_SHARADAR_RAW`).
+        state: 산출물 루트 (`MSA_STATE`).
+    """
+
     duckdb: Path
     sharadar_raw: Path
     state: Path
@@ -47,18 +64,22 @@ class Paths:
 
     @property
     def scans(self) -> Path:
+        """L1 스캔 산출물 (`state/scans/<date>/`, `msa scan`)."""
         return self.state / "scans"
 
     @property
     def theses(self) -> Path:
+        """L3 논지 YAML (`state/theses/`, `msa research`)."""
         return self.state / "theses"
 
     @property
     def picks(self) -> Path:
+        """L4 종목 명단 산출물 (`state/picks/`, `msa picks`)."""
         return self.state / "picks"
 
     @property
     def portfolio(self) -> Path:
+        """L5 포트폴리오 산출물 (`state/portfolio/<date>/`, `msa portfolio`)."""
         return self.state / "portfolio"
 
     @property
@@ -68,6 +89,7 @@ class Paths:
 
     @property
     def checks(self) -> Path:
+        """운영 점검 산출물 (`state/checks/`, `msa check`)."""
         return self.state / "checks"
 
     @property
@@ -115,6 +137,7 @@ class Paths:
 
     @property
     def backtests_l1(self) -> Path:
+        """L1 백테스트 산출물 (`state/backtests/l1/`, `msa backtest l1`)."""
         return self.state / "backtests" / "l1"
 
     @property
@@ -130,10 +153,12 @@ class Paths:
 
     @property
     def calibration(self) -> Path:
+        """보정 기록 디렉터리 (`state/calibration/`)."""
         return self.state / "calibration"
 
     @property
     def physical(self) -> Path:
+        """외부 실물 참조 시계열 캐시 루트 (`state/physical/`)."""
         return self.state / "physical"
 
     @property
@@ -171,22 +196,27 @@ class Paths:
 
     @property
     def themes_yaml(self) -> Path:
+        """테마 유니버스 정의 (`state/themes.yaml`, `docs/01`)."""
         return self.state / "themes.yaml"
 
     @property
     def positions(self) -> Path:
+        """보유 포지션 원장 (`state/positions.yaml`)."""
         return self.state / "positions.yaml"
 
     @property
     def watchlist(self) -> Path:
+        """관찰 명단 (`state/watchlist.yaml`)."""
         return self.state / "watchlist.yaml"
 
     @property
     def rejections(self) -> Path:
+        """거절 기록 (`state/rejections.yaml`)."""
         return self.state / "rejections.yaml"
 
     @property
     def rejections_summary(self) -> Path:
+        """거절 기록 요약 리포트 (`state/rejections-summary.md`)."""
         return self.state / "rejections-summary.md"
 
     # ---- 저장소 루트 아래
@@ -201,6 +231,9 @@ def paths() -> Paths:
     """호출 시점의 환경변수를 읽는다 — 모듈 임포트 시점이 아니다.
 
     임포트 시점에 고정하면 테스트가 `monkeypatch.setenv` 로 경로를 갈아끼울 수 없다.
+
+    Returns:
+        `MSA_DUCKDB`·`MSA_SHARADAR_RAW`·`MSA_STATE` 를 반영한 `Paths`.
     """
     return Paths(
         duckdb=_env_path("MSA_DUCKDB", Path.home() / "data" / "us_micro.duckdb"),
@@ -215,6 +248,12 @@ def rel(path: Path | str) -> str:
     산출물(thesis·리포트)에 절대 경로를 남기지 않기 위한 것이다. 구분자는 OS 와 무관하게 `/` 다 —
     산출물은 커밋되고 다른 기계에서 읽히므로 Windows 의 `\\` 가 섞이면 안 된다(#19).
     `C:/x/y` 도 Windows 에서 유효한 경로다.
+
+    Args:
+        path: 줄일 경로.
+
+    Returns:
+        `/` 구분자 경로 문자열.
     """
     p = Path(path)
     try:
@@ -228,6 +267,14 @@ class MissingApiKey(MsaError, RuntimeError):
 
 
 def fred_api_key() -> str:
+    """`FRED_API_KEY` 환경변수를 읽는다.
+
+    Returns:
+        앞뒤 공백을 지운 키.
+
+    Raises:
+        MissingApiKey: 변수가 없거나 비었을 때.
+    """
     key = os.environ.get("FRED_API_KEY", "").strip()
     if not key:
         raise MissingApiKey(
