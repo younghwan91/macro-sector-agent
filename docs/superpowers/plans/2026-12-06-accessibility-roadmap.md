@@ -116,7 +116,7 @@ GitHub Actions 가 주 1회 무료 데이터로 스캔·명단을 돌려 GitHub 
 | 2026-12-06 | P0-1 | #14 | `msa doctor` |
 | 2026-12-06 | P0-2 | #15 | README "무엇이 있으면 무엇을 돌릴 수 있나" 표, `make` 없는 명령 |
 | 2026-12-06 | P0-3 | #16 | `CONTRIBUTING.md`, 이슈 양식 4종, 라벨 `data`·`design`, good first issue #17·#18·#19 |
-| 2026-12-06 | P1 | (이 PR) | `msa demo` — 합성 스토어(테마 6·종목 48)로 실제 일일 파이프라인. `STORE_SCHEMA`·`store_meta` 계약, 빈 ETF 요청 수정 |
+| 2026-12-06 | P1 | #20 | `msa demo` — 합성 스토어(테마 6·종목 48)로 실제 일일 파이프라인. `STORE_SCHEMA`·`store_meta` 계약, 빈 ETF 요청 수정 |
 
 P1 중 발견한 기존 문제 (이번 변경과 무관, main 에서도 같음): `make test-all` 의 `test_store_data.py` 2건이 실패한다 —
 NVDA 2024-06-06 조정 종가 기대값 120.793 vs 현재 스토어 120.654, 가격 없는 폐지 종목 허용 1 vs 실제 2(`EZT`·`TPTA`).
