@@ -999,3 +999,142 @@ def test_daily_scan_failure_is_recorded_without_a_digest(
 def test_daily_no_write_leaves_no_step_table(env: dict[str, Any]) -> None:
     D.run_daily(asof=ASOF1, top_k=2, write=False, readme=env["readme"], research=False)
     assert not (env["state"] / "runs").exists()
+
+
+# ---------------------------------------------------------------- 트리아지 뒤 블록 격리 (#34)
+
+#: 주입 지점 → (단계 이름, 그 실패 때문에 건너뛰어야 하는 뒤 블록, 실패를 적어야 하는 뒤 단계).
+#: 관문 체인(`sector`)은 앞 블록을 전부 읽고, 리스크는 트리아지 줄을 읽는다. 레짐·종목 노트는
+#: 트리아지의 **선택** 입력이라(없으면 계수 1.0 · J = J_theme) 트리아지는 돌되 그 사실을 적는다.
+_POST_TRIAGE_BLOCKS: dict[str, tuple[str, set[str], set[str]]] = {
+    "_balance_block": ("balance", {"sector"}, {"regime"}),
+    "_regime_block": ("regime", {"sector"}, {"triage"}),
+    "_stock_notes_block": ("stock_notes", set(), {"triage"}),
+    "build_triage_block": ("triage", {"risk", "sector"}, set()),
+    "_risk_block": ("risk", set(), set()),
+    "_scan_pools": ("scan_all", {"sector"}, set()),
+    "_sector_block": ("sector", set(), set()),
+}
+
+
+@pytest.mark.parametrize("fn", sorted(_POST_TRIAGE_BLOCKS))
+def test_post_triage_block_failure_is_isolated_and_reported(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, fn: str
+) -> None:
+    """#34 — 트리아지 뒤 블록 하나의 예외가 실행 전체를 죽이고 `daily-run.json` 도 안 남겼다."""
+    name, skipped, noted = _POST_TRIAGE_BLOCKS[fn]
+
+    def boom(*a: Any, **kw: Any) -> Any:
+        raise RuntimeError(f"주입된 실패 {fn}")
+
+    monkeypatch.setattr(D, fn, boom)
+    res = D.run_daily(asof=ASOF1, top_k=2, readme=env["readme"], research=False)
+    assert res.exit_code == 0
+
+    js = json.loads((env["state"] / "runs" / ASOF1 / "daily-run.json").read_text(encoding="utf-8"))
+    steps = {s["name"]: s for s in js["steps"]}
+    assert steps[name]["status"] == "failed", steps[name]
+    assert "주입된 실패" in steps[name]["reason"]
+    for dep in skipped:
+        assert steps[dep]["status"] == "skipped", (dep, steps.get(dep))
+        assert name in steps[dep]["reason"]
+    for dep in noted:
+        # 선택 입력이 실패한 뒤 블록은 돌되, 무엇 없이 계산했는지를 블록과 비고에 적는다
+        assert any(name in n and dep in n for n in js["notes"]), js["notes"]
+    # 뒤 단계가 끝까지 돌았다
+    assert steps["readme"]["status"] == "ok"
+
+    dj = json.loads((env["state"] / "daily" / ASOF1 / "digest.json").read_text(encoding="utf-8"))
+    # 조용한 빈 값이 아니라 **표시된** 빈 값 — 무엇이 왜 비었는지 다이제스트가 든다
+    assert "주입된 실패" in dj["failed_blocks"][name]
+    for dep in skipped:
+        assert name in dj["failed_blocks"][dep]
+        assert dj[dep]["failed"]
+    for dep in noted:
+        assert name in dj[dep]["inputs_failed"]
+    if name not in {"scan_all", "stock_notes"}:  # 이 둘은 테마·티커 지도라 `failed_blocks` 만
+        assert "주입된 실패" in dj[name]["failed"]
+    assert "주입된 실패" in res.digest_md
+
+
+def test_daily_without_block_failures_marks_none(env: dict[str, Any]) -> None:
+    """실패가 없어도 칸은 있다 — "안 읽었다" 와 "실패 0건" 은 다른 말이다."""
+    res = D.run_daily(asof=ASOF1, top_k=2, readme=env["readme"], research=False)
+    assert res.digest["failed_blocks"] == {}
+    assert [s.name for s in res.report.steps] == list(D.DAILY_STEPS)
+
+
+def test_triage_csv_failure_is_reported_and_csv_not_written(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*a: Any, **kw: Any) -> str:
+        raise ValueError("CSV 주입")
+
+    monkeypatch.setattr(D, "render_triage_csv", boom)
+    res = D.run_daily(asof=ASOF1, top_k=2, readme=env["readme"], research=False)
+    step = res.report.step("triage")
+    assert step is not None and step.status == "failed" and "CSV 주입" in step.reason
+    assert not (env["state"] / "daily" / ASOF1 / "triage.csv").exists()
+    assert "CSV 주입" in res.digest["failed_blocks"]["triage_csv"]
+    assert (env["state"] / "runs" / ASOF1 / "daily-run.json").exists()
+
+
+def test_digest_alert_failure_is_a_failed_send_step(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*a: Any, **kw: Any) -> Any:
+        raise RuntimeError("문구 위반 주입")
+
+    monkeypatch.setattr(D, "build_digest_alert", boom)
+    res = D.run_daily(asof=ASOF1, top_k=2, readme=env["readme"], research=False, send=True)
+    step = res.report.step("send")
+    assert step is not None and step.status == "failed" and "문구 위반 주입" in step.reason
+    assert res.telegram == "failed"
+    js = json.loads((env["state"] / "runs" / ASOF1 / "daily-run.json").read_text(encoding="utf-8"))
+    assert js["exit_code"] == 0
+    assert any(s["name"] == "send" and s["status"] == "failed" for s in js["steps"])
+
+
+def test_unexpected_exception_still_leaves_the_step_table(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """가드 밖에서 예외가 나도 `daily-run.json` 은 남는다 (`finally`). 예외는 삼키지 않는다."""
+
+    def boom(*a: Any, **kw: Any) -> None:
+        raise RuntimeError("예상 밖 예외")
+
+    monkeypatch.setattr(D, "_update_readme", boom)
+    with pytest.raises(RuntimeError, match="예상 밖 예외"):
+        D.run_daily(asof=ASOF1, top_k=2, readme=env["readme"], research=False)
+    js = json.loads((env["state"] / "runs" / ASOF1 / "daily-run.json").read_text(encoding="utf-8"))
+    assert js["stopped"] and js["exit_code"] == 1
+    assert "예상 밖 예외" in js["stopped_reason"]
+    assert {s["name"] for s in js["steps"]} >= set(D.DAILY_STEPS)
+
+
+def test_balance_block_reads_each_survey_once_and_counts_unreadable(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """두 번째 루프가 같은 파일을 가드 없이 다시 읽었다 — 그 사이 깨지면 실행 전체가 죽었다.
+    읽지 못한 조사는 조용히 버리지 않고 센다 (`CLAUDE.md` §2)."""
+    from msa.l35 import balance as balance_mod
+
+    root = paths().balance
+    root.mkdir(parents=True)
+    for th in ("t_a", "t_b"):
+        (root / f"{th}.balance.yaml").write_text("theme: x\n", encoding="utf-8")
+    calls: list[str] = []
+
+    def read(_root: Path, theme: str) -> dict[str, Any] | None:
+        calls.append(theme)
+        if theme == "t_b":
+            raise ValueError("손으로 고친 yaml")
+        return {"theme": theme, "balance": {"verdict": "tightening"}}
+
+    monkeypatch.setattr(balance_mod, "read", read)
+    monkeypatch.setattr(balance_mod, "summarize_theme", lambda doc, today=None: "요약")
+    block = D._balance_block({"judged": []})
+    assert calls == ["t_a", "t_b"]
+    assert block["surveyed"] == ["t_a"]
+    assert block["verdicts"] == {"t_a": "tightening"}
+    assert block["unreadable"] == {"t_b": "ValueError: 손으로 고친 yaml"}
