@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import functools
 import logging
-import os
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
@@ -26,6 +25,7 @@ from msa.config import REPO_ROOT, MissingApiKey, paths
 from msa.console import ensure_utf8_stdio
 from msa.dates import asof_or_today
 from msa.errors import MsaError
+from msa.settings import anthropic_key_present
 
 app = typer.Typer(
     add_completion=False,
@@ -945,9 +945,7 @@ def research(
         fixture_root=Path(fixtures) if fixtures else None,
         record_dir=Path(record) if record else None,
     )
-    if kind == "anthropic" and not (
-        os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")
-    ):
+    if kind == "anthropic" and not anthropic_key_present():
         typer.echo(
             "경고: ANTHROPIC_API_KEY 가 비어 있다 — SDK 가 `ant auth login` 프로필을 찾지 못하면 "
             "인증 오류가 난다. "

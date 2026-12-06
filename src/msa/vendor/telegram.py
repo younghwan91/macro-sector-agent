@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from types import TracebackType
@@ -28,10 +27,13 @@ from typing import Protocol
 
 import httpx
 
+from msa.settings import ENV_TELEGRAM_CHAT_ID, ENV_TELEGRAM_TOKEN, env_value
+
 logger = logging.getLogger(__name__)
 
-ENV_TOKEN = "MSA_TELEGRAM_TOKEN"
-ENV_CHAT_ID = "MSA_TELEGRAM_CHAT_ID"
+#: 이름은 `msa.settings` 에 있다. 기존 임포트 경로(테스트·호출자)를 지키는 별칭이다.
+ENV_TOKEN = ENV_TELEGRAM_TOKEN
+ENV_CHAT_ID = ENV_TELEGRAM_CHAT_ID
 
 
 @dataclass(frozen=True)
@@ -42,9 +44,9 @@ class TelegramConfig:
 
 def telegram_config() -> TelegramConfig | None:
     """환경변수 둘 다 있으면 설정, 하나라도 없으면 None (= not configured)."""
-    token = os.environ.get(ENV_TOKEN, "").strip()
-    chat = os.environ.get(ENV_CHAT_ID, "").strip()
-    if not token or not chat:
+    token = env_value(ENV_TOKEN)
+    chat = env_value(ENV_CHAT_ID)
+    if token is None or chat is None:
         return None
     return TelegramConfig(token=token, chat_id=chat)
 
