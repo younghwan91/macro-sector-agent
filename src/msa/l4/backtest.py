@@ -80,7 +80,7 @@ from typing import Any, cast
 import numpy as np
 import pandas as pd
 
-from msa.config import paths
+from msa.config import ENV_STATE, paths
 from msa.data.store import Store, StoreError, require_backtest_store
 from msa.fmt import num as _fmt
 from msa.io import code_fingerprint, dump_json, write_snapshot
@@ -443,7 +443,7 @@ def _worker_init(db_path: str, themes_path: str | None, state_dir: str) -> None:
         themes_path: 테마 YAML 경로. `None` 이면 기본 경로.
         state_dir: 이 워커의 `MSA_STATE` (캐시 경로가 여기서 나온다).
     """
-    os.environ["MSA_STATE"] = state_dir
+    os.environ[ENV_STATE] = state_dir
     store = Store(db_path)
     themes = load_themes(themes_path) if themes_path else load_themes()
     _W["store"] = store

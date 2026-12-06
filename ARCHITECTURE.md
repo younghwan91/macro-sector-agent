@@ -346,6 +346,12 @@ LLM 모델 배치(`msa.l3.providers`): 구독 경로 `SUBSCRIPTION_MODELS` = 전
 `src/` 와 `scripts/` 에서 `os.environ` · `environ.get` · `_env_path` 를 전부 찾은 결과다(`getenv` 사용처는 없다).
 경로 변수는 `msa.config.paths()` 가 **호출 시점에** 읽는다(테스트가 `monkeypatch.setenv` 로 갈아끼울 수 있게).
 
+**이름은 `src/msa/settings.py` 한 곳에 있다** (`ENV_*` 상수, 전체 목록 `ENV_NAMES` — `docs/29`). 아래 "읽는 곳"은
+그 상수와 `env_value()` 로 읽는다. 한 시점의 스냅샷이 필요하면 `msa.settings.load_settings()` 가 전부를
+타입 있는 `Settings` 로 돌려준다(비밀 필드는 `repr` 에 나오지 않는다). 경로·FRED 이름은 가장 아래 계층인
+`msa.config` 에 정의되고 `settings` 가 다시 내보낸다. 이 표와 `ENV_NAMES` 가 어긋나거나 `src/msa/` 에
+`os.environ.get("<이름>")` 리터럴이 다시 생기면 `tests/test_settings.py` 가 실패한다.
+
 | 이름 | 읽는 곳 | 기본값 | 필요한 명령 | 비밀 |
 |---|---|---|---|---|
 | `MSA_DUCKDB` | `src/msa/config.py` `paths()` | `~/data/us_micro.duckdb` | 스토어를 읽는 명령 전부 — `data status/audit` · `scan` · `picks` · `research`(`--no-store` 면 생략) · `check` · `run daily/weekly/monthly` · `backtest *` | 아니오 |

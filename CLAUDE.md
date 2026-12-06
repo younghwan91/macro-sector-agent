@@ -100,7 +100,7 @@ uv run msa <cmd> --help
 | 가치함정·L3 에이전트 | `docs/04-value-trap.md`, `docs/05-agent-research.md`, `docs/cases/`(few-shot) |
 | L4 종목 선정 | `docs/06-stock-selection.md`, `docs/14`·`docs/15`(사전 등록), `docs/backtest-l4.md` |
 | L5 포트·스탑 | `docs/07-portfolio.md` |
-| 데이터 계약 | `docs/08-data-contract.md` |
+| 데이터 계약·환경변수·JSON 산출물 타입 | `docs/08-data-contract.md`, `docs/29-typed-settings.md`(`msa.settings`·`msa.io_schemas`) |
 | 운영·저널·케이던스 | `docs/09-operations.md` |
 | 검증 관문(DSR·PBO) | `docs/10-validation.md` |
 | 상수의 근거 | `docs/24-basis-registry.md` |

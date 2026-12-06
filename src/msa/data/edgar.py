@@ -25,7 +25,6 @@
 
 from __future__ import annotations
 
-import os
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
@@ -36,6 +35,7 @@ from typing import Any, Literal
 import httpx
 
 from msa.errors import ProviderError, RefusedInput
+from msa.settings import ENV_SEC_USER_AGENT, env_value
 
 __all__ = [
     "FIELDS",
@@ -796,7 +796,8 @@ SEC_DATA_BASE = "https://data.sec.gov"
 #: 요청 간 최소 간격(초). SEC 상한은 초당 10건이다("Accessing EDGAR Data").
 #: 그 아래(초당 8건)로 둔다.
 SEC_MIN_INTERVAL_S = 0.125
-SEC_UA_ENV = "MSA_SEC_USER_AGENT"
+#: 이름은 `msa.settings` 에 있다. 기존 임포트 경로를 지키는 별칭이다.
+SEC_UA_ENV = ENV_SEC_USER_AGENT
 
 
 class SecUserAgentMissing(RefusedInput):
@@ -816,8 +817,8 @@ def sec_user_agent() -> str:
     Raises:
         SecUserAgentMissing: 값이 비었거나 연락 이메일(`@`)이 없을 때.
     """
-    ua = os.environ.get(SEC_UA_ENV, "").strip()
-    if not ua:
+    ua = env_value(SEC_UA_ENV)
+    if ua is None:
         raise SecUserAgentMissing(
             f"{SEC_UA_ENV} 가 없다. SEC 는 요청에 이름과 연락 이메일을 요구한다 — "
             f'예: export {SEC_UA_ENV}="Jane Doe jane@example.com" (docs/28 §3)'

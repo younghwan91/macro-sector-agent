@@ -10,11 +10,15 @@
 `state/` 아래의 하위 경로는 전부 `Paths` 의 속성이다 (`paths().scans`·`paths().themes_yaml`·…).
 계층 모듈이 `p.state / "scans"` 를 각자 만들면 디렉터리 이름이 한 곳에서 바뀔 때 조용히
 갈라진다 — 이름은 여기 한 번만 적는다. 값(디렉터리·파일 이름)은 바꾸지 않았다.
+
+환경변수 **이름** 전체의 목록과 타입 있는 스냅샷은 `msa.settings` 다(`docs/29`). 이 모듈은
+가장 아래 계층이라 `msa.settings` 를 임포트하지 않는다 — 방향은 settings → config 하나뿐이다.
 """
 
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,18 +30,42 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 #: 결정 저널 디렉터리 이름 (`<repo>/journal`, `CLAUDE.md` §6).
 JOURNAL_DIRNAME = "journal"
 
+#: 이 모듈이 읽는 환경변수 이름. 전체 목록은 `msa.settings.ENV_NAMES`.
+ENV_DUCKDB = "MSA_DUCKDB"
+ENV_SHARADAR_RAW = "MSA_SHARADAR_RAW"
+ENV_STATE = "MSA_STATE"
+ENV_FRED_API_KEY = "FRED_API_KEY"
 
-def _env_path(name: str, default: Path) -> Path:
+
+def env_value(name: str, environ: Mapping[str, str] | None = None) -> str | None:
+    """환경변수 하나를 **호출 시점에** 읽는다. 없거나 공백뿐이면 `None`, 있으면 앞뒤 공백을 걷는다.
+
+    `environ` 을 주지 않으면 `os.environ` 이다 — 테스트의 `monkeypatch.setenv` 가 그대로 보인다.
+
+    Args:
+        name: 환경변수 이름.
+        environ: 읽을 매핑. None 이면 `os.environ`.
+
+    Returns:
+        앞뒤 공백을 걷은 값, 또는 없거나 공백뿐이면 None.
+    """
+    env: Mapping[str, str] = os.environ if environ is None else environ
+    return env.get(name, "").strip() or None
+
+
+def _env_path(name: str, default: Path, environ: Mapping[str, str] | None = None) -> Path:
     """환경변수 경로를 읽는다. 없거나 공백뿐이면 기본값.
 
     Args:
         name: 환경변수 이름.
         default: 변수가 비었을 때 쓸 경로.
+        environ: 읽을 매핑. None 이면 `os.environ`.
 
     Returns:
         `~` 를 펼친 경로, 또는 `default`.
     """
-    raw = os.environ.get(name)
+    env: Mapping[str, str] = os.environ if environ is None else environ
+    raw = env.get(name)
     return default if raw is None or raw.strip() == "" else Path(raw).expanduser()
 
 
@@ -227,18 +255,22 @@ class Paths:
         return REPO_ROOT / JOURNAL_DIRNAME
 
 
-def paths() -> Paths:
+def paths(*, environ: Mapping[str, str] | None = None) -> Paths:
     """호출 시점의 환경변수를 읽는다 — 모듈 임포트 시점이 아니다.
 
     임포트 시점에 고정하면 테스트가 `monkeypatch.setenv` 로 경로를 갈아끼울 수 없다.
+    `environ` 은 `msa.settings.load_settings` 가 넘기는 매핑이다(기본 `os.environ`).
+
+    Args:
+        environ: 읽을 매핑. None 이면 `os.environ`.
 
     Returns:
         `MSA_DUCKDB`·`MSA_SHARADAR_RAW`·`MSA_STATE` 를 반영한 `Paths`.
     """
     return Paths(
-        duckdb=_env_path("MSA_DUCKDB", Path.home() / "data" / "us_micro.duckdb"),
-        sharadar_raw=_env_path("MSA_SHARADAR_RAW", Path.home() / "data" / "sharadar"),
-        state=_env_path("MSA_STATE", REPO_ROOT / "state"),
+        duckdb=_env_path(ENV_DUCKDB, Path.home() / "data" / "us_micro.duckdb", environ),
+        sharadar_raw=_env_path(ENV_SHARADAR_RAW, Path.home() / "data" / "sharadar", environ),
+        state=_env_path(ENV_STATE, REPO_ROOT / "state", environ),
     )
 
 
@@ -275,10 +307,10 @@ def fred_api_key() -> str:
     Raises:
         MissingApiKey: 변수가 없거나 비었을 때.
     """
-    key = os.environ.get("FRED_API_KEY", "").strip()
-    if not key:
+    key = env_value(ENV_FRED_API_KEY)
+    if key is None:
         raise MissingApiKey(
-            "FRED_API_KEY 가 비어 있다. https://fred.stlouisfed.org/docs/api/api_key.html "
+            f"{ENV_FRED_API_KEY} 가 비어 있다. https://fred.stlouisfed.org/docs/api/api_key.html "
             "에서 무료 키를 받아 환경변수로 넣어라. "
             "키가 없으면 L1 축 1 의 FRED 실물 참조·CPI 는 data_missing 으로 남는다."
         )

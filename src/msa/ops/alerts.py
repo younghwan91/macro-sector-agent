@@ -25,6 +25,7 @@ from typing import Any, Protocol
 
 from msa.errors import RefusedInput
 from msa.fmt import pct
+from msa.io_schemas import AlertJson
 from msa.status import DeliveryStatus
 from msa.vendor.telegram import TelegramConfig, TelegramNotifier, telegram_config
 
@@ -126,16 +127,22 @@ class Alert:
     facts: dict[str, Any] = field(default_factory=dict)
     text: str = ""  # format_alert 가 채운다
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self) -> AlertJson:
         """`alerts.json` 에 쓸 dict.
 
         Returns:
             필드 dict. `kind` 는 문자열, `date` 는 ISO 문자열로 바꾼다.
         """
-        d = asdict(self)
-        d["kind"] = str(self.kind)
-        d["date"] = self.date.isoformat()
-        return d
+        # `asdict` 는 `facts` 를 깊은 복사한다(안의 데이터클래스는 dict 로) — 그 동작을 지킨다.
+        facts: dict[str, Any] = asdict(self)["facts"]
+        return {
+            "kind": str(self.kind),
+            "date": self.date.isoformat(),
+            "theme": self.theme,
+            "ticker": self.ticker,
+            "facts": facts,
+            "text": self.text,
+        }
 
 
 def agent_prose(a: Alert) -> list[str]:

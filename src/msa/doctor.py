@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Literal
 
 from msa.config import paths
+from msa.settings import ENV_FRED_API_KEY, anthropic_key_present, env_value
 
 #: `prices` 가 오늘보다 이만큼 넘게 뒤처지면 `msa data status`·`msa doctor` 가 적재를 권한다.
 #: 거래일 기준 3일(주말+공휴일 한 번)이면 정상 범위다 — 그 이상은 적재를 건너뛴 것이다.
@@ -235,7 +236,7 @@ def _check_llm(which: Callable[[str], str | None]) -> Check:
     cli = which("claude")
     if cli:
         return Check("llm", label, "ok", f"claude CLI {cli} — 기본 제공자 claude_code")
-    if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
+    if anthropic_key_present():
         return Check(
             "llm",
             label,
@@ -259,8 +260,8 @@ def _check_fred() -> Check:
     Returns:
         설정됐으면 `ok`, 아니면 `missing`.
     """
-    label = "FRED_API_KEY"
-    if os.environ.get("FRED_API_KEY", "").strip():
+    label = ENV_FRED_API_KEY
+    if env_value(ENV_FRED_API_KEY) is not None:
         return Check("fred", label, "ok", "설정됨")
     return Check(
         "fred",
@@ -268,7 +269,7 @@ def _check_fred() -> Check:
         "missing",
         "없음 — L1 축 1 의 FRED 실물 참조·CPI 가 data_missing 으로 남는다",
         "무료 키: https://fred.stlouisfed.org/docs/api/api_key.html → "
-        + _set_env_hint("FRED_API_KEY"),
+        + _set_env_hint(ENV_FRED_API_KEY),
     )
 
 
