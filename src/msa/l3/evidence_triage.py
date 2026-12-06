@@ -119,7 +119,16 @@ VERDICTS: tuple[str, ...] = (OPEN_FIRST, LIKELY_ROUNDING, MINOR)
 
 @dataclass(frozen=True)
 class Triage:
-    """증거 한 건의 트리아지. `axes` 는 **코드가 채운다** — 에이전트가 지어낼 수 없다."""
+    """증거 한 건의 트리아지. `axes` 는 **코드가 채운다** — 에이전트가 지어낼 수 없다.
+
+    Attributes:
+        evidence_id: 논지 안의 증거 번호.
+        verdict: `open_first`·`likely_rounding`·`minor` 중 하나.
+        why: 분류 사유(짧은 산문).
+        look_for: 사람이 문서를 열고 찾을 것 한 문장.
+        axes: 이 증거가 떠받치는 축 이름(코드가 `axis_refs` 로 채운다).
+        fallback: 에이전트 없이 만든 것인가 (폴백). 리포트가 이 사실을 적는다.
+    """
 
     evidence_id: int
     verdict: str
@@ -131,6 +140,7 @@ class Triage:
 
     @property
     def first(self) -> bool:
+        """먼저 열 것(`open_first`)인지."""
         return self.verdict == OPEN_FIRST
 
 
@@ -169,6 +179,14 @@ def deterministic_order(
     `$340B`(진짜)를 **구분하지 못한다** — 둘 다 "1개 못 찾음" 이다. 그 구분이 에이전트를
     쓰는 이유이고, 이 함수는 에이전트가 실패했을 때 아무것도 못 내놓는 것보다 낫기 위해
     있다.
+
+    Args:
+        checks: 실사 결과. `partial` 만 쓴다.
+        axis_refs: 축 이름 → 그 축이 인용한 증거 번호.
+
+    Returns:
+        못 찾은 비율 내림차순(같으면 번호순) 트리아지. 비율이 0.5 이상이면 `open_first`,
+        아니면 `minor`. 전부 `fallback=True`.
     """
     ax = _axes_by_id(axis_refs)
     out: list[Triage] = []
@@ -193,10 +211,26 @@ def deterministic_order(
 
 
 def _missing_ratio(c: EvidenceCheck) -> float:
+    """검사한 숫자 중 못 찾은 비율.
+
+    Args:
+        c: 실사 결과.
+
+    Returns:
+        `len(missing) / len(wanted)`. 검사한 숫자가 없으면 0.0.
+    """
     return len(c.missing) / len(c.wanted) if c.wanted else 0.0
 
 
 def _axes_by_id(axis_refs: Mapping[str, tuple[int, ...]]) -> dict[int, tuple[str, ...]]:
+    """축 → 증거 번호 매핑을 증거 번호 → 축으로 뒤집는다.
+
+    Args:
+        axis_refs: 축 이름 → 그 축이 인용한 증거 번호.
+
+    Returns:
+        증거 번호 → 축 이름(정렬).
+    """
     out: dict[int, list[str]] = {}
     for axis, refs in axis_refs.items():
         for r in refs:
@@ -215,6 +249,15 @@ def triage_prompt(
     **`verified` 건은 넣지 않는다.** 에이전트가 통과한 증거를 뒤집을 수 있으면 안 된다.
     `unreachable`·`unsupported` 도 넣지 않는다 — 그것은 "못 읽었다" 이지 "틀렸다" 가 아니고,
     사람이 열어도 같은 이유로 막힌다.
+
+    Args:
+        theme: 테마 id.
+        checks: 실사 결과. `partial` 만 넣는다.
+        evidence: thesis 의 증거 목록. claim 본문(앞 600자)을 옮긴다.
+        axis_refs: 축 이름 → 그 축이 인용한 증거 번호.
+
+    Returns:
+        `(system, user)` 프롬프트. `partial` 이 없으면 `None`.
     """
     by_id = {int(e.get("id", -1)): e for e in evidence}
     ax = _axes_by_id(axis_refs)
@@ -270,7 +313,18 @@ def triage_prompt(
 def parse_triage(
     payload: Mapping[str, Any], axis_refs: Mapping[str, tuple[int, ...]]
 ) -> tuple[Triage, ...]:
-    """에이전트 응답 → `Triage`. **축은 코드가 덮어쓴다** (에이전트 값을 믿지 않는다)."""
+    """에이전트 응답 → `Triage`. **축은 코드가 덮어쓴다** (에이전트 값을 믿지 않는다).
+
+    번호·판정을 읽을 수 없거나 판정이 `VERDICTS` 밖인 항목은 건너뛴다. 같은 증거에 판정이
+    둘 오면 같은 판정은 합치고, 다른 판정은 무거운 쪽을 남기며 `why` 에 흔들렸다고 적는다.
+
+    Args:
+        payload: 에이전트 응답 JSON(`items` 목록).
+        axis_refs: 축 이름 → 그 축이 인용한 증거 번호.
+
+    Returns:
+        증거 번호별 트리아지(처음 나온 순서).
+    """
     ax = _axes_by_id(axis_refs)
     seen: dict[int, Triage] = {}
     for it in payload.get("items") or []:
@@ -319,6 +373,14 @@ def parse_triage(
 
 
 def _weight(t: Triage) -> int:
+    """판정의 무게 — 흔들렸을 때 남길 쪽을 고른다.
+
+    Args:
+        t: 트리아지.
+
+    Returns:
+        `open_first` 2 · `minor` 1 · `likely_rounding`(및 그 밖) 0.
+    """
     return {OPEN_FIRST: 2, MINOR: 1, LIKELY_ROUNDING: 0}.get(t.verdict, 0)
 
 
@@ -332,6 +394,14 @@ def render_triage(
 
     `urls` 를 주면 각 항목 **바로 아래**에 찍는다. 목록 끝에 몰아 찍으면 "나머지 N건" 줄
     아래 붙어 그것들의 URL 처럼 보인다 (2026-08-29 실측).
+
+    Args:
+        items: 트리아지 항목.
+        total_partial: 숫자를 못 찾은 증거 총수(먼저 열 것이 없을 때 문장에 쓴다).
+        urls: 증거 번호 → URL.
+
+    Returns:
+        리포트 줄. 항목이 없으면 빈 목록. 폴백이 섞였으면 "기계 순서" 라고 적는다.
     """
     if not items:
         return []
@@ -393,6 +463,18 @@ def run_triage(
 
     이 함수는 **판정을 바꾸지 않는다.** 편입 가능 여부·게이트·확신도를 만지지 않고,
     사람이 볼 순서만 정한다.
+
+    Args:
+        theme: 테마 id.
+        checks: 실사 결과.
+        evidence: thesis 의 증거 목록.
+        axis_refs: 축 이름 → 그 축이 인용한 증거 번호.
+        provider: 제공자 이름 또는 객체.
+        model: 크레딧 경로의 모델 ID.
+
+    Returns:
+        `(항목, 사유)`. `partial` 이 없으면 `((), "")`. 제공자 오류·스키마 위반·빈 목록은
+        예외를 던지지 않고 결정론 순서와 사유로 돌려준다.
     """
     p = triage_prompt(theme, checks, evidence, axis_refs)
     if p is None:
@@ -434,7 +516,18 @@ def _run_triage_api(
     user: str,
     model: str,
 ) -> tuple[tuple[Triage, ...], str]:
-    """크레딧 경로 (`provider="anthropic"`) — haiku 만, 구조화 출력."""
+    """크레딧 경로 (`provider="anthropic"`) — haiku 만, 구조화 출력.
+
+    Args:
+        checks: 실사 결과(폴백 순서에 쓴다).
+        axis_refs: 축 이름 → 그 축이 인용한 증거 번호.
+        system: 시스템 프롬프트.
+        user: 사용자 프롬프트.
+        model: 모델 ID. `API_CREDIT_ALLOWED_MODELS` 밖이면 부르지 않고 폴백한다.
+
+    Returns:
+        `(항목, 사유)`. 성공하면 사유는 빈 문자열, 실패하면 결정론 순서와 사유.
+    """
     from msa.l3.providers import API_CREDIT_ALLOWED_MODELS
 
     if model not in API_CREDIT_ALLOWED_MODELS:

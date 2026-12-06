@@ -84,7 +84,15 @@ DEFAULT_TIMEOUT_S = 900
 
 
 def _child_env(*, use_api_key: bool) -> dict[str, str]:
-    """하위 `claude` 프로세스의 환경. 기본은 API 키를 **지운다** (모듈 docstring 참조)."""
+    """하위 `claude` 프로세스의 환경. 기본은 API 키를 **지운다** (모듈 docstring 참조).
+
+    Args:
+        use_api_key: 참이면 현재 환경을 그대로 넘긴다(크레딧 경로). 거짓이면
+            `ANTHROPIC_API_KEY`·`ANTHROPIC_AUTH_TOKEN` 을 뺀다.
+
+    Returns:
+        `os.environ` 의 사본.
+    """
     env = dict(os.environ)
     if not use_api_key:
         for k in ANTHROPIC_KEY_ENVS:
@@ -93,6 +101,14 @@ def _child_env(*, use_api_key: bool) -> dict[str, str]:
 
 
 def _schema_instruction(schema: dict[str, Any] | None) -> str:
+    """프롬프트 끝에 붙일 출력 규칙. CLI 에 구조화 출력이 없어 스키마를 글로 준다.
+
+    Args:
+        schema: 응답 JSON Schema. `None` 이면 "JSON 객체 하나만" 규칙만 붙인다.
+
+    Returns:
+        구분선으로 시작하는 출력 규칙 문단. 스키마가 있으면 JSON 코드펜스로 싣는다.
+    """
     if schema is None:
         return (
             "\n\n---\n출력 규칙: **JSON 객체 하나만** 출력한다. 앞뒤 설명·머리말·"
@@ -106,6 +122,14 @@ def _schema_instruction(schema: dict[str, Any] | None) -> str:
 
 
 def _search_instruction(budget: int) -> str:
+    """검색 예산과 출처 날짜 규칙을 알리는 문단. CLI 에 `max_uses` 가 없어 글로 알린다.
+
+    Args:
+        budget: 이 역할에 남은 WebSearch 횟수.
+
+    Returns:
+        프롬프트 끝에 붙일 문단.
+    """
     return (
         f"\n\n검색 예산: 이 역할에서 WebSearch 를 최대 {budget} 회까지 쓴다. "
         "각 근거에는 출처 URL 과 **그 문서의 발행일**을 적는다 — 검색한 날짜가 아니다. "
@@ -114,7 +138,14 @@ def _search_instruction(budget: int) -> str:
 
 
 def _flatten(request: CompletionRequest) -> str:
-    """messages 를 하나의 프롬프트 본문으로. CLI 는 단일 프롬프트만 받는다."""
+    """messages 를 하나의 프롬프트 본문으로. CLI 는 단일 프롬프트만 받는다.
+
+    Args:
+        request: 완성 요청. 문자열이 아닌 `content` 는 JSON 으로 직렬화한다.
+
+    Returns:
+        메시지를 빈 줄로 이은 본문. `user` 가 아닌 메시지에는 `[role]` 머리를 붙인다.
+    """
     parts: list[str] = []
     for m in request.messages:
         c = m.get("content")
@@ -125,7 +156,15 @@ def _flatten(request: CompletionRequest) -> str:
 
 
 def _missing_required(obj: dict[str, Any], schema: dict[str, Any] | None) -> list[str]:
-    """최상위 `required` 만 본다. 깊은 검증은 roles/schema 가 이미 하고 있다."""
+    """최상위 `required` 만 본다. 깊은 검증은 roles/schema 가 이미 하고 있다.
+
+    Args:
+        obj: 파싱한 응답 객체.
+        schema: 응답 JSON Schema. 비거나 `None` 이면 검사하지 않는다.
+
+    Returns:
+        `obj` 에 없는 최상위 필수 키 목록(스키마 순서). 다 있으면 빈 목록.
+    """
     if not schema:
         return []
     req = schema.get("required") or []
@@ -134,7 +173,19 @@ def _missing_required(obj: dict[str, Any], schema: dict[str, Any] | None) -> lis
 
 @dataclass
 class _Envelope:
-    """`--output-format json` 봉투에서 우리가 쓰는 것만."""
+    """`--output-format json` 봉투에서 우리가 쓰는 것만.
+
+    Attributes:
+        result: 모델의 최종 텍스트 응답.
+        input_tokens: 입력 토큰 수. 캐시 생성·읽기 토큰을 포함한다.
+        output_tokens: 출력 토큰 수.
+        searches: 서버 도구 WebSearch 호출 수.
+        model: `modelUsage` 의 첫 모델 이름. 없으면 `"claude-code"`.
+        notional_usd: 봉투의 `total_cost_usd`. 구독으로 돌아도 나오는 명목값이다.
+        is_error: CLI 가 오류를 보고했는지.
+        stop_reason: 정지 사유(`max_tokens` 등). 없으면 `None`.
+        denials: 도구 권한 거부 목록(`permission_denials`).
+    """
 
     result: str
     input_tokens: int
@@ -148,6 +199,17 @@ class _Envelope:
 
     @classmethod
     def parse(cls, raw: str) -> _Envelope:
+        """CLI stdout 에서 첫 `{` 부터를 JSON 봉투로 읽는다.
+
+        Args:
+            raw: `claude -p --output-format json` 의 stdout.
+
+        Returns:
+            필요한 칸만 뽑은 봉투.
+
+        Raises:
+            ProviderError: `{` 가 없거나 JSON 으로 읽을 수 없을 때.
+        """
         i = raw.find("{")
         if i < 0:
             raise ProviderError(f"claude CLI 가 JSON 봉투를 내지 않았다: {raw[:300]!r}")
@@ -192,6 +254,25 @@ class ClaudeCodeProvider:
         record_dir: Path | None = None,
         theme_id: str = "",
     ) -> None:
+        """모델·예산·실행 설정을 정하고 `claude` 실행 파일이 있는지 확인한다.
+
+        Args:
+            models: 역할별 모델 설정. `None` 이면 크레딧 경로는 `HAIKU_ONLY`, 구독
+                경로는 `SUBSCRIPTION_MODELS`(환경변수 `MSA_L3_MODEL_TOP`·
+                `MSA_L3_MODEL_STANDARD` 가 있으면 그것)를 쓴다.
+            budget: 역할별 검색 예산. `None` 이면 기본 `SearchBudget()`.
+            binary: CLI 실행 파일 이름 또는 경로.
+            timeout_s: 호출 한 번의 제한 시간(초).
+            max_retries: 스키마를 못 맞췄을 때 다시 부르는 횟수.
+            use_api_key: 참이면 API 키를 하위 프로세스에 넘긴다(크레딧 경로).
+            cwd: 하위 프로세스 작업 디렉터리. `None` 이면 임시 중립 디렉터리를 만든다.
+            record_dir: 주어지고 `theme_id` 도 있으면 성공한 역할 산출을 픽스처로 녹화한다.
+            theme_id: 녹화 경로에 쓸 테마 id.
+
+        Raises:
+            ProviderError: `binary` 를 PATH 에서 찾지 못했을 때, 또는 크레딧 경로에서
+                `enforce_api_credit_models` 가 모델을 거부했을 때.
+        """
         # `use_api_key=True` 는 크레딧 경로다 — 그러면 haiku 만 허용된다 (2026-08-25 지시).
         # 기본(구독)에서는 제한이 없다: 크레딧이 나가지 않으므로 bear·referee 가 상위 모델을 쓴다.
         if models is not None:
@@ -249,6 +330,10 @@ class ClaudeCodeProvider:
         만들고, 아무도 자동으로 지우지 않는다. 정리는 `atexit` 이 최선 노력으로 하고
         실패해도 무시한다 — 빈 디렉터리 하나가 `/tmp` 에 남는 것은 판별을 잃는 것보다
         훨씬 싸다.
+
+        Returns:
+            생성자에 준 `cwd`, 없으면 처음 부를 때 만든 `msa-l3-*` 임시 디렉터리.
+            사라졌으면 다시 만들어 돌려준다.
         """
         d = self._cwd
         if d is None:
@@ -262,6 +347,16 @@ class ClaudeCodeProvider:
         return d
 
     def _argv(self, request: CompletionRequest, prompt: str) -> list[str]:
+        """`claude` 하위 프로세스의 인자 목록을 만든다.
+
+        Args:
+            request: 완성 요청. 역할이 모델·effort 를, `system` 이 추가 시스템 프롬프트를,
+                `allow_search` 가 검색 도구 허용 여부를 정한다.
+            prompt: `-p` 로 넘길 프롬프트 본문.
+
+        Returns:
+            실행 파일부터 시작하는 argv. 세션 기록은 남기지 않게 한다.
+        """
         argv = [
             self.binary,
             "-p",
@@ -286,6 +381,20 @@ class ClaudeCodeProvider:
         return argv
 
     def _run_once(self, request: CompletionRequest, prompt: str) -> _Envelope:
+        """CLI 를 한 번 부르고 봉투를 읽는다. 도구 권한 거부는 경고로 남긴다.
+
+        Args:
+            request: 완성 요청.
+            prompt: 이번 시도의 프롬프트 본문.
+
+        Returns:
+            읽은 봉투.
+
+        Raises:
+            ProviderError: 제한 시간 초과, 0 이 아닌 종료코드에 stdout 이 빈 경우,
+                봉투를 읽지 못한 경우, CLI 가 오류를 보고한 경우, 응답이 `max_tokens`
+                에서 잘린 경우.
+        """
         argv = self._argv(request, prompt)
         try:
             proc = subprocess.run(
@@ -322,6 +431,22 @@ class ClaudeCodeProvider:
         return env
 
     def complete(self, request: CompletionRequest) -> CompletionResult:
+        """요청을 CLI 로 돌려 최상위 `required` 를 만족하는 JSON 객체를 받는다.
+
+        실패하면 거부 사유를 프롬프트에 덧붙여 `max_retries` 번까지 다시 부른다. 토큰·검색
+        수는 시도마다 누적하고, 검색 예산을 넘으면 경고로 남긴다(잘라 내지는 않는다).
+        명목 비용은 `self.notional_usd` 에 더한다.
+
+        Args:
+            request: 완성 요청.
+
+        Returns:
+            JSON 직렬화한 응답 객체와 누적 사용량. 녹화가 켜져 있으면 픽스처도 남긴다.
+
+        Raises:
+            ProviderError: CLI 실행이 실패했거나, 모든 시도 후에도 스키마를 만족하는
+                JSON 객체를 받지 못했을 때.
+        """
         base = _flatten(request) + _schema_instruction(request.json_schema)
         if request.allow_search:
             base += _search_instruction(self.budget.remaining(request.role))
@@ -378,7 +503,16 @@ class ClaudeCodeProvider:
     # ------------------------------------------------------------ 녹화
 
     def _record(self, role: str, obj: dict[str, Any], env: _Envelope, usage: Usage) -> None:
-        """성공한 역할 산출을 픽스처로 남긴다 — 같은 라운드를 $0·오프라인으로 재현하려고."""
+        """성공한 역할 산출을 픽스처로 남긴다 — 같은 라운드를 $0·오프라인으로 재현하려고.
+
+        `record_dir` 나 `theme_id` 가 없으면 아무것도 하지 않는다.
+
+        Args:
+            role: 역할 이름. 파일 이름이 된다(`<record_dir>/<theme_id>/<role>.json`).
+            obj: 파싱한 응답 객체.
+            env: 마지막 시도의 봉투. 모델 이름과 명목 비용을 싣는다.
+            usage: 시도 전체의 누적 사용량.
+        """
         if self.record_dir is None or not self.theme_id:
             return
         d = Path(self.record_dir) / self.theme_id

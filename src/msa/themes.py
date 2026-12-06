@@ -69,6 +69,16 @@ class ThemeSpecError(RefusedInput, ValueError):
 
 @dataclass(frozen=True)
 class PhysicalRef:
+    """축 1 실물 참조 선언 (`themes.yaml` 의 `physical_ref`).
+
+    Attributes:
+        source: 데이터 출처 — `etf`·`fred`·`manual`.
+        symbol: 출처 안의 심볼.
+        kind: 참조가 무엇인지 — `price`(가격지수)·`volume`(실물 물량)·`nominal`(달러 매출,
+            CPI 로 실질화).
+        verify: 사람이 아직 확인하지 않은 참조인지 표시 (`themes.yaml` 의 `verify`).
+    """
+
     source: str  # etf | fred | manual
     symbol: str
     kind: str  # price | volume | nominal
@@ -77,6 +87,24 @@ class PhysicalRef:
 
 @dataclass(frozen=True)
 class Theme:
+    """테마 버킷 하나의 정의 (`themes.yaml` 레코드 한 개).
+
+    Attributes:
+        id: 테마 id.
+        name_ko: 한국어 이름. 없으면 id.
+        parent_sector: 상위 섹터 이름.
+        cycle_class: 사이클 클래스 (`CYCLE_CLASSES` 중 하나).
+        industry_match: 이 버킷에 배정하는 industry 라벨.
+        include_tickers: 라벨과 무관하게 배정하는 티커 (대문자).
+        exclude_tickers: 라벨 매칭에서 빼는 티커 (대문자).
+        etf_proxy: 주 ETF 프록시 (대문자). 없으면 None.
+        etf_proxy_alt: 대안 ETF 프록시 — 선언된 순서.
+        physical_ref: 축 1 실물 참조. 없으면 None (축 1 미선언).
+        correlation_cluster: 상관 군집 이름. 없으면 None.
+        min_constituents: 스캔에 필요한 최소 구성원 수.
+        notes: 자유 메모.
+    """
+
     id: str
     name_ko: str
     parent_sector: str
@@ -115,23 +143,54 @@ class Theme:
 
 @dataclass(frozen=True)
 class ThemeSet:
+    """로드·검증을 마친 테마 정의 전체.
+
+    Attributes:
+        themes: 테마들 (`themes.yaml` 순서).
+        schema_version: `themes.yaml` 의 `schema_version` (없으면 1).
+        defaults: `themes.yaml` 의 `defaults` 매핑.
+    """
+
     themes: tuple[Theme, ...]
     schema_version: int
     defaults: Mapping[str, Any] = field(default_factory=dict)
 
     def __len__(self) -> int:
+        """테마 수."""
         return len(self.themes)
 
     def __iter__(self):  # type: ignore[no-untyped-def]
+        """테마를 정의 순서대로 돈다."""
         return iter(self.themes)
 
     def by_id(self) -> dict[str, Theme]:
+        """id → 테마 사전.
+
+        Returns:
+            테마 id 를 키로 하는 dict.
+        """
         return {t.id: t for t in self.themes}
 
     def ids(self) -> list[str]:
+        """테마 id 목록.
+
+        Returns:
+            정의 순서의 id 목록.
+        """
         return [t.id for t in self.themes]
 
     def get(self, theme_id: str) -> Theme:
+        """id 로 테마 하나를 찾는다.
+
+        Args:
+            theme_id: 테마 id.
+
+        Returns:
+            그 테마.
+
+        Raises:
+            KeyError: 모르는 id 일 때.
+        """
         try:
             return self.by_id()[theme_id]
         except KeyError:
@@ -139,6 +198,19 @@ class ThemeSet:
 
 
 def _parse_physical_ref(raw: Any, theme_id: str) -> PhysicalRef | None:
+    """`physical_ref` 원본 값을 검증해 `PhysicalRef` 로 만든다.
+
+    Args:
+        raw: YAML 의 `physical_ref` 값 (매핑 또는 null).
+        theme_id: 오류 문구에 쓸 테마 id.
+
+    Returns:
+        `PhysicalRef`, `raw` 가 None 이면 None.
+
+    Raises:
+        ThemeSpecError: 매핑이 아니거나, `source`·`kind` 가 허용값 밖이거나, `symbol` 이
+            비었을 때. `kind` 는 추정하지 않는다.
+    """
     if raw is None:
         return None
     if not isinstance(raw, Mapping):
@@ -162,6 +234,19 @@ def _parse_physical_ref(raw: Any, theme_id: str) -> PhysicalRef | None:
 
 
 def _parse_theme(raw: Mapping[str, Any], defaults: Mapping[str, Any]) -> Theme:
+    """테마 레코드 하나를 검증해 `Theme` 로 만든다. 티커는 대문자로 맞춘다.
+
+    Args:
+        raw: `themes.yaml` 의 테마 레코드.
+        defaults: `themes.yaml` 의 `defaults` (`min_constituents` 기본값, 없으면 5).
+
+    Returns:
+        검증한 테마.
+
+    Raises:
+        ThemeSpecError: id 가 없거나, `cycle_class` 가 허용값 밖이거나,
+            `industry_match`·`include_tickers` 가 둘 다 비었거나, `physical_ref` 가 틀렸을 때.
+    """
     tid = raw.get("id")
     if not tid or not isinstance(tid, str):
         raise ThemeSpecError(f"id 가 없는 테마 레코드: {raw!r}")
@@ -197,6 +282,16 @@ def load_themes(path: Path | str | None = None) -> ThemeSet:
     """`state/themes.yaml` 을 읽고 스키마를 검증한다.
 
     검증 실패는 예외다 — 잘못된 정의로 스캔이 도는 것보다 낫다.
+
+    Args:
+        path: 테마 정의 파일. None 이면 `paths().themes_yaml`.
+
+    Returns:
+        검증한 테마 정의 전체.
+
+    Raises:
+        ThemeSpecError: 파일이 없거나, 최상위 `themes` 키가 없거나, 레코드가 스키마를 어기거나,
+            테마 id·industry 라벨·include 티커가 두 번 나올 때.
     """
     p = Path(path) if path is not None else paths().themes_yaml
     if not p.exists():
@@ -217,7 +312,16 @@ def load_themes(path: Path | str | None = None) -> ThemeSet:
 
 
 def _assert_unique_owner(themes: Iterable[Theme], attr: str, subject: str) -> None:
-    """`attr`(튜플 필드)의 값이 두 테마에 나타나면 `ThemeSpecError`. `subject` 는 `{key}` 문구."""
+    """`attr`(튜플 필드)의 값이 두 테마에 나타나면 `ThemeSpecError`. `subject` 는 `{key}` 문구.
+
+    Args:
+        themes: 검사할 테마들.
+        attr: 튜플 필드 이름 (`industry_match`·`include_tickers`).
+        subject: 오류 문구 앞부분. `{key}` 자리에 겹친 값이 들어간다.
+
+    Raises:
+        ThemeSpecError: 같은 값이 두 테마에 있을 때.
+    """
     owner: dict[str, str] = {}
     for t in themes:
         for key in getattr(t, attr):
@@ -233,7 +337,16 @@ def _assert_unique_owner(themes: Iterable[Theme], attr: str, subject: str) -> No
 
 @dataclass(frozen=True)
 class Membership:
-    """티커 → 테마 배정 결과. **몇 개가 왜 빠졌는지**를 함께 돌려준다 (`CLAUDE.md` §2)."""
+    """티커 → 테마 배정 결과. **몇 개가 왜 빠졌는지**를 함께 돌려준다 (`CLAUDE.md` §2).
+
+    Attributes:
+        frame: 배정된 행 (`ticker`·`theme`·`industry`·`is_delisted`·`category`).
+        total_universe: 구성원 가능 category 안의 티커 수.
+        unassigned: 유니버스 안에서 어느 버킷에도 배정되지 않은 수 (Shell 제외분 빼고).
+        excluded_shell: Shell 라벨이라 배정하지 않은 수.
+        excluded_non_member_category: 구성원 불가 category → 티커 수.
+        meta: 배정에 쓴 `tickers` 메타 원본.
+    """
 
     frame: pd.DataFrame  # columns: ticker, theme, industry, is_delisted, category
     total_universe: int
@@ -244,13 +357,30 @@ class Membership:
     meta: pd.DataFrame = field(default_factory=pd.DataFrame, repr=False, compare=False)
 
     def members(self, theme_id: str) -> list[str]:
+        """테마 하나의 구성원 티커.
+
+        Args:
+            theme_id: 테마 id.
+
+        Returns:
+            배정 프레임 순서의 티커 목록. 모르는 id 면 빈 목록.
+        """
         return self.frame.loc[self.frame["theme"] == theme_id, "ticker"].tolist()
 
     def by_theme(self) -> dict[str, list[str]]:
+        """테마 → 구성원 티커 사전 (테마 id 정렬).
+
+        Returns:
+            구성원이 하나 이상인 테마만 담은 dict.
+        """
         return {str(k): v["ticker"].tolist() for k, v in self.frame.groupby("theme", sort=True)}
 
     def counts(self) -> pd.DataFrame:
-        """테마별 n_total · n_live · n_delisted (index theme)."""
+        """테마별 n_total · n_live · n_delisted (index theme).
+
+        Returns:
+            테마 인덱스 프레임. `is_delisted != "Y"` 를 살아 있는 종목으로 센다.
+        """
         by_theme = self.frame["theme"]
         out = pd.DataFrame(
             {
@@ -262,6 +392,11 @@ class Membership:
         return out
 
     def report(self) -> str:
+        """배정 결과 한 줄 요약 — 유니버스·배정·미배정·Shell 제외·구성원 불가 category 수.
+
+        Returns:
+            로그·리포트용 문자열.
+        """
         return (
             f"유니버스 {self.total_universe:,} → 배정 {len(self.frame):,} · "
             f"미배정 {self.unassigned:,} · Shell 제외 {self.excluded_shell:,} · "
@@ -275,7 +410,22 @@ def assign_members(
     *,
     member_categories: Sequence[str] = MEMBER_CATEGORIES,
 ) -> Membership:
-    """`tickers` 메타(ticker, category, industry, is_delisted)에 배정 규칙을 적용한다. 순수 함수."""
+    """`tickers` 메타(ticker, category, industry, is_delisted)에 배정 규칙을 적용한다. 순수 함수.
+
+    규칙 순서는 모듈 머리말 0~4 그대로다. `is_delisted` 열이 없으면 전부 상장 중(`"N"`)으로
+    본다. 결과 요약을 INFO 로그로 남긴다.
+
+    Args:
+        themes: 테마 정의.
+        meta: `tickers` 메타 프레임.
+        member_categories: 구성원이 될 수 있는 category.
+
+    Returns:
+        배정 결과와 제외 집계.
+
+    Raises:
+        KeyError: `meta` 에 `ticker`·`category`·`industry` 열이 없을 때.
+    """
     need = {"ticker", "category", "industry"}
     missing = need - set(meta.columns)
     if missing:
@@ -334,6 +484,14 @@ def membership_from_store(
 
     읽은 메타는 `Membership.meta` 로 함께 돌려준다 (이름·섹터·미분류 시총 계산용).
     `min_rows` 기본은 스토어의 하한 (`Store.tickers_min_rows` — 선언이 없으면 Sharadar 기준 10,000).
+
+    Args:
+        store: 열린 스토어.
+        themes: 테마 정의.
+        min_rows: `tickers` 메타 최소 행 수. None 이면 스토어의 하한.
+
+    Returns:
+        배정 결과.
     """
     floor = store.tickers_min_rows() if min_rows is None else min_rows
     return assign_members(themes, store.tickers_meta(min_rows=floor))

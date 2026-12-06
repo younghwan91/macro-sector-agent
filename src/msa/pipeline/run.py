@@ -123,7 +123,16 @@ class RunError(ValueError):
 
 @dataclass
 class StepResult:
-    """한 단계의 결과 한 줄 — 무엇이 됐고(또는 왜 안 됐고) 무엇을 썼는가."""
+    """한 단계의 결과 한 줄 — 무엇이 됐고(또는 왜 안 됐고) 무엇을 썼는가.
+
+    Attributes:
+        name: 단계 이름 (`MONTHLY_STEPS`·`WEEKLY_STEPS` 등의 원소).
+        status: 단계 상태. `STATUSES` 중 하나여야 한다.
+        reason: 리포트 표의 사유 칸. 비어 있으면 `—` 로 찍힌다.
+        outputs: 이 단계가 쓴 산출물 경로 (저장소 기준 상대 경로 문자열).
+        seconds: 단계 소요 시간 (초).
+        details: JSON 에 실을 부가 정보. `text` 키가 있으면 리포트에 절로 붙는다.
+    """
 
     name: str
     status: str  # STATUSES
@@ -133,6 +142,11 @@ class StepResult:
     details: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        """상태 값을 검사한다.
+
+        Raises:
+            RunError: `status` 가 `STATUSES` 에 없을 때.
+        """
         if self.status not in STATUSES:
             raise RunError(f"status ∈ {STATUSES}: {self.status!r}")
 
@@ -140,7 +154,22 @@ class StepResult:
 @dataclass
 class RunReport:
     """한 번의 실행 — 단계 목록 + 사람 몫 TODO + 비고. `render()` 가 마크다운, `as_dict()` 가
-    `<cadence>-run.json` (`run_json_name`)."""
+    `<cadence>-run.json` (`run_json_name`).
+
+    Attributes:
+        cadence: 케이던스 이름 (`monthly` · `weekly` · `daily`).
+        asof: 실행 기준일 (`YYYY-MM-DD` 문자열).
+        started_at: 실행 시작 시각 (초 단위 ISO 문자열).
+        write: `state/` 에 쓰는 실행인가. `False` 면 샌드박스 실행이다.
+        state_root: 이번 실행의 산출물 루트 경로 (state/ 또는 샌드박스).
+        params: 실행 인자 기록.
+        steps: 단계 결과 목록 (실행 순서).
+        human_todo: 사람이 할 일 목록.
+        notes: 비고 목록.
+        stopped: 경성 실패로 중단됐는가 (종료 코드 1).
+        stopped_reason: 중단 사유.
+        out_dir: 리포트를 쓴 디렉터리. 샌드박스 실행이거나 아직 안 썼으면 `None`.
+    """
 
     cadence: str  # monthly | weekly | daily
     asof: str
@@ -156,23 +185,51 @@ class RunReport:
     out_dir: str | None = None
 
     def step(self, name: str) -> StepResult | None:
+        """이름으로 단계 결과를 찾는다.
+
+        Args:
+            name: 단계 이름.
+
+        Returns:
+            같은 이름의 첫 단계 결과. 없으면 `None`.
+        """
         for s in self.steps:
             if s.name == name:
                 return s
         return None
 
     def add(self, step: StepResult) -> StepResult:
+        """단계 결과를 목록 끝에 붙인다.
+
+        Args:
+            step: 붙일 단계 결과.
+
+        Returns:
+            붙인 `step` 그대로.
+        """
         self.steps.append(step)
         return step
 
     def statuses(self) -> dict[str, str]:
+        """단계 이름 → 상태.
+
+        Returns:
+            단계 이름을 키, 상태 문자열을 값으로 하는 사전.
+        """
         return {s.name: s.status for s in self.steps}
 
     @property
     def exit_code(self) -> int:
+        """종료 코드 — 중단됐으면 1, 아니면 0."""
         return 1 if self.stopped else 0
 
     def as_dict(self) -> RunJson:
+        """`<cadence>-run.json` 에 쓸 사전.
+
+        Returns:
+            실행 메타·단계 표·사람 몫 TODO·비고를 담은 JSON 직렬화 가능한 사전.
+            단계 소요 시간은 소수 셋째 자리로 반올림한다.
+        """
         return {
             "cadence": self.cadence,
             "asof": self.asof,
@@ -200,6 +257,11 @@ class RunReport:
         }
 
     def render(self) -> str:
+        """리포트 마크다운을 만든다.
+
+        Returns:
+            제목·단계 표·단계별 `text` 절·사람 몫·비고·`TRAILER` 로 된 마크다운 문자열.
+        """
         mode = "" if self.write else " (no-write — state/ 에 쓰지 않았다, 샌드박스)"
         title = {"monthly": "월간 실행", "weekly": "주간 실행", "daily": "일간 실행"}.get(
             self.cadence, self.cadence
@@ -232,6 +294,14 @@ class RunReport:
 
 
 def _md(s: str) -> str:
+    """마크다운 표 칸에 넣을 수 있게 `|` 를 이스케이프하고 줄바꿈을 공백으로 바꾼다.
+
+    Args:
+        s: 원문.
+
+    Returns:
+        표 칸 하나에 들어가는 한 줄 문자열.
+    """
     return s.replace("|", "\\|").replace("\n", " ")
 
 
@@ -240,7 +310,20 @@ def _md(s: str) -> str:
 
 @dataclass(frozen=True)
 class ThemeSelection:
-    """`select_themes` 의 결과 — 무엇을 왜 골랐고 자격 테마가 몇이었는가."""
+    """`select_themes` 의 결과 — 무엇을 왜 골랐고 자격 테마가 몇이었는가.
+
+    Attributes:
+        top_k: 요청한 상위 K.
+        selected: 선정 테마 (스코어보드 순 + 사용자 지정).
+        from_scoreboard: 스코어보드 자격 테마에서 고른 것.
+        extra: 사용자 지정으로 붙인 것 (스코어보드 선정과 겹치지 않는다).
+        n_eligible: 자격(S2 `eligible`) 테마 수.
+        n_total: 스코어보드 전체 테마 수.
+        ranks: 선정 테마 → 스코어보드 `rank`. 없으면 `None`.
+        flags: 선정 테마 → 플래그 (SECULAR · 소표본 · 풀 미달 · 스코어보드에 없음).
+        notes: 선정 과정의 비고.
+        demoted: 소표본이라 뒤로 밀려 빠진 테마와 그 스코어보드 순위.
+    """
 
     top_k: int
     selected: tuple[str, ...]  # 순서 = 스코어보드 순 + 사용자 지정
@@ -257,9 +340,15 @@ class ThemeSelection:
 
     @property
     def short_of_k(self) -> bool:
+        """자격 테마가 K 미만인가."""
         return self.n_eligible < self.top_k
 
     def as_dict(self) -> dict[str, Any]:
+        """JSON 에 실을 사전.
+
+        Returns:
+            필드 전부 + `short_of_k` + `demoted_small_sample` (`theme`·`rank` 목록).
+        """
         return {
             "top_k": self.top_k,
             "selected": list(self.selected),
@@ -275,6 +364,11 @@ class ThemeSelection:
         }
 
     def render(self) -> str:
+        """선정 결과를 사람이 읽는 표 텍스트로 만든다.
+
+        Returns:
+            요약 두 줄 + 선정 테마별 행 + 강등 테마 행 + 비고로 된 문자열.
+        """
         L = [
             f"상위 K={self.top_k} — 자격(S2 eligible) 테마 {self.n_eligible}/{self.n_total}"
             + (" · K 미만이라 그만큼만 골랐다 (채우지 않는다)" if self.short_of_k else ""),
@@ -296,6 +390,14 @@ class ThemeSelection:
 
 
 def _flags(row: pd.Series | None) -> tuple[str, ...]:
+    """스코어보드 행 하나 → 선정 표에 붙일 플래그.
+
+    Args:
+        row: 테마의 스코어보드 행. 스코어보드에 없는 테마면 `None`.
+
+    Returns:
+        플래그 문자열 튜플. `row` 가 `None` 이면 `("스코어보드에 없음",)`.
+    """
     if row is None:
         return ("스코어보드에 없음",)
     f: list[str] = []
@@ -326,6 +428,19 @@ def select_themes(
     소표본을 뒤로 미는 재정렬 때문에 **스코어보드 순위 상위가 선정에서 빠질 수 있다** (rank 열은
     순수 점수 순이다). 규칙은 그대로 두되 빠진 테마와 사유를 `demoted` 와 `notes` 에 남긴다 —
     말없이 사라지지 않게 (`CLAUDE.md` §2).
+
+    Args:
+        scoreboard: 테마를 index 로 하는 스코어보드. `score` 열이 필요하고
+            `eligible`·`small_sample`·`secular`·`rank` 열은 있으면 쓴다.
+        top_k: 스코어보드에서 고를 자격 테마 수. 0 이면 지정 테마만 남는다.
+        extra_themes: 자격·순위와 무관하게 붙일 사용자 지정 테마.
+            공백·중복·스코어보드 선정과 겹치는 것은 빠진다.
+
+    Returns:
+        선정 테마·순위·플래그·비고·강등 목록을 담은 `ThemeSelection`.
+
+    Raises:
+        RunError: `top_k` 가 음수일 때.
     """
     if top_k < 0:
         raise RunError(f"top_k 는 0 이상: {top_k}")
@@ -412,7 +527,18 @@ def select_themes(
 
 @dataclass
 class ThesisRecord:
-    """선정 테마 하나의 thesis 상태 — 어디서 왔고(또는 왜 없고) 게이트 편입이 가능한가."""
+    """선정 테마 하나의 thesis 상태 — 어디서 왔고(또는 왜 없고) 게이트 편입이 가능한가.
+
+    Attributes:
+        theme: 테마 ID.
+        source: thesis 출처 (`l3` · `l3-prior` · `human` · `none`).
+        status: 상태 (`researched` · `found` · `absent` · `rejected_schema` ·
+            `provider_error` · `failed`).
+        path: thesis 파일 경로 (저장소 기준 상대). 없으면 `None`.
+        gate_status: 게이트 판정 status. 게이트 결과가 없으면 `None`.
+        portfolio_eligible: 게이트 편입 가능 여부. 판정 전이면 `None`.
+        reason: 상태 사유.
+    """
 
     theme: str
     source: str  # l3 | l3-prior | human | none
@@ -424,9 +550,15 @@ class ThesisRecord:
 
     @property
     def eligible(self) -> bool:
+        """thesis 파일이 있고 게이트 편입이 가능한가."""
         return bool(self.portfolio_eligible) and self.path is not None
 
     def as_dict(self) -> dict[str, Any]:
+        """JSON 에 실을 사전.
+
+        Returns:
+            필드 이름을 키로 하는 사전.
+        """
         return {
             "theme": self.theme,
             "source": self.source,
@@ -441,7 +573,14 @@ class ThesisRecord:
 def gate_eligible(thesis: Mapping[str, Any]) -> tuple[bool, str | None]:
     """thesis 객체 → (편입 가능, gate status). `msa.l5.inputs.parse_thesis` 와 같은 규칙 —
     `gate_result` 가 없으면(사람 논지) 가능, `contested`·`rejected` 또는 `portfolio_eligible: false`
-    면 불가."""
+    면 불가.
+
+    Args:
+        thesis: thesis YAML 을 읽은 매핑.
+
+    Returns:
+        (편입 가능 여부, gate status 문자열 또는 `None`).
+    """
     gs = gate_status(thesis)
     gate = thesis.get("gate_result") or {}
     eligible = True
@@ -455,6 +594,17 @@ def gate_eligible(thesis: Mapping[str, Any]) -> tuple[bool, str | None]:
 
 
 def _find_human_thesis(human_dir: Path, theme: str) -> Path | None:
+    """사람 논지 디렉터리에서 테마의 논지 파일을 찾는다.
+
+    `<theme>.yaml` → `<theme>.yml` → `thesis_filename(theme)` 순으로 본다.
+
+    Args:
+        human_dir: 사람 논지 디렉터리.
+        theme: 테마 ID.
+
+    Returns:
+        처음 찾은 파일 경로. 없으면 `None`.
+    """
     for name in (f"{theme}.yaml", f"{theme}.yml", thesis_filename(theme)):
         f = human_dir / name
         if f.exists():
@@ -463,7 +613,16 @@ def _find_human_thesis(human_dir: Path, theme: str) -> Path | None:
 
 
 def _find_prior_thesis(theses_root: Path, theme: str, asof: str) -> Path | None:
-    """`theses_root/<date≤asof>/<theme>.thesis.yaml` 의 최신."""
+    """`theses_root/<date≤asof>/<theme>.thesis.yaml` 의 최신.
+
+    Args:
+        theses_root: 날짜 이름 디렉터리들을 담은 thesis 루트.
+        theme: 테마 ID.
+        asof: 기준일 (`YYYY-MM-DD`). 이 날짜 이후 디렉터리는 보지 않는다.
+
+    Returns:
+        기준일 이전 가장 최근 라운드의 thesis 파일 경로. 없으면 `None`.
+    """
     for d, p in reversed(scan_dirs(theses_root)):
         if d.isoformat() <= asof and (p / thesis_filename(theme)).exists():
             return p / thesis_filename(theme)
@@ -471,6 +630,20 @@ def _find_prior_thesis(theses_root: Path, theme: str, asof: str) -> Path | None:
 
 
 def _record_from_path(theme: str, path: Path, source: str, status: str) -> ThesisRecord:
+    """thesis 파일을 읽어 게이트 편입 여부까지 판정한 장부 행을 만든다.
+
+    읽기에 실패해도 예외를 올리지 않고 `failed` 행을 돌려준다 — 한 파일 때문에
+    라운드가 멈추지 않게.
+
+    Args:
+        theme: 테마 ID.
+        path: thesis 파일 경로.
+        source: 출처 (`human` · `l3-prior` 등).
+        status: 읽기에 성공했을 때 붙일 상태 (`found` 등).
+
+    Returns:
+        `gate_eligible` 판정을 담은 `ThesisRecord`. 읽기 실패면 상태가 `failed`.
+    """
     try:
         raw = read_thesis_yaml(path)
     except Exception as e:  # 한 파일 때문에 라운드가 멈추지 않는다
@@ -485,6 +658,21 @@ def _record_from_path(theme: str, path: Path, source: str, status: str) -> Thesi
 
 @dataclass
 class MonthlyRunResult:
+    """`run_monthly` 의 반환 — 리포트와 단계별 결과 객체.
+
+    Attributes:
+        report: 단계 표·사람 몫·비고를 담은 실행 리포트.
+        out_dir: 리포트 디렉터리 (`state/runs/<asof>/`). no-write 면 `None`.
+        scan: L1 스캔 결과. 스캔 실패면 `None`.
+        selection: 테마 선정 결과.
+        theses: 선정 테마 → thesis 장부 행.
+        research: 이번 실행에서 L3 를 돌린 테마 → 결과.
+        ingest: 첫 적재 묶음의 결과.
+        picks: 테마 → L4 랭킹 결과.
+        assemble: L5 입력 묶음 결과.
+        portfolio: L5 포트폴리오 결과.
+    """
+
     report: RunReport
     out_dir: Path | None
     scan: ScanResult | None = None
@@ -498,11 +686,21 @@ class MonthlyRunResult:
 
     @property
     def exit_code(self) -> int:
+        """리포트의 종료 코드 (중단이면 1)."""
         return self.report.exit_code
 
 
 @dataclass
 class WeeklyRunResult:
+    """`run_weekly` 의 반환 — 리포트와 스캔·점검 결과.
+
+    Attributes:
+        report: 단계 표·사람 몫·비고를 담은 실행 리포트.
+        out_dir: 리포트 디렉터리 (`state/runs/<asof>/`). no-write 면 `None`.
+        scan: L1 스캔 결과. 스캔 실패면 `None`.
+        check: 포지션 점검 결과. 점검 실패·미실행이면 `None`.
+    """
+
     report: RunReport
     out_dir: Path | None
     scan: ScanResult | None = None
@@ -510,6 +708,7 @@ class WeeklyRunResult:
 
     @property
     def exit_code(self) -> int:
+        """리포트의 종료 코드 (중단이면 1)."""
         return self.report.exit_code
 
 
@@ -517,23 +716,50 @@ class WeeklyRunResult:
 
 
 class _Timer:
+    """단계 소요 시간을 재는 스톱워치 — 만든 시점부터 `perf_counter` 로 센다."""
+
     def __init__(self) -> None:
+        """지금 시각을 시작점으로 잡는다."""
         self.t0 = time.perf_counter()
 
     @property
     def seconds(self) -> float:
+        """시작 이후 경과 초."""
         return time.perf_counter() - self.t0
 
 
 def _n_eligible(sb: pd.DataFrame) -> str:
+    """스코어보드의 자격 테마 수를 문자열로.
+
+    Args:
+        sb: 스코어보드 표.
+
+    Returns:
+        `eligible` 이 참인 행 수. 그 열이 없으면 `—`.
+    """
     return str(int(sb["eligible"].fillna(False).astype(bool).sum())) if "eligible" in sb else "—"
 
 
 def _err(e: BaseException) -> str:
+    """예외를 리포트 한 줄로 — `<예외 클래스>: <메시지>`, 줄바꿈은 공백으로.
+
+    Args:
+        e: 예외.
+
+    Returns:
+        한 줄 문자열.
+    """
     return f"{type(e).__name__}: {e}".replace("\n", " ")
 
 
 def _skip_rest(report: RunReport, steps: Sequence[str], reason: str) -> None:
+    """아직 기록되지 않은 단계를 전부 `skipped` 로 채운다.
+
+    Args:
+        report: 단계를 붙일 리포트.
+        steps: 채울 단계 이름 (순서대로). 이미 기록된 이름은 건너뛴다.
+        reason: `skipped` 행의 사유.
+    """
     done = {s.name for s in report.steps}
     for name in steps:
         if name not in done:
@@ -541,6 +767,17 @@ def _skip_rest(report: RunReport, steps: Sequence[str], reason: str) -> None:
 
 
 def _asof_str(asof: str | date | None) -> str:
+    """기준일 인자를 `YYYY-MM-DD` 문자열로 정규화한다.
+
+    Args:
+        asof: 기준일. `None` 이면 오늘(로컬 날짜).
+
+    Returns:
+        `YYYY-MM-DD` 문자열.
+
+    Raises:
+        RunError: 문자열이 날짜로 읽히지 않을 때.
+    """
     if asof is None:
         return date.today().isoformat()
     s = asof.isoformat() if isinstance(asof, date) else str(asof).strip()
@@ -558,6 +795,14 @@ def scan_step_result(scan: ScanResult, seconds: float) -> StepResult:
     사실**(`asof_note`)을 빠뜨렸다 — 스토어가 2026-09-10 에 멈춘 뒤 주간 리포트는 매번 오늘
     날짜를 달고 9월 데이터를 보여 주면서 그 사실을 적지 않았다 (`CLAUDE.md` §2). 한 곳에서
     만들면 갈라질 수 없다.
+
+    Args:
+        scan: L1 스캔 결과.
+        seconds: 스캔 소요 시간 (초).
+
+    Returns:
+        상태 `ok` 인 `scan` 단계 행. 사유에 테마·자격 수와 스캔 기준일·스토어 최종일을,
+        asof 를 내렸으면 그 사실까지 적는다.
     """
     sb = scan.scoreboard.table
     meta = scan.meta
@@ -581,7 +826,13 @@ def scan_step_result(scan: ScanResult, seconds: float) -> StepResult:
 @dataclass
 class _Roots:
     """이번 실행이 쓰는 루트 — `write` 면 `state/`, 아니면 샌드박스. 계층들은 파일 계약으로
-    이어지므로 `write=False` 여도 **어딘가에는** 써야 한다; 그곳이 샌드박스다."""
+    이어지므로 `write=False` 여도 **어딘가에는** 써야 한다; 그곳이 샌드박스다.
+
+    Attributes:
+        state: 산출물 루트 (state/ 또는 샌드박스).
+        real: 진짜 state/ — 읽기 전용 입력(themes·cases·positions).
+        sandbox: 산출물 루트가 샌드박스인가.
+    """
 
     state: Path  # 산출물 루트 (state/ 또는 샌드박스)
     real: Path  # 진짜 state/ — 읽기 전용 입력(themes·cases·positions)
@@ -589,27 +840,42 @@ class _Roots:
 
     @property
     def scans(self) -> Path:
+        """스캔 스냅샷 루트 (`<state>/scans`)."""
         return self.state / "scans"
 
     @property
     def theses(self) -> Path:
+        """thesis 라운드 루트 (`<state>/theses`)."""
         return self.state / "theses"
 
     @property
     def picks(self) -> Path:
+        """L4 랭킹 루트 (`<state>/picks`)."""
         return self.state / "picks"
 
     @property
     def portfolio_inputs(self) -> Path:
+        """L5 입력 묶음 루트 (`<state>/portfolio_inputs`)."""
         return self.state / "portfolio_inputs"
 
     @property
     def runs(self) -> Path:
+        """실행 리포트 루트 (`<state>/runs`)."""
         return self.state / "runs"
 
 
 def _roots(write: bool, sandbox_dir: Path | None) -> tuple[_Roots, Path | None]:
-    """(루트, 끝나고 지울 임시 디렉터리)."""
+    """(루트, 끝나고 지울 임시 디렉터리).
+
+    Args:
+        write: 참이면 진짜 `state/` 를 산출물 루트로 쓴다.
+        sandbox_dir: no-write 실행의 샌드박스. 없으면 만들고, `None` 이면 임시 디렉터리를
+            새로 만든다.
+
+    Returns:
+        (`_Roots`, 호출자가 끝나고 지울 임시 디렉터리). 지울 것이 없으면 둘째는 `None` —
+        `write` 거나 `sandbox_dir` 를 받은 경우다.
+    """
     p = paths()
     if write:
         return _Roots(p.state, p.state, False), None
@@ -650,6 +916,26 @@ def run_monthly(
       디렉터리, 끝나면 삭제)에 쓰고, 저널·대장·관찰 목록은 dry-run 판정만 한다.
     - 반환의 `report.exit_code` 는 스캔 중단 또는 묶음 입력 **계약 위반**일 때 1 이다.
       부분 가용(테마별 실패·정상적인 0건)은 0 + 리포트.
+
+    Args:
+        asof: 기준일 (`YYYY-MM-DD`). `None` 이면 오늘.
+        top_k: 스코어보드에서 고를 자격 테마 수.
+        extra_themes: 자격·순위와 무관하게 붙일 사용자 지정 테마.
+        provider: L3 제공자. `PROVIDERS` 중 하나.
+        human_theses_dir: 사람 논지 디렉터리. 있으면 L3 보다 우선한다.
+        write: `False` 면 `state/` 에 쓰지 않고 샌드박스에만 쓴다.
+        skip_research: L3 를 건너뛰고 기존 논지만 찾는다.
+        skip_picks: L4 단계를 건너뛴다.
+        skip_portfolio: assemble·portfolio 단계를 건너뛴다.
+        capital: L5 에 넘길 자본 (USD). `None` 이면 L5 기본값.
+        sandbox_dir: no-write 실행의 샌드박스. `None` 이면 임시 디렉터리를 쓰고 지운다.
+
+    Returns:
+        리포트와 단계별 결과를 담은 `MonthlyRunResult`.
+
+    Raises:
+        RunError: `provider` 가 `PROVIDERS` 에 없거나, `top_k` 가 음수거나,
+            `asof` 가 날짜가 아니거나, `human_theses_dir` 가 디렉터리가 아닐 때.
     """
     if provider not in PROVIDERS:
         raise RunError(f"provider ∈ {PROVIDERS}: {provider!r}")
@@ -722,6 +1008,24 @@ def _monthly_steps(
     skip_portfolio: bool,
     capital: float | None,
 ) -> None:
+    """월간 단계 scan → select → research → ingest → picks → assemble → portfolio 를 돌린다.
+
+    결과는 `result` 와 `result.report` 에 채운다. scan 실패·선정 0 이면 나머지 단계를
+    `skipped` 로 채우고 돌아온다. `report` 단계는 호출자(`_write_report`)가 붙인다.
+
+    Args:
+        result: 채울 월간 결과.
+        roots: 이번 실행의 루트.
+        asof_s: 기준일 (`YYYY-MM-DD`).
+        top_k: 스코어보드에서 고를 자격 테마 수.
+        extra_themes: 사용자 지정 테마.
+        provider: L3 제공자 (`none` 이면 논지를 찾기만 한다).
+        hdir: 사람 논지 디렉터리 또는 `None`.
+        skip_research: L3 를 건너뛰고 기존 논지만 찾는다.
+        skip_picks: L4 단계를 건너뛴다.
+        skip_portfolio: assemble·portfolio 단계를 건너뛴다.
+        capital: L5 에 넘길 자본 (USD) 또는 `None`.
+    """
     report = result.report
     p = paths()
 
@@ -853,7 +1157,17 @@ def _locate_theses(
     themes: Sequence[str], roots: _Roots, asof_s: str, hdir: Path | None
 ) -> dict[str, ThesisRecord]:
     """provider none — 사람 논지 → 직전 L3 thesis(실 state/ 와 샌드박스 둘 다 본다) 순으로
-    찾는다."""
+    찾는다.
+
+    Args:
+        themes: 찾을 테마.
+        roots: 이번 실행의 루트. 샌드박스면 진짜 `state/theses` 도 본다.
+        asof_s: 기준일 (`YYYY-MM-DD`). 이 날짜 이후 라운드는 보지 않는다.
+        hdir: 사람 논지 디렉터리 또는 `None`.
+
+    Returns:
+        테마 → 장부 행. 못 찾은 테마는 상태 `absent`(관찰) 행이다.
+    """
     out: dict[str, ThesisRecord] = {}
     for th in themes:
         path: Path | None = None
@@ -876,6 +1190,14 @@ def _locate_theses(
 
 
 def _theses_text(result: MonthlyRunResult) -> str:
+    """thesis 장부를 리포트용 고정폭 표 텍스트로 만든다.
+
+    Args:
+        result: 장부(`theses`)를 담은 월간 결과.
+
+    Returns:
+        머리 행 + 테마별 행으로 된 문자열.
+    """
     L = [f"{'theme':<28} {'source':<9} {'status':<16} {'gate':<10} elig  path / reason"]
     for r in result.theses.values():
         L.append(
@@ -893,7 +1215,19 @@ def _research_step(
     provider: str,
     hdir: Path | None,
 ) -> None:
-    """테마별 L3 — 실패는 격리하고 이름·사유로 남긴다 (`docs/09` §5 에이전트 스키마 실패 행)."""
+    """테마별 L3 — 실패는 격리하고 이름·사유로 남긴다 (`docs/09` §5 에이전트 스키마 실패 행).
+
+    사람 논지가 있는 테마는 L3 를 생략하고 그 논지를 쓴다. 스키마 기각·입력 조립 불가·
+    제공자 오류는 테마별 장부 행으로 남기고 다음 테마로 넘어간다.
+
+    Args:
+        result: 장부·L3 결과를 채울 월간 결과.
+        roots: 이번 실행의 루트 (thesis 를 `roots.theses` 에 쓴다).
+        asof_s: 기준일 (`YYYY-MM-DD`).
+        themes: L3 를 돌릴 테마.
+        provider: L3 제공자 이름.
+        hdir: 사람 논지 디렉터리 또는 `None`.
+    """
     report = result.report
     p = paths()
     t = _Timer()
@@ -977,7 +1311,13 @@ def _research_step(
 
 @dataclass(frozen=True)
 class _IngestJob:
-    """적재 한 묶음 — 어느 디렉터리를, 어느 기준일로, (선택) 어느 파일들만."""
+    """적재 한 묶음 — 어느 디렉터리를, 어느 기준일로, (선택) 어느 파일들만.
+
+    Attributes:
+        theses_dir: 적재할 thesis 디렉터리.
+        asof: 적재 기준일 (`YYYY-MM-DD`) — 그 thesis 가 나온 라운드의 날짜.
+        paths: 적재할 thesis 파일. `None` 이면 디렉터리 전체 (새 L3 라운드).
+    """
 
     theses_dir: Path
     asof: str
@@ -985,7 +1325,16 @@ class _IngestJob:
 
 
 def _round_jobs(result: MonthlyRunResult) -> list[_IngestJob]:
-    """이번 실행이 쓴 L3 라운드 → 적재 묶음 (기존 동작)."""
+    """이번 실행이 쓴 L3 라운드 → 적재 묶음 (기존 동작).
+
+    라운드 디렉터리가 둘 이상이면 정렬 순 첫 번째만 적재하고 그 사실을 비고에 남긴다.
+
+    Args:
+        result: L3 결과(`research`)를 담은 월간 결과.
+
+    Returns:
+        적재 묶음 0~1개. 기준일은 이번 실행의 `asof`, `paths` 는 `None`(디렉터리 전체).
+    """
     round_dirs = {r.out_dir for r in result.research.values() if r.out_dir is not None}
     if not round_dirs:
         return []
@@ -1007,6 +1356,14 @@ def _located_jobs(result: MonthlyRunResult, asof_s: str) -> list[_IngestJob]:
     기준일은 **그 thesis 가 나온 라운드의 날짜**다 (디렉터리 이름). 오늘 날짜로 적재하면 이미
     적재된 기각이 매달 새 저널 항목으로 복제된다 — 대장의 멱등 키가 `(theme, rejected_at)` 라서다.
     날짜를 읽을 수 없는 사람 논지 디렉터리만 이번 실행의 `asof` 를 쓴다.
+
+    Args:
+        result: 장부(`theses`)를 담은 월간 결과. 상태가 `found`·`researched` 이고
+            파일이 실제로 있는 행만 쓴다.
+        asof_s: 디렉터리 이름이 날짜가 아닐 때 쓸 기준일 (`YYYY-MM-DD`).
+
+    Returns:
+        디렉터리별 적재 묶음 (디렉터리 경로 순). 찾은 thesis 가 없으면 빈 목록.
     """
     by_dir: dict[Path, list[Path]] = {}
     for rec in result.theses.values():
@@ -1036,7 +1393,18 @@ def _ingest_step(
     *,
     empty_reason: str,
 ) -> None:
-    """`jobs` 를 차례로 적재하고 **한 줄로 합산**해 보고한다. 묶음이 0 이면 사유와 함께 skipped."""
+    """`jobs` 를 차례로 적재하고 **한 줄로 합산**해 보고한다. 묶음이 0 이면 사유와 함께 skipped.
+
+    묶음별 실패는 격리한다. 전부 실패하면 `failed`, 적재 불가·미지 status·묶음 실패가
+    하나라도 있으면 `failed`, 아니면 `ok`. 샌드박스 실행은 dry-run 판정만 한다.
+
+    Args:
+        result: 적재 결과(`ingest`)와 리포트를 채울 월간 결과.
+        roots: 이번 실행의 루트 (`sandbox` 면 저널·대장·관찰 목록에 쓰지 않는다).
+        scan_dir: 이번 스캔 스냅샷 디렉터리 또는 `None`.
+        jobs: 적재 묶음.
+        empty_reason: 묶음이 0 일 때 `skipped` 행의 사유.
+    """
     report = result.report
     p = paths()
     t = _Timer()
@@ -1121,6 +1489,16 @@ def _ingest_step(
 def _picks_step(
     result: MonthlyRunResult, roots: _Roots, asof_s: str, themes: Sequence[str]
 ) -> None:
+    """테마별 L4 랭킹을 돌린다 — 테마별 실패는 격리하고 이름·사유로 남긴다.
+
+    한 테마라도 랭킹이 나오면 `ok`, 하나도 없으면 `failed`.
+
+    Args:
+        result: L4 결과(`picks`)와 리포트를 채울 월간 결과.
+        roots: 이번 실행의 루트 (랭킹을 `roots.picks` 에 쓴다).
+        asof_s: 기준일 (`YYYY-MM-DD`).
+        themes: 게이트 편입 가능 테마.
+    """
     report = result.report
     t = _Timer()
     failed: dict[str, str] = {}
@@ -1153,6 +1531,21 @@ def _portfolio_step(
     capital: float | None,
     p: Any,
 ) -> None:
+    """L5 입력을 묶고(`assemble`) 포트폴리오 제안을 만든다(`portfolio`).
+
+    정상적인 "0건"(`ASSEMBLE_EMPTY_MARKER`)이면 두 단계 모두 `skipped`. 같은
+    `AssembleError` 라도 그 표지가 없으면 입력 계약 위반이라 `failed` 로 적고 실행을
+    중단 표시한다 (`CLAUDE.md` §2). 그 밖의 묶음·포트 실패는 `failed` 로 적고 계속한다.
+
+    Args:
+        result: 묶음·포트 결과와 리포트를 채울 월간 결과.
+        roots: 이번 실행의 루트.
+        asof_s: 기준일 (`YYYY-MM-DD`).
+        themes: 게이트 편입 가능 테마.
+        hdir: 사람 논지 디렉터리 또는 `None`.
+        capital: L5 에 넘길 자본 (USD) 또는 `None`.
+        p: `paths()` 결과. 이 함수 안에서는 쓰지 않는다.
+    """
     report = result.report
     t = _Timer()
     out_dir = roots.portfolio_inputs / asof_s
@@ -1254,7 +1647,18 @@ def run_cadence_check(
 
     `send` 는 **이 점검이 만든 알림(무효화·사다리·TP·시간스탑·Tier-2)의 발신**을 지배한다.
     `False` 면 `alerts.json` 만 쓰고 텔레그램은 보지 않는다 (`msa check --no-send` 와 같은 규약).
-    `msa run daily` 는 `--send` 를 그대로 넘긴다 — 한 실행의 발신은 그 플래그 하나가 정한다."""
+    `msa run daily` 는 `--send` 를 그대로 넘긴다 — 한 실행의 발신은 그 플래그 하나가 정한다.
+
+    Args:
+        asof_s: 점검 기준일 (`YYYY-MM-DD`).
+        mode: 점검 모드 (`daily` · `weekly`). 마지막 성공 시각의 키도 이것으로 나뉜다.
+        write: 참이면 점검 산출물을 `state/checks/` 에 쓰고 마지막 성공 시각을 갱신한다.
+        send: 참이면 만든 알림을 텔레그램으로 보낸다 (환경변수가 있을 때).
+
+    Returns:
+        (점검 리포트, 부가 정보). 부가 정보에는 `lookback_days` 가 늘 있고, 점검이
+        디렉터리를 썼으면 `alerts_json`·`telegram` 도 있다.
+    """
     from msa.data.store import Store
     from msa.vendor.scheduler import LastRunStore, RunTracker
 
@@ -1289,6 +1693,14 @@ def run_weekly_check(
     `send` 는 **호출자가 정한다.** 예전에는 `send` 를 넘기지 않아 기본값 `True` 로 흘렀고,
     `msa run weekly` 에 끌 플래그가 없어 텔레그램이 항상 나갔다 (2026-08-26 코드 리뷰).
     "보낼지 말지는 명령의 플래그가 정한다" (`CLAUDE.md`) — `msa run daily` 와 같은 규약이다.
+
+    Args:
+        asof_s: 점검 기준일 (`YYYY-MM-DD`).
+        write: 참이면 점검 산출물과 마지막 성공 시각을 남긴다.
+        send: 참이면 알림을 텔레그램으로 보낸다.
+
+    Returns:
+        `run_cadence_check` 의 (점검 리포트, 부가 정보).
     """
     return run_cadence_check(asof_s, mode="weekly", write=write, send=send)
 
@@ -1302,7 +1714,20 @@ def run_weekly(
 ) -> WeeklyRunResult:
     """주간 케이던스 (`docs/09` §1 주간 행) = 전수 스캔(경량 갱신 대용 — 캐시 덕에 ~12 초) + 보유
     포지션 트리거·무효화 점검 + 주간 리포트. 스캔 실패는 중단(exit 1); 점검 문제는 리포트에 남기고
-    0."""
+    0.
+
+    Args:
+        asof: 기준일 (`YYYY-MM-DD`). `None` 이면 오늘.
+        write: `False` 면 `state/` 에 쓰지 않고 샌드박스에만 쓴다.
+        send: 참이면 점검 알림을 텔레그램으로 보낸다.
+        sandbox_dir: no-write 실행의 샌드박스. `None` 이면 임시 디렉터리를 쓰고 지운다.
+
+    Returns:
+        리포트와 스캔·점검 결과를 담은 `WeeklyRunResult`.
+
+    Raises:
+        RunError: `asof` 가 날짜가 아닐 때.
+    """
     asof_s = _asof_str(asof)
     roots, tmp = _roots(write, sandbox_dir)
     report = RunReport(
@@ -1367,7 +1792,11 @@ def run_weekly(
 
 
 def run_quarterly() -> str:
-    """분기 작업 목록 — 실행하지 않는다. 세 명령과 그 뜻을 돌려준다 (`docs/09` §1 분기 행)."""
+    """분기 작업 목록 — 실행하지 않는다. 세 명령과 그 뜻을 돌려준다 (`docs/09` §1 분기 행).
+
+    Returns:
+        `QUARTERLY_COMMANDS` 의 명령과 설명을 나열한 텍스트.
+    """
     L = [
         "분기 작업 (docs/09 §1) — 각 명령을 사람이 돌리고 1시간 읽는다. 여기서 실행하지 않는다.",
         "",
@@ -1387,13 +1816,28 @@ def run_json_name(cadence: str) -> str:
     예전에는 월간·주간이 둘 다 `run.json` 이었다. 그 달 1영업일이 월요일이면 cron 이 07:00 에
     월간, 07:30 에 주간을 같은 `<asof>` 로 돌리고, 주간이 월간의 단계 표를 덮어쓴다
     (`monthly-report.md` 만 남고 기계가 읽을 표가 사라진다).
+
+    Args:
+        cadence: 케이던스 이름 (`monthly` · `weekly` · `daily`).
+
+    Returns:
+        `<cadence>-run.json`.
     """
     return f"{cadence}-run.json"
 
 
 def write_run_files(report: RunReport, runs_root: Path, name: str) -> Path:
     """`<runs_root>/<asof>/<name>` + `<cadence>-run.json` 을 쓰고 디렉터리를 돌려준다.
-    단계를 더하지 않는다 — 일간처럼 `report` 단계가 없는 케이던스도 같은 파일을 남긴다."""
+    단계를 더하지 않는다 — 일간처럼 `report` 단계가 없는 케이던스도 같은 파일을 남긴다.
+
+    Args:
+        report: 쓸 실행 리포트.
+        runs_root: 실행 리포트 루트 (`state/runs` 등).
+        name: 마크다운 리포트 파일 이름 (`monthly-report.md` 등).
+
+    Returns:
+        `write_snapshot` 이 돌려준 `<runs_root>/<asof>` 디렉터리.
+    """
     return write_snapshot(
         runs_root / report.asof,
         texts={name: report.render()},
@@ -1403,7 +1847,16 @@ def write_run_files(report: RunReport, runs_root: Path, name: str) -> Path:
 
 def _write_report(report: RunReport, roots: _Roots, name: str) -> None:
     """`<roots.runs>/<asof>/<name>` + `<cadence>-run.json`. 샌드박스면 쓰긴 하되
-    `report.out_dir` 는 비운다."""
+    `report.out_dir` 는 비운다.
+
+    `report` 단계 행을 붙인다. 쓰기에 실패하면 예외를 올리지 않고 `failed` 행으로 남긴다.
+    성공하면 행이 늘었으니 파일을 한 번 더 써서 파일과 객체의 단계 표를 맞춘다.
+
+    Args:
+        report: 쓸 실행 리포트. `report` 단계와 `out_dir` 가 여기에 채워진다.
+        roots: 이번 실행의 루트.
+        name: 마크다운 리포트 파일 이름.
+    """
     step_t = _Timer()
     try:
         d = write_run_files(report, roots.runs, name)

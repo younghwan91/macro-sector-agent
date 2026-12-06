@@ -49,6 +49,9 @@ def _required_top() -> tuple[str, ...]:
 
     예전에는 이 목록을 손으로 베낀 상수였다. `msa.l3.schema` 는 같은 목록을 스펙에서 읽으므로
     스펙이 바뀌면 두 검증기가 조용히 갈라진다. `load_spec()` 은 캐시된다.
+
+    Returns:
+        스펙의 `required` 필드 이름들.
     """
     return tuple(str(k) for k in load_spec().get("required", []))
 
@@ -58,6 +61,16 @@ class ThesisInvalid(RefusedInput, ValueError):
 
 
 def _nonempty_list(d: dict[str, Any], key: str, errors: list[str]) -> list[Any]:
+    """`d[key]` 가 비지 않은 리스트면 돌려주고, 아니면 `errors` 에 위반을 더한다.
+
+    Args:
+        d: thesis dict.
+        key: 리스트 필드 이름.
+        errors: 위반 문구를 모으는 목록 (제자리에서 바뀐다).
+
+    Returns:
+        그 리스트. 없거나 비었거나 리스트가 아니면 빈 리스트.
+    """
     v = d.get(key)
     if not isinstance(v, list) or len(v) == 0:
         errors.append(f"{key} 가 비어 있다")
@@ -69,6 +82,13 @@ def validate_thesis(t: dict[str, Any]) -> None:
     """운영 계층 최소 검증. 실패하면 `ThesisInvalid` (모든 위반을 한 번에 보고한다).
 
     `msa.l3.schema.validate_thesis` 를 감싸지 않는 이유는 모듈 docstring 참조 (예외·문구가 다르다).
+
+    Args:
+        t: thesis dict.
+
+    Raises:
+        ThesisInvalid: 필수 필드·트리거·무효화·증거·확신도·horizon·5축 판정·게이트 결과 중
+            하나라도 위반이 있을 때 (위반 전부를 문구에 싣는다).
     """
     errors: list[str] = []
     for k in _required_top():
@@ -127,12 +147,21 @@ def validate_thesis(t: dict[str, Any]) -> None:
 
 @dataclass(frozen=True)
 class FieldChange:
+    """평탄화한 필드 하나의 변경.
+
+    Attributes:
+        path: 점 경로 (예 `triggers[0].status`).
+        old: 이전 값. 없던 필드면 `_MISSING`.
+        new: 새 값. 사라진 필드면 `_MISSING`.
+    """
+
     path: str
     old: Any
     new: Any
 
     @property
     def kind(self) -> str:
+        """변경 종류 — `+` 추가 · `-` 삭제 · `~` 값 변경."""
         if self.old is _MISSING:
             return "+"
         if self.new is _MISSING:
@@ -140,6 +169,11 @@ class FieldChange:
         return "~"
 
     def render(self) -> str:
+        """diff 한 줄 (`+ 경로: 값`, `- 경로: 값`, `~ 경로: 이전 → 새`).
+
+        Returns:
+            변경 설명 문자열.
+        """
         if self.kind == "+":
             return f"+ {self.path}: {self.new!r}"
         if self.kind == "-":
@@ -148,7 +182,14 @@ class FieldChange:
 
 
 class _Missing:
+    """diff 에서 "필드가 없음" 을 None 과 가르는 표식."""
+
     def __repr__(self) -> str:
+        """diff 출력용 표기.
+
+        Returns:
+            `<없음>`.
+        """
         return "<없음>"
 
 
@@ -156,7 +197,15 @@ _MISSING = _Missing()
 
 
 def flatten(obj: Any, prefix: str = "") -> dict[str, Any]:
-    """중첩 dict/list → 점 경로. 리스트는 인덱스로 편다 (순서 변경도 표류다)."""
+    """중첩 dict/list → 점 경로. 리스트는 인덱스로 편다 (순서 변경도 표류다).
+
+    Args:
+        obj: 펼 객체.
+        prefix: 경로 앞부분 (재귀용). 최상위 호출은 빈 문자열.
+
+    Returns:
+        점 경로 → 잎 값 dict. 빈 dict·리스트는 항목을 남기지 않는다.
+    """
     out: dict[str, Any] = {}
     if isinstance(obj, dict):
         for k, v in obj.items():
@@ -170,7 +219,15 @@ def flatten(obj: Any, prefix: str = "") -> dict[str, Any]:
 
 
 def diff_thesis(old: dict[str, Any], new: dict[str, Any]) -> list[FieldChange]:
-    """두 thesis 스냅샷의 필드 단위 차이. 같은 필드는 나오지 않는다."""
+    """두 thesis 스냅샷의 필드 단위 차이. 같은 필드는 나오지 않는다.
+
+    Args:
+        old: 이전 스냅샷.
+        new: 새 스냅샷.
+
+    Returns:
+        점 경로 오름차순의 변경 목록.
+    """
     a, b = flatten(old), flatten(new)
     changes: list[FieldChange] = []
     for k in sorted(set(a) | set(b)):
@@ -181,6 +238,18 @@ def diff_thesis(old: dict[str, Any], new: dict[str, Any]) -> list[FieldChange]:
 
 
 def render_diff(changes: list[FieldChange], *, old_label: str, new_label: str) -> str:
+    """변경 목록을 사람이 읽는 diff 텍스트로 그린다.
+
+    논지 핵심 필드(`_DRIFT_FIELDS`)가 바뀌었으면 표류 경고 줄을 앞에 넣는다.
+
+    Args:
+        changes: `diff_thesis` 결과.
+        old_label: 이전 스냅샷 이름.
+        new_label: 새 스냅샷 이름.
+
+    Returns:
+        머리 두 줄 + (경고) + 변경 줄. 변경이 없으면 `(차이 없음)`.
+    """
     head = [f"thesis diff: {old_label} → {new_label}", f"변경 필드 {len(changes)}개"]
     if not changes:
         return "\n".join([*head, "(차이 없음)"])

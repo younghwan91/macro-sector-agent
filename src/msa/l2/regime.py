@@ -51,6 +51,15 @@ def tilt_for(verdict: str | None) -> float:
     """판정 → 계수. 없으면 1.0, 모르는 값이면 **거부한다**.
 
     모르는 값을 조용히 중립으로 떨어뜨리면 오타 하나가 판정을 바꾼다 (`CLAUDE.md` §2).
+
+    Args:
+        verdict: `VERDICTS` 중 하나. None 이나 빈 문자열이면 판정 없음으로 본다.
+
+    Returns:
+        `REGIME_TILT` 의 계수. 판정이 없으면 1.0.
+
+    Raises:
+        ValueError: `verdict` 가 `REGIME_TILT` 에 없는 값일 때.
     """
     if not verdict:
         return 1.0
@@ -60,6 +69,18 @@ def tilt_for(verdict: str | None) -> float:
 
 
 def _check_class(name: str, body: Any) -> None:
+    """`classes` 의 한 칸을 검증한다.
+
+    칸 이름이 `CYCLE_CLASSES` 안에 있고, 본문에 `verdict`·`mechanism`·`invalidations`·
+    `evidence` 가 있으며, 각 증거의 `source_url` 이 URL 이고 `claim` 이 비지 않았는지 본다.
+
+    Args:
+        name: `cycle_class` 이름.
+        body: 그 칸의 본문. 매핑이어야 한다.
+
+    Raises:
+        RegimeRejected: 위 조건 중 하나라도 어길 때.
+    """
     if name not in CYCLE_CLASSES:
         raise RegimeRejected(
             f"모르는 cycle_class: {name!r} — 8칸을 늘리지 않는다 (docs/25 §5). "
@@ -90,7 +111,15 @@ def _check_class(name: str, body: Any) -> None:
 
 
 def validate(doc: Mapping[str, Any]) -> None:
-    """레짐 문서를 검증한다. 어기면 `RegimeRejected` — 저장 전에 부른다."""
+    """레짐 문서를 검증한다. 어기면 `RegimeRejected` — 저장 전에 부른다.
+
+    Args:
+        doc: 레짐 문서. `week` 와 비지 않은 `classes` 매핑이 있어야 한다.
+
+    Raises:
+        RegimeRejected: `week` 이 비었거나, `classes` 가 비었거나, 칸 하나라도
+            `_check_class` 를 통과하지 못할 때.
+    """
     if not str(doc.get("week") or "").strip():
         raise RegimeRejected("week 이 비었다 (예: 2026-W35)")
     classes = doc.get("classes")
@@ -101,12 +130,32 @@ def validate(doc: Mapping[str, Any]) -> None:
 
 
 def path_for(root: Path, week: str) -> Path:
+    """주간 레짐 문서의 경로 `<root>/<week>.yaml`.
+
+    Args:
+        root: 레짐 문서 디렉터리.
+        week: ISO 주 문자열 (예: `2026-W35`).
+
+    Returns:
+        파일 경로. 존재 여부는 보지 않는다.
+    """
     return Path(root) / f"{week}.yaml"
 
 
 def write(root: Path, doc: Mapping[str, Any]) -> Path:
     """검증 후 저장. **덮어쓰기는 허용한다** — 같은 주를 다시 돌리는 것은 정정이지 위조가
-    아니고, 판정 이력은 `journal/` 이 아니라 주별 파일이 진다."""
+    아니고, 판정 이력은 `journal/` 이 아니라 주별 파일이 진다.
+
+    Args:
+        root: 레짐 문서 디렉터리. 없으면 만든다.
+        doc: 저장할 레짐 문서.
+
+    Returns:
+        쓴 YAML 파일 경로.
+
+    Raises:
+        RegimeRejected: `validate` 를 통과하지 못할 때. 이때 파일은 쓰지 않는다.
+    """
     validate(doc)
     p = path_for(root, str(doc["week"]))
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -115,7 +164,15 @@ def write(root: Path, doc: Mapping[str, Any]) -> Path:
 
 
 def read(root: Path, week: str) -> dict[str, Any] | None:
-    """주간 레짐 문서. 없으면 None — 그러면 계수가 전부 1.0 이 된다."""
+    """주간 레짐 문서. 없으면 None — 그러면 계수가 전부 1.0 이 된다.
+
+    Args:
+        root: 레짐 문서 디렉터리.
+        week: ISO 주 문자열.
+
+    Returns:
+        파싱한 문서. 파일이 없거나 최상위가 매핑이 아니면 None.
+    """
     p = path_for(root, week)
     if not p.exists():
         return None
@@ -124,7 +181,14 @@ def read(root: Path, week: str) -> dict[str, Any] | None:
 
 
 def latest(root: Path) -> dict[str, Any] | None:
-    """가장 최근 주의 레짐. 파일명이 ISO 주(`YYYY-Www`)라 사전순 = 시간순이다."""
+    """가장 최근 주의 레짐. 파일명이 ISO 주(`YYYY-Www`)라 사전순 = 시간순이다.
+
+    Args:
+        root: 레짐 문서 디렉터리.
+
+    Returns:
+        사전순 마지막 `*.yaml` 의 내용. 디렉터리나 파일이 없거나 최상위가 매핑이 아니면 None.
+    """
     root = Path(root)
     if not root.exists():
         return None
@@ -141,6 +205,16 @@ def tilts_by_theme(
     """테마 → R 계수. `theme_classes` 는 테마 → `cycle_class` 다.
 
     문서가 없거나 그 칸의 판정이 없으면 **1.0** 이다 — 빠진 것을 역풍으로 읽지 않는다.
+
+    Args:
+        doc: 레짐 문서. None 이거나 `synthetic` 이 참이면 모든 계수가 1.0 이다.
+        theme_classes: 테마 → `cycle_class` 매핑.
+
+    Returns:
+        테마 → R 축 계수. `theme_classes` 의 테마마다 한 항목.
+
+    Raises:
+        ValueError: 문서의 `verdict` 가 `REGIME_TILT` 에 없는 값일 때 (`tilt_for`).
     """
     if (doc or {}).get("synthetic"):
         # **합성 레짐(--dry-run)은 계수를 만들지 않는다.** 경로 검증용 값이 실제 읽는
@@ -156,6 +230,11 @@ def tilts_by_theme(
 
 
 def declared_constants() -> dict[str, Any]:
+    """이 모듈이 선언한 상수와 적용 범위를 한 딕셔너리로 돌려준다.
+
+    Returns:
+        `regime_tilt`·`cycle_classes`·`cadence`·`applies_to`·`claim` 키를 가진 딕셔너리.
+    """
     return {
         "regime_tilt": dict(REGIME_TILT),
         "cycle_classes": list(CYCLE_CLASSES),

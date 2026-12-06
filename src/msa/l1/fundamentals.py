@@ -93,7 +93,15 @@ FUND_COLUMNS = (
 
 @dataclass(frozen=True)
 class FundPanel:
-    """월말 × 테마 재무 집계 + 동일 구성원 비율 + 액션 카운트."""
+    """월말 × 테마 재무 집계 + 동일 구성원 비율 + 액션 카운트.
+
+    Attributes:
+        frame: `(date, theme)` 인덱스, `FUND_COLUMNS` 열의 재무 집계.
+        same_store: `(date, theme)` 인덱스, `ss10_*`·`ss5_*` 열의 동일 구성원 비율.
+        actions: `(date, theme)` 인덱스, `exits_36m`·`entries_36m`·`exits_1m`·`entries_1m`
+            열의 액션 카운트.
+        built_from: 기간·그리드 행 수·PIT 규칙·지연 간격 제외 건수 등 빌드 메타.
+    """
 
     frame: pd.DataFrame  # index (date, theme) — FUND_COLUMNS
     same_store: pd.DataFrame  # index (date, theme) — ss10_*, ss5_*
@@ -109,6 +117,17 @@ class FundPanel:
         )
 
     def wide(self, column: str) -> pd.DataFrame:
+        """`column` 을 date × theme 행렬로. `frame`·`same_store`·`actions` 순서로 찾는다.
+
+        Args:
+            column: 세 표 중 한 곳의 컬럼 이름.
+
+        Returns:
+            날짜 오름차순 인덱스, 테마 열의 행렬. 열 이름은 `theme`.
+
+        Raises:
+            KeyError: 세 표 어디에도 `column` 이 없을 때.
+        """
         for w in self._wides:
             if column in w.columns.get_level_values(0):
                 out = cast(pd.DataFrame, w[column])
@@ -276,6 +295,19 @@ order by theme, bucket
 
 
 def _ss_sql(years: int) -> str:
+    """`years` 년 동일 구성원(same-store) 매출 비율 SQL 을 만든다.
+
+    `t` 와 `t − years` 양쪽에 TTM 매출(> 0)이 있는 기업만 합산하고, 커버리지 분모
+    (`t − years` 의 보고 기업 수)와 구간 안 `acquisitionof` 액션이 있는 기업 수를 함께 낸다.
+    `grid`·`actions` 임시 테이블이 있어야 돈다.
+
+    Args:
+        years: 비교 구간 (년). 열 접두어가 `ss<years>_` 가 된다.
+
+    Returns:
+        `theme`·`date` 와 `ss<years>_rev_t1`·`_rev_t0`·`_ratio_med`·`_n`·`_n_t0`·`_coverage`·
+        `_ma_n` 열을 내는 SQL 문자열.
+    """
     months = years * 12
     tag = f"ss{years}"
     return f"""
@@ -327,7 +359,15 @@ order by 1, 2
 def grid_dates(start: str | pd.Timestamp, end: str | pd.Timestamp) -> pd.DataFrame:
     """asof 날짜(`me`)와 월 버킷 라벨(`bucket` = 그 달 월말). `end` 가 월말이 아니면 **부분 월**을
     `me=end, bucket=end 의 월말` 로 한 행 더 둔다 — 오늘의 스캔이 지난 월말이 아니라 최신
-    데이터로 돈다."""
+    데이터로 돈다.
+
+    Args:
+        start: 시작일. `month_ends` 에 그대로 넘긴다.
+        end: 종료일 (asof). 월말이 아니면 부분 월 행을 하나 더 둔다.
+
+    Returns:
+        `me`·`bucket` 열(둘 다 `datetime.date`)의 프레임.
+    """
     mes = month_ends(start, end)
     rows = [(d, d) for d in mes]
     e = pd.Timestamp(end)
@@ -346,7 +386,23 @@ def build_fund_panel(
     start: str = "1998-01-31",
     end: str | None = None,
 ) -> FundPanel:
-    """테마 × 월말 재무 패널을 만든다. 캐시는 `scan` 계층이 맡는다 (이 함수는 항상 계산한다)."""
+    """테마 × 월말 재무 패널을 만든다. 캐시는 `scan` 계층이 맡는다 (이 함수는 항상 계산한다).
+
+    각 월말 `me` 에서 `datekey ≤ me` 인 최초 보고 분기를 asof 조인하고, `calendardate` 가
+    `STALE_MONTHS` 보다 오래된 분기는 버린다. 끝나면 임시 테이블 `grid`·`q_ttm` 을 지운다.
+
+    Args:
+        store: 재무·가격·액션 스토어.
+        membership: 테마 구성원 배정.
+        start: 그리드 시작일.
+        end: 그리드 종료일. None 이면 스토어 최종일(없으면 오늘).
+
+    Returns:
+        재무 집계·동일 구성원 비율·액션 카운트를 담은 `FundPanel`.
+
+    Raises:
+        StoreError: 구성원이 0개이거나 재무 집계 결과가 0행일 때.
+    """
     members = membership.frame[["ticker", "theme"]].drop_duplicates()
     if members.empty:
         raise StoreError("구성원이 0개다.")

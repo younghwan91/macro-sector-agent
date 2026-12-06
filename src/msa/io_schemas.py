@@ -19,7 +19,16 @@ from typing import Any, TypedDict
 
 
 class RunStepJson(TypedDict):
-    """`<cadence>-run.json` 의 `steps[]` 한 줄 (`msa.pipeline.run.StepResult`)."""
+    """`<cadence>-run.json` 의 `steps[]` 한 줄 (`msa.pipeline.run.StepResult`).
+
+    Attributes:
+        name: 단계 이름.
+        status: 단계 결과 (`ok`·`failed`·`skipped` 등).
+        reason: 결과의 이유. 없으면 빈 문자열.
+        outputs: 단계가 쓴 산출물 경로.
+        seconds: 소요 시간(초).
+        details: 단계별 추가 정보.
+    """
 
     name: str
     status: str
@@ -30,7 +39,23 @@ class RunStepJson(TypedDict):
 
 
 class RunJson(TypedDict):
-    """`state/runs/<asof>/<cadence>-run.json` — 케이던스 실행 한 번의 단계 장부."""
+    """`state/runs/<asof>/<cadence>-run.json` — 케이던스 실행 한 번의 단계 장부.
+
+    Attributes:
+        cadence: 케이던스 이름 (`monthly`·`weekly`·`daily`·`quarterly`).
+        asof: 기준일 (ISO).
+        started_at: 실행 시작 시각 (ISO).
+        write: 산출물을 실제로 썼는지.
+        state_root: 실행이 본 `state/` 경로.
+        params: 실행 인자.
+        stopped: 중간에 멈췄는지.
+        stopped_reason: 멈춘 이유. 없으면 빈 문자열.
+        exit_code: 프로세스 종료코드.
+        steps: 단계별 결과.
+        human_todo: 사람이 할 일.
+        notes: 비고.
+        out_dir: 리포트 디렉터리. 쓰지 않았으면 None.
+    """
 
     cadence: str
     asof: str
@@ -48,7 +73,16 @@ class RunJson(TypedDict):
 
 
 class AlertJson(TypedDict):
-    """`alerts.json` 배열의 원소 하나 (`msa.ops.alerts.Alert`)."""
+    """`alerts.json` 배열의 원소 하나 (`msa.ops.alerts.Alert`).
+
+    Attributes:
+        kind: 알림 종류 문자열.
+        date: 판정 기준일 (ISO).
+        theme: 테마 이름.
+        ticker: 종목 티커. 테마 단위 알림이면 None.
+        facts: 알림 근거 수치 (데이터클래스는 dict 로 깊은 복사).
+        text: 사람에게 보내는 본문.
+    """
 
     kind: str
     date: str

@@ -128,6 +128,13 @@ def count_trials(n_indicators: int = len(SCORED_INDICATORS)) -> dict[str, int]:
         total = windows × [ variants × horizons × (2 + classes)   # IC·스프레드(전체)+IC(클래스)
                           + variants × 1                        # 1M 월별 스프레드 (DSR·PBO)
                           + indicators × horizons ]             # 지표 단독 IC
+
+    Args:
+        n_indicators: 지표 단독 IC 를 본 지표 수. 기본은 점수에 들어가는 지표 전부.
+
+    Returns:
+        계산 재료(`variants`·`horizons`·`classes`·`windows`·`indicators` 등)와
+        `per_window`·`total` 을 담은 딕셔너리.
     """
     variants = len(VARIANTS)
     horizons = len(HORIZONS)
@@ -154,7 +161,13 @@ def count_trials(n_indicators: int = len(SCORED_INDICATORS)) -> dict[str, int]:
 @dataclass(frozen=True)
 class Forward:
     """월말 전진 초과수익. `excess[h]` 는 date × theme,
-    값은 `P[t+h]/P[t] − 1 − (S[t+h]/S[t] − 1)`."""
+    값은 `P[t+h]/P[t] − 1 − (S[t+h]/S[t] − 1)`.
+
+    Attributes:
+        excess: 호라이즌(개월) → date × theme 초과수익. 쓸 수 없는 칸은 NaN.
+        last_complete: 마지막 완결 월말.
+        exclusions: 호라이즌별 제외 건수와 마지막 완결 월.
+    """
 
     excess: dict[int, pd.DataFrame]
     last_complete: pd.Timestamp
@@ -168,6 +181,16 @@ def forward_excess(panel: ThemePanel, horizons: tuple[int, ...]) -> Forward:
     - 끝점 `t+h` 가 **완결된 월**이어야 한다 (라벨 ≤ 패널 최종일). 아니면 NaN 으로 두고 센다.
     - 구간 `(t, t+h]` 의 모든 달에 그 테마의 수익률 관측(`n_ret ≥ 1`)이 있어야 한다. 구성원이
       전부 없는 달은 지수가 정체해 전진 수익률이 0 으로 보이므로 NaN 으로 두고 센다.
+
+    Args:
+        panel: 테마 가격 패널.
+        horizons: 전진 호라이즌 (개월).
+
+    Returns:
+        호라이즌별 초과수익과 제외 건수를 담은 `Forward`.
+
+    Raises:
+        ValueError: 완결된 월이 하나도 없을 때.
     """
     P = panel.index_level("ew")
     Pm = to_month_end(P)
@@ -210,7 +233,15 @@ def forward_excess(panel: ThemePanel, horizons: tuple[int, ...]) -> Forward:
 
 
 def small_sample_history(panel: ThemePanel, themes: ThemeSet) -> pd.DataFrame:
-    """월말 `n_listed < min_constituents` (date × theme, bool). 과거 `n_live` 의 대용이다."""
+    """월말 `n_listed < min_constituents` (date × theme, bool). 과거 `n_live` 의 대용이다.
+
+    Args:
+        panel: 테마 가격 패널.
+        themes: 테마 집합. 여기 없는 패널 테마는 뺀다.
+
+    Returns:
+        월말 × 테마 bool 표. `n_listed` 가 결측이면 True (소표본으로 본다).
+    """
     nl = to_month_end(panel.wide("n_listed"))
     by_id = themes.by_id()
     minc = pd.Series({t: by_id[t].min_constituents for t in nl.columns if t in by_id})
@@ -222,7 +253,15 @@ def small_sample_history(panel: ThemePanel, themes: ThemeSet) -> pd.DataFrame:
 
 
 def _spearman_np(x: np.ndarray, y: np.ndarray) -> tuple[float, int]:
-    """짝으로 값이 있는 항목만 써서 Spearman ρ 와 n. n < 3 이면 (NaN, n). 동률은 평균 순위."""
+    """짝으로 값이 있는 항목만 써서 Spearman ρ 와 n. n < 3 이면 (NaN, n). 동률은 평균 순위.
+
+    Args:
+        x: 1차원 값 배열.
+        y: 같은 길이의 1차원 값 배열.
+
+    Returns:
+        `(ρ, n)`. 순위 분산이 0 이면 ρ 는 NaN.
+    """
     m = ~(np.isnan(x) | np.isnan(y))
     n = int(m.sum())
     if n < 3:
@@ -238,7 +277,15 @@ def _spearman_np(x: np.ndarray, y: np.ndarray) -> tuple[float, int]:
 
 
 def spearman(x: pd.Series, y: pd.Series) -> tuple[float, int]:
-    """`_spearman_np` 의 Series 판 — 인덱스 이름으로 짝을 맞춘다."""
+    """`_spearman_np` 의 Series 판 — 인덱스 이름으로 짝을 맞춘다.
+
+    Args:
+        x: 값 시리즈.
+        y: 값 시리즈. 인덱스 합집합으로 맞추고 한쪽에만 있는 항목은 버린다.
+
+    Returns:
+        `(ρ, n)`.
+    """
     both = pd.concat([x, y], axis=1)
     return _spearman_np(
         both.iloc[:, 0].to_numpy(dtype=float), both.iloc[:, 1].to_numpy(dtype=float)
@@ -250,6 +297,13 @@ def _spearman_rows(X: np.ndarray, Y: np.ndarray) -> tuple[np.ndarray, np.ndarray
 
     유효(둘 다 값 있음) 항목을 열 순서대로 앞에 모은 뒤, 유효 개수 n 이 같은 행끼리 (r × n) 밀집
     배열로 한 번에 계산한다. 밀집 행의 `mean`·`sum` 은 1차원 배열과 같은 합산 순서를 쓴다.
+
+    Args:
+        X: (행 × 열) 값 배열.
+        Y: 같은 모양의 값 배열.
+
+    Returns:
+        `(ic, n)` — 행별 ρ(유효 개수 < 3 이거나 순위 분산 0 이면 NaN)와 행별 유효 개수.
     """
     m = ~(np.isnan(X) | np.isnan(Y))
     n = m.sum(axis=1)
@@ -278,7 +332,15 @@ def _spearman_rows(X: np.ndarray, Y: np.ndarray) -> tuple[np.ndarray, np.ndarray
 def _score_matrices(
     scores: pd.DataFrame, variants: tuple[str, ...]
 ) -> tuple[dict[str, np.ndarray], list[str], pd.DatetimeIndex]:
-    """`scoreboard_history` 긴 표 → 변형별 (월말 × 테마) 행렬, 테마 목록, 월말 인덱스."""
+    """`scoreboard_history` 긴 표 → 변형별 (월말 × 테마) 행렬, 테마 목록, 월말 인덱스.
+
+    Args:
+        scores: `(date, theme)` 인덱스 점수 긴 표.
+        variants: 행렬로 만들 열 이름. 첫 변형의 테마·월말이 축이 된다.
+
+    Returns:
+        `(변형 → float 행렬, 테마 목록, 월말 인덱스)`.
+    """
     wide = {v: scores[v].unstack("theme").sort_index() for v in variants}
     themes = list(wide[variants[0]].columns)
     dates = pd.DatetimeIndex(wide[variants[0]].index)
@@ -301,6 +363,21 @@ def rank_ic_series(
     `scores` 는 `scoreboard_history` 의 긴 표(index (date, theme)). `partition` 은 `all` 또는
     `cycle_class`. n 이 문턱 미만인 (date, partition) 은 행을 만들되 ic=NaN 으로 남긴다 — 빠진 달을
     세기 위해서다. `horizons` 를 주면 `fwd.excess` 중 그 호라이즌만 쓴다.
+
+    Args:
+        scores: `scoreboard_history` 형식의 점수 긴 표.
+        fwd: 전진 초과수익.
+        classes: 테마 → `cycle_class`.
+        variants: IC 를 잴 점수 열.
+        horizons: 쓸 호라이즌. None 이면 `fwd.excess` 의 전부.
+        min_n: 전체 파티션의 최소 테마 수.
+        min_n_class: 클래스 파티션의 최소 테마 수.
+
+    Returns:
+        `horizon`·`date` 순으로 정렬한 긴 표. 어느 테마도 전진 수익률이 없는 달은 행이 없다.
+
+    Raises:
+        ValueError: IC 를 계산할 (월말, 호라이즌) 쌍이 하나도 없을 때.
     """
     X, themes, dates = _score_matrices(scores, variants)
     col_of = {t: j for j, t in enumerate(themes)}
@@ -349,7 +426,18 @@ def indicator_ic_series(
 ) -> pd.DataFrame:
     """지표 단독 rank-IC (방향 `ORIENTATION` 반영, 전체 파티션만).
 
-    열: date, indicator, horizon, ic, n."""
+    열: date, indicator, horizon, ic, n.
+
+    Args:
+        ind: 월말 × 테마 지표.
+        fwd: 전진 초과수익.
+        indicators: IC 를 잴 지표. 지표 표에 없는 것은 건너뛴다.
+        horizons: 쓸 호라이즌. None 이면 `fwd.excess` 의 전부.
+        min_n: 최소 테마 수. 미만이면 ic=NaN.
+
+    Returns:
+        긴 표. 잴 지표가 하나도 없으면 빈 프레임.
+    """
     chunks: list[pd.DataFrame] = []
     hs = tuple(horizons) if horizons is not None else tuple(fwd.excess)
     for i in indicators:
@@ -391,6 +479,17 @@ def spread_series(
     열: date, variant, horizon, spread, ret_top, ret_bot, n_universe, n_small_excluded.
     소표본 버킷은 양끝에서 제외한다 (머리말). 우주(스코어·전진수익 모두 있고 소표본 아님)가
     `min_n` 미만이면 spread=NaN 으로 남기고 센다.
+
+    Args:
+        scores: `scoreboard_history` 형식의 점수 긴 표.
+        fwd: 전진 초과수익.
+        small: 월말 × 테마 소표본 bool 표. 표에 없는 칸은 소표본으로 본다.
+        variants: 스프레드를 잴 점수 열.
+        k: 상위·하위 테마 수.
+        min_n: 우주의 최소 테마 수.
+
+    Returns:
+        `horizon`·`date` 순으로 정렬한 긴 표 (전진 수익률이 하나도 없는 달은 행이 없다).
     """
     rows: list[dict[str, Any]] = []
     X, themes, dates = _score_matrices(scores, variants)
@@ -436,6 +535,14 @@ def spread_series(
 
 
 def ar1(x: pd.Series) -> float:
+    """시계열의 1차 자기상관 (결측 제거 후 인접 관측끼리의 피어슨 상관).
+
+    Args:
+        x: 시계열.
+
+    Returns:
+        AR(1) 계수. 관측이 3 미만이거나 표준편차가 0 이면 NaN.
+    """
     s = x.dropna()
     if len(s) < 3:
         return float("nan")
@@ -444,7 +551,15 @@ def ar1(x: pd.Series) -> float:
 
 
 def effective_n(n: int, rho: float) -> float:
-    """AR(1) 자기상관 ρ 를 가진 길이 n 시계열의 유효 관측 수 ≈ n(1−ρ)/(1+ρ). 최소 1."""
+    """AR(1) 자기상관 ρ 를 가진 길이 n 시계열의 유효 관측 수 ≈ n(1−ρ)/(1+ρ). 최소 1.
+
+    Args:
+        n: 관측 수.
+        rho: AR(1) 계수. ±0.999 로 자른다.
+
+    Returns:
+        유효 관측 수. `n ≤ 0` 이거나 `rho` 가 NaN 이면 NaN.
+    """
     if n <= 0 or math.isnan(rho):
         return float("nan")
     r = max(min(rho, 0.999), -0.999)
@@ -453,7 +568,17 @@ def effective_n(n: int, rho: float) -> float:
 
 @cache
 def _boot_index(n: int, block: int, n_boot: int, seed: int) -> np.ndarray:
-    """이동블록 재표집 인덱스 (n_boot × n). 같은 (n, L, n_boot, seed) 면 같은 난수열이다."""
+    """이동블록 재표집 인덱스 (n_boot × n). 같은 (n, L, n_boot, seed) 면 같은 난수열이다.
+
+    Args:
+        n: 원 시계열 길이.
+        block: 블록 길이 L. `n` 이하여야 한다.
+        n_boot: 재표집 횟수.
+        seed: 난수 시드.
+
+    Returns:
+        읽기 전용 정수 인덱스 배열 (`n_boot × n`). 호출 인자별로 캐시된다.
+    """
     rng = np.random.default_rng(seed)
     n_blocks = math.ceil(n / block)
     starts = rng.integers(0, n - block + 1, size=(n_boot, n_blocks))
@@ -474,6 +599,17 @@ def block_bootstrap_mean(
 
     길이 L 블록의 시작점을 균등 추출해 이어 붙이고 원 길이로 자른다. n < 2L 이면 블록을 n//2
     로 줄이고 그 사실을 `block_used` 로 적는다. NaN 은 제거하고 센다 (시계열 순서는 유지).
+
+    Args:
+        x: 시계열.
+        block: 블록 길이 (개월).
+        n_boot: 재표집 횟수.
+        seed: 난수 시드.
+        alpha: 양측 유의수준. CI 는 `alpha/2`·`1 − alpha/2` 분위수.
+
+    Returns:
+        `mean`·`n`·`n_boot`·`ci_lo`·`ci_hi`·`se_boot`·`block_used` 딕셔너리. 관측이 4 미만이면
+        CI·`se_boot` 는 NaN, `block_used` 는 0.
     """
     s = x.dropna().to_numpy(dtype=float)
     n = len(s)
@@ -497,6 +633,13 @@ def mean_pairwise_corr(x: pd.DataFrame, *, min_months: int = 60) -> tuple[int, f
 
     `min_months` 관측 미만인 열은 버리고, 남은 열이 2개 미만이면 (n, NaN, NaN).
     `avg_cross_corr`(테마 간)와 L4 백테스트(테마 내 종목 간·테마 간 IC)가 같은 식을 쓴다.
+
+    Args:
+        x: 월 × 열 시계열 표.
+        min_months: 열을 남길 최소 관측 수이자 쌍별 상관의 최소 공통 관측 수.
+
+    Returns:
+        `(n, ρ̄, n_eff)`. 유효한 쌍별 상관이 하나도 없으면 ρ̄·n_eff 가 NaN.
     """
     x = x.loc[:, x.notna().sum() >= min_months]
     n = x.shape[1]
@@ -519,6 +662,14 @@ def avg_cross_corr(
     원수익률(`raw`)과 SPY 초과수익(`excess`) 둘 다 낸다 — IC 가 쓰는 것은 후자다. 원수익률의
     ρ̄ 는 시장 공통 요인이 지배해 유효 테마 수가 1/ρ̄ 근방으로 무너진다; 초과수익의 ρ̄ 가 횡단면
     순위 정보의 유효 폭에 가깝다.
+
+    Args:
+        panel: 테마 가격 패널.
+        start: 이 월말 이후만 쓴다. None 이면 전 구간.
+        min_months: 테마를 남길 최소 월 관측 수.
+
+    Returns:
+        `n_themes_{raw,excess}`·`avg_corr_{raw,excess}`·`n_eff_themes_{raw,excess}` 딕셔너리.
     """
     P = to_month_end(panel.index_level("ew"))
     r = P.pct_change(fill_method=None)
@@ -534,6 +685,15 @@ def avg_cross_corr(
 
 
 def _summarize_series(x: pd.Series, *, label: dict[str, Any]) -> dict[str, Any]:
+    """월별 시계열 하나의 요약 — 평균·중앙값·표준편차·t·AR1·유효 n·부트스트랩 CI·양수 비율.
+
+    Args:
+        x: 날짜 인덱스 시계열. 결측은 지운다.
+        label: 요약 행 앞에 붙일 키 (window·horizon·variant 등).
+
+    Returns:
+        `label` 에 요약 열을 더한 딕셔너리. 관측이 없으면 값들이 NaN·None.
+    """
     s = x.dropna()
     bs = block_bootstrap_mean(s)
     rho = ar1(s)
@@ -564,6 +724,15 @@ def _summarize_series(x: pd.Series, *, label: dict[str, Any]) -> dict[str, Any]:
 
 
 def _window_slice(df: pd.DataFrame, window: str) -> pd.DataFrame:
+    """검정 창으로 자른다 — `primary` 면 `PRIMARY_START` 이후, 그 밖은 그대로.
+
+    Args:
+        df: `date` 열이 있는 긴 표.
+        window: `primary` 또는 `full`.
+
+    Returns:
+        잘린 표 (복사하지 않은 부분 선택).
+    """
     if window == "primary":
         return df[df["date"] >= PRIMARY_START]
     return df
@@ -579,6 +748,18 @@ def _summarize(
 
     `keys` 에는 `horizon` 이 있어야 하며 int 로 실린다. `extra(g, rec)` 는 그룹 프레임을 보고
     요약에 열을 더한다 (IC: 평균 테마 수, 스프레드: 평균 우주 크기).
+
+    Args:
+        df: `date` 와 `keys`·`value` 열이 있는 긴 표.
+        keys: 묶음 키. `horizon` 을 포함해야 한다.
+        value: 요약할 값 열.
+        extra: 그룹별로 요약 행에 열을 더하는 콜백. None 이면 쓰지 않는다.
+
+    Returns:
+        window·horizon·나머지 키 순 열의 요약 표. 입력이 비면 빈 프레임.
+
+    Raises:
+        KeyError: `keys` 에 `horizon` 이 없을 때.
     """
     rows = []
     if df.empty:
@@ -600,26 +781,61 @@ def _summarize(
 
 
 def _ic_extra(g: pd.DataFrame, rec: dict[str, Any]) -> None:
+    """IC 요약 행에 `mean_n_themes`(IC 가 있는 달의 평균 테마 수)를 더한다.
+
+    Args:
+        g: 한 그룹의 IC 긴 표.
+        rec: 요약 행. 여기에 쓴다.
+    """
     rec["mean_n_themes"] = (
         float(g.loc[g["ic"].notna(), "n"].mean()) if rec["n_months"] else float("nan")
     )
 
 
 def _spread_extra(g: pd.DataFrame, rec: dict[str, Any]) -> None:
+    """스프레드 요약 행에 평균 우주 크기와 평균 소표본 제외 수를 더한다.
+
+    Args:
+        g: 한 그룹의 스프레드 긴 표.
+        rec: 요약 행. 여기에 쓴다.
+    """
     rec["mean_n_universe"] = float(g["n_universe"].mean())
     rec["mean_n_small_excluded"] = float(g["n_small_excluded"].mean())
 
 
 def summarize_ic(ic: pd.DataFrame) -> pd.DataFrame:
-    """window × horizon × variant × partition 요약. `n_months_dropped` 는 문턱 미만으로 빠진 달."""
+    """window × horizon × variant × partition 요약. `n_months_dropped` 는 문턱 미만으로 빠진 달.
+
+    Args:
+        ic: `rank_ic_series` 의 긴 표.
+
+    Returns:
+        요약 표 (`mean_n_themes` 포함). 입력이 비면 빈 프레임.
+    """
     return _summarize(ic, ("variant", "horizon", "partition"), "ic", _ic_extra)
 
 
 def summarize_indicator_ic(iic: pd.DataFrame) -> pd.DataFrame:
+    """지표 단독 IC 의 window × horizon × indicator 요약.
+
+    Args:
+        iic: `indicator_ic_series` 의 긴 표.
+
+    Returns:
+        요약 표. 입력이 비면 빈 프레임.
+    """
     return _summarize(iic, ("indicator", "horizon"), "ic")
 
 
 def summarize_spread(sp: pd.DataFrame) -> pd.DataFrame:
+    """스프레드의 window × horizon × variant 요약 (12개월 블록 부트스트랩 CI 포함).
+
+    Args:
+        sp: `spread_series` 형식의 긴 표 (짝지은 차 표도 같은 형식이다).
+
+    Returns:
+        요약 표 (`mean_n_universe`·`mean_n_small_excluded` 포함). 입력이 비면 빈 프레임.
+    """
     return _summarize(sp, ("variant", "horizon"), "spread", _spread_extra)
 
 
@@ -636,6 +852,14 @@ def breadth_lead_episodes(
     활성이 아니면 이후 `lag_search` 개월 안의 첫 브레드스 전환까지를 음수로, 그것도 없으면
     `lead = NaN`, `kind = none`.
     반환 열: theme, cycle_class, date, lead, kind ∈ {lead, same, lag, none}.
+
+    Args:
+        ind: 월말 × 테마 지표 (`above_200`·`breadth_200`).
+        classes: 테마 → `cycle_class`. 없는 테마는 None.
+        lag_search: 전환 뒤 브레드스 전환을 찾는 개월 수.
+
+    Returns:
+        에피소드 긴 표. 에피소드가 없으면 열만 있는 빈 표.
     """
     ab = ind.wide("above_200")
     br = ind.wide("breadth_200")
@@ -675,7 +899,15 @@ def breadth_lead_episodes(
 
 
 def breadth_cross_precision(ind: Indicators, *, search: int = BREADTH_LAG_SEARCH) -> dict[str, Any]:
-    """반대 방향 — 브레드스 상향 전환 뒤 `search` 개월 안에 지수가 돌았는가 (또는 이미 위였는가)."""
+    """반대 방향 — 브레드스 상향 전환 뒤 `search` 개월 안에 지수가 돌았는가 (또는 이미 위였는가).
+
+    Args:
+        ind: 월말 × 테마 지표 (`above_200`·`breadth_200`).
+        search: 전환 뒤 지수 전환을 찾는 개월 수.
+
+    Returns:
+        브레드스 전환 수, 이미 위였던 수, 뒤따른 수, 둘 다 아닌 수, 조건부 비율, `search_months`.
+    """
     ab = ind.wide("above_200")
     br = ind.wide("breadth_200")
     n = followed = already = 0
@@ -708,7 +940,14 @@ def breadth_cross_precision(ind: Indicators, *, search: int = BREADTH_LAG_SEARCH
 
 def summarize_breadth_lead(ep: pd.DataFrame) -> pd.DataFrame:
     """에피소드 분포 — 전체와 `cycle_class` 별. lead 는 kind ∈ {lead, same, lag} 만
-    (none 은 NaN)."""
+    (none 은 NaN).
+
+    Args:
+        ep: `breadth_lead_episodes` 의 긴 표.
+
+    Returns:
+        `group`(all 또는 클래스)별 에피소드 수·종류별 수·비율·선행 개월 분포 표.
+    """
     rows = []
     groups: list[tuple[str, pd.DataFrame]] = [("all", ep)]
     groups += [(str(c), g) for c, g in ep.groupby("cycle_class")]
@@ -741,7 +980,17 @@ def summarize_breadth_lead(ep: pd.DataFrame) -> pd.DataFrame:
 
 
 def dsr_of_series(x: pd.Series, n_trials: int, *, horizon: int) -> dict[str, float]:
-    """IC·스프레드 시계열의 DSR — 중첩 그대로(낙관)와 h 개월 간격 비중첩 서브샘플(offset 0)."""
+    """IC·스프레드 시계열의 DSR — 중첩 그대로(낙관)와 h 개월 간격 비중첩 서브샘플(offset 0).
+
+    Args:
+        x: 월별 시계열. 결측은 지운다.
+        n_trials: DSR 의 시도 수.
+        horizon: 호라이즌 (개월). 비중첩 서브샘플 간격.
+
+    Returns:
+        `dsr_overlapping`·`dsr_nonoverlapping`·`n`·`n_nonoverlapping`. 비중첩 관측이 10 미만이면
+        `dsr_nonoverlapping` 은 NaN.
+    """
     s = x.dropna()
     overlap = deflated_sharpe_ratio(s, n_trials)
     sub = s.iloc[::horizon] if horizon > 1 else s
@@ -762,7 +1011,21 @@ def pbo_of_spreads(
     max_splits: int = PBO_MAX_SPLITS,
     variants: Sequence[str] = VARIANTS,
 ) -> dict[str, Any]:
-    """열 = 스코어 변형(L1 은 7)의 월별 스프레드 → CSCV PBO (S=16, 기본 전수 조합)."""
+    """열 = 스코어 변형(L1 은 7)의 월별 스프레드 → CSCV PBO (S=16, 기본 전수 조합).
+
+    어느 변형이라도 결측인 달은 뺀다.
+
+    Args:
+        sp: `spread_series` 의 긴 표.
+        window: `primary` 또는 `full`.
+        horizon: 호라이즌 (개월).
+        max_splits: CSCV 조합 수 상한.
+        variants: 전략 열로 쓸 변형.
+
+    Returns:
+        `window`·`horizon`·`n_months`·`strategies` 와 `pbo` 등. 관측이 `2 × PBO_BLOCKS` 미만이면
+        `pbo=NaN` 과 `note`.
+    """
     sub = _window_slice(sp[sp["horizon"] == horizon], window)
     mat = sub.pivot(index="date", columns="variant", values="spread")[list(variants)].sort_index()
     mat = mat.dropna(how="any")
@@ -795,6 +1058,19 @@ def overfitting_summary(
     *,
     pbo_max_splits: int = PBO_MAX_SPLITS,
 ) -> dict[str, Any]:
+    """과최적화 정산 — 창·변형·계열·호라이즌별 DSR 과 창·호라이즌별 PBO.
+
+    복합 점수(`score`)는 시도 수 1 의 DSR(`dsr_n1`)도 함께 싣는다.
+
+    Args:
+        ic: `rank_ic_series` 의 긴 표 (전체 파티션만 쓴다).
+        sp: `spread_series` 의 긴 표.
+        trials: `count_trials()` 결과. `total` 이 DSR 시도 수다.
+        pbo_max_splits: CSCV 조합 수 상한.
+
+    Returns:
+        `trials`·`dsr_threshold`·`pbo_threshold`·`dsr`(목록)·`pbo`(목록) 딕셔너리.
+    """
     out: dict[str, Any] = {
         "trials": trials,
         "dsr_threshold": DSR_THRESHOLD,
@@ -838,7 +1114,15 @@ def overfitting_summary(
 
 
 def _cell(summ: pd.DataFrame, variant: str) -> pd.DataFrame:
-    """관문 칸 — 주 창 · 관문 호라이즌 · 전체 파티션 · `variant`."""
+    """관문 칸 — 주 창 · 관문 호라이즌 · 전체 파티션 · `variant`.
+
+    Args:
+        summ: `summarize_ic` 의 요약 표.
+        variant: 변형 이름.
+
+    Returns:
+        조건에 맞는 행 (없으면 빈 표).
+    """
     return summ[
         (summ["window"] == "primary")
         & (summ["horizon"] == GATE_HORIZON)
@@ -848,7 +1132,15 @@ def _cell(summ: pd.DataFrame, variant: str) -> pd.DataFrame:
 
 
 def verdict(ic_summary: pd.DataFrame, overfit: dict[str, Any]) -> dict[str, Any]:
-    """`docs/10` §2.3 — 주 창·12M·복합 IC 의 CI 가 0 을 넘는가. 나머지는 진단 줄로 덧붙인다."""
+    """`docs/10` §2.3 — 주 창·12M·복합 IC 의 CI 가 0 을 넘는가. 나머지는 진단 줄로 덧붙인다.
+
+    Args:
+        ic_summary: `summarize_ic` 의 요약 표.
+        overfit: `overfitting_summary` 의 결과.
+
+    Returns:
+        `gate`(pass·fail, 관문 칸이 비면 undetermined)와 IC·CI·DSR·PBO·블록 단독 진단.
+    """
     g = _cell(ic_summary, "score")
     if g.empty:
         return {"gate": "undetermined", "reason": "관문 셀이 비어 있다"}
@@ -911,6 +1203,23 @@ def verdict(ic_summary: pd.DataFrame, overfit: dict[str, Any]) -> dict[str, Any]
 
 @dataclass(frozen=True)
 class BacktestResult:
+    """L1 관문 0 백테스트의 산출 전부.
+
+    Attributes:
+        ic: 월별 rank-IC 긴 표.
+        ic_summary: IC 요약.
+        indicator_ic_summary: 지표 단독 IC 요약.
+        spread: 월별 상위 K − 하위 K 스프레드 긴 표.
+        spread_summary: 스프레드 요약.
+        breadth_lead: 브레드스 선행 에피소드 표.
+        breadth_lead_summary: 에피소드 분포 요약.
+        overfitting: 시도 수·DSR·PBO 정산.
+        verdict: 관문 판정.
+        meta: 선언 상수·스코어 월 범위·제외 건수·입력 정보.
+        out_dir: 산출물 디렉터리. 쓰지 않았으면 None.
+        indicator_ic: 지표 단독 월별 IC 긴 표. 계산하지 않았으면 빈 프레임.
+    """
+
     ic: pd.DataFrame
     ic_summary: pd.DataFrame
     indicator_ic_summary: pd.DataFrame
@@ -935,7 +1244,22 @@ def run_backtest_frames(
     pbo_max_splits: int = PBO_MAX_SPLITS,
 ) -> BacktestResult:
     """이미 로드된 패널·지표로 백테스트 전체를 돈다 (스토어 불필요 — 테스트와 `run_backtest`
-    공용)."""
+    공용).
+
+    Args:
+        panel: 테마 가격 패널.
+        ind: 월말 × 테마 지표.
+        themes: 테마 집합.
+        scores: 미리 계산한 `scoreboard_history` 표. None 이면 계산한다.
+        with_indicator_ic: False 면 지표 단독 IC 를 건너뛴다.
+        pbo_max_splits: CSCV 조합 수 상한.
+
+    Returns:
+        `out_dir` 이 None 인 `BacktestResult`.
+
+    Raises:
+        ValueError: 완결된 월이 없거나 IC 를 계산할 (월말, 호라이즌) 쌍이 없을 때.
+    """
     by_id = themes.by_id()
     if scores is None:
         log.info("backtest: 전 월말 스코어보드 계산")
@@ -1012,6 +1336,17 @@ def load_inputs(
     """`msa scan` 과 같은 경로(`scan.prepare_inputs`)로 패널·지표를 (캐시에서) 가져온다.
 
     FRED 는 받지 않고(`allow_fetch=False`) 미분류 시총 관문은 건너뛴다 — 백테스트는 스캔이 아니다.
+
+    Args:
+        force: True 면 캐시를 무시하고 다시 만든다.
+        compute_vcp: VCP 지표를 계산할지.
+
+    Returns:
+        `(패널, 지표, 테마 집합, ScanInputs.info())`.
+
+    Raises:
+        BacktestStoreRefused: 스토어가 생존 편향 없음을 선언하지 않았을 때.
+        StoreError: 스토어가 없거나 구성원이 0개이거나 패널·재무 빌드가 실패할 때.
     """
     from msa.data.store import require_backtest_store
     from msa.l1.scan import prepare_inputs
@@ -1026,6 +1361,21 @@ def load_inputs(
 def run_backtest(
     *, out_root: Path | None = None, write: bool = True, force: bool = False
 ) -> BacktestResult:
+    """`msa backtest l1` — 캐시에서 입력을 받아 관문 0 을 돌리고 산출물을 쓴다.
+
+    Args:
+        out_root: 산출물 루트. None 이면 `paths().backtests_l1`.
+        write: True 면 `<out_root>/<store_end>/` 에 쓴다.
+        force: True 면 입력 캐시를 무시하고 다시 만든다.
+
+    Returns:
+        메타에 입력 정보를 더하고 `out_dir` 을 채운 `BacktestResult` (안 썼으면 None).
+
+    Raises:
+        BacktestStoreRefused: 스토어가 생존 편향 없음을 선언하지 않았을 때.
+        StoreError: 입력 준비가 실패할 때.
+        ValueError: 완결된 월이 없거나 IC 를 계산할 쌍이 없을 때.
+    """
     from msa.config import paths
 
     panel, ind, themes, info = load_inputs(force=force)
@@ -1040,6 +1390,12 @@ def run_backtest(
 
 
 def write_outputs(res: BacktestResult, out_dir: Path) -> None:
+    """백테스트 산출물(CSV·JSON·`report.txt`)을 디렉터리에 쓴다. 디렉터리가 없으면 만든다.
+
+    Args:
+        res: 백테스트 결과. 지표 단독 IC 가 비면 그 CSV 는 쓰지 않는다.
+        out_dir: 쓸 디렉터리.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     res.ic.to_csv(out_dir / "ic_timeseries.csv", index=False)
     res.ic_summary.to_csv(out_dir / "ic_summary.csv", index=False)
@@ -1079,7 +1435,14 @@ def write_outputs(res: BacktestResult, out_dir: Path) -> None:
 
 
 def _plain(o: Any) -> Any:
-    """numpy 스칼라·배열·Timestamp → JSON 평문 (`dump_json` 의 `default=str` 에 앞서 변환한다)."""
+    """numpy 스칼라·배열·Timestamp → JSON 평문 (`dump_json` 의 `default=str` 에 앞서 변환한다).
+
+    Args:
+        o: 변환할 값. dict·list·tuple 은 재귀로 내려간다.
+
+    Returns:
+        변환한 값 (tuple 은 list 로, Timestamp 는 ISO 날짜 문자열로). 그 밖은 그대로.
+    """
     if isinstance(o, dict):
         return {k: _plain(v) for k, v in o.items()}
     if isinstance(o, list | tuple):
@@ -1094,11 +1457,28 @@ def _plain(o: Any) -> Any:
 
 
 def _pct(x: Any, w: int = 6, p: int = 0) -> str:
-    """고정폭 백분율 (기호 없음, `%` 없음) — `msa.fmt.num` 에 ×100 만 얹은 것."""
+    """고정폭 백분율 (기호 없음, `%` 없음) — `msa.fmt.num` 에 ×100 만 얹은 것.
+
+    Args:
+        x: 비율 값. None·NaN 이면 NaN 으로 그린다.
+        w: 폭.
+        p: 소수 자릿수.
+
+    Returns:
+        고정폭 문자열.
+    """
     return _fmt(float(x) * 100.0 if x is not None and pd.notna(x) else float("nan"), w, p)
 
 
 def _sorted(df: pd.DataFrame) -> pd.DataFrame:
+    """요약 표를 window·horizon·variant 순으로 정렬한다 (window·variant 는 선언 순서).
+
+    Args:
+        df: `window`·`horizon`·`variant` 열이 있는 요약 표.
+
+    Returns:
+        정렬한 표.
+    """
     return df.sort_values(
         ["window", "horizon", "variant"],
         key=lambda c: c.map(_order) if c.name in ("window", "variant") else c,
@@ -1106,6 +1486,14 @@ def _sorted(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _ic_table(res: BacktestResult) -> list[str]:
+    """리포트 [1] — 전체 파티션 rank-IC 요약 표.
+
+    Args:
+        res: 백테스트 결과.
+
+    Returns:
+        제목·머리줄·행 목록.
+    """
     hdr = (
         f"{'window':<8}{'h':>3} {'variant':<8}{'N':>5}{'N_eff':>7}{'mean':>8}{'ci_lo':>8}"
         f"{'ci_hi':>8}{'t_eff':>7}{'AR1':>6}{'pos%':>6}{'drop':>5}"
@@ -1123,6 +1511,14 @@ def _ic_table(res: BacktestResult) -> list[str]:
 
 
 def _class_table(res: BacktestResult) -> list[str]:
+    """리포트 [2] — `cycle_class` 별 블록 단독 IC (주 창·12M).
+
+    Args:
+        res: 백테스트 결과.
+
+    Returns:
+        제목·머리줄·클래스별 행 목록. 요약이 없는 클래스는 건너뛴다.
+    """
     out = [
         "[2] cycle_class 별 블록 단독 IC (주 창 · 12M · 평균 IC [CI] · 평균 n)"
         " — `02` §7 가중치 표의 주장 대조"
@@ -1151,6 +1547,14 @@ def _class_table(res: BacktestResult) -> list[str]:
 
 
 def _spread_table(res: BacktestResult) -> list[str]:
+    """리포트 [3] — 상위 8 − 하위 8 스프레드 요약 표.
+
+    Args:
+        res: 백테스트 결과.
+
+    Returns:
+        제목·머리줄·행 목록.
+    """
     hdr = (
         f"{'window':<8}{'h':>3} {'variant':<8}{'N':>5}{'mean':>9}{'ci_lo':>9}{'ci_hi':>9}"
         f"{'hit%':>6}{'AR1':>6}{'ū':>6}{'small':>6}"
@@ -1167,6 +1571,14 @@ def _spread_table(res: BacktestResult) -> list[str]:
 
 
 def _breadth_lines(res: BacktestResult) -> list[str]:
+    """리포트 [4] — 브레드스 선행 에피소드 분포와 반대 방향 정밀도.
+
+    Args:
+        res: 백테스트 결과.
+
+    Returns:
+        리포트 줄 목록.
+    """
     out = [
         "[4] breadth_lead 실측 — 지수 SMA200 상향 전환 에피소드에서 브레드스가 먼저 돈 개월 수"
         " (상한 없음)"
@@ -1194,6 +1606,14 @@ def _breadth_lines(res: BacktestResult) -> list[str]:
 
 
 def _overfit_lines(res: BacktestResult) -> list[str]:
+    """리포트 [6] — 시도 수 산식, 비중첩 DSR 표, PBO 줄.
+
+    Args:
+        res: 백테스트 결과.
+
+    Returns:
+        리포트 줄 목록.
+    """
     t = res.overfitting["trials"]
     out = ["[6] 과최적화 정산"]
     out.append(
@@ -1223,6 +1643,17 @@ def _overfit_lines(res: BacktestResult) -> list[str]:
 
 
 def render_report(res: BacktestResult) -> str:
+    """사람이 읽는 `report.txt` — 판정, [1]~[7] 표, 제외 건수.
+
+    Args:
+        res: 백테스트 결과.
+
+    Returns:
+        줄바꿈으로 이은 리포트 본문.
+
+    Raises:
+        KeyError: `res.meta` 에 `run_backtest_frames` 가 만드는 키가 없을 때.
+    """
     m = res.meta
     v = res.verdict
     sm = m["score_months"]
@@ -1306,4 +1737,12 @@ _ORDER = {**{w: i for i, w in enumerate(WINDOWS)}, **{v: i for i, v in enumerate
 
 
 def _order(x: Any) -> int:
+    """window·variant 값의 선언 순서. 모르는 값은 99.
+
+    Args:
+        x: window 또는 variant 값.
+
+    Returns:
+        정렬 키.
+    """
     return _ORDER.get(x, 99)

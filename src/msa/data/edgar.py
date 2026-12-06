@@ -55,28 +55,44 @@ __all__ = [
 
 @dataclass(frozen=True)
 class C:
-    """us-gaap 개념 하나."""
+    """us-gaap 개념 하나.
+
+    Attributes:
+        name: us-gaap 개념 이름 (예: `NetIncomeLoss`).
+    """
 
     name: str
 
 
 @dataclass(frozen=True)
 class First:
-    """앞에서부터 처음 값이 있는 것."""
+    """앞에서부터 처음 값이 있는 것.
+
+    Attributes:
+        parts: 우선순위 순서의 하위 식.
+    """
 
     parts: tuple[Expr, ...]
 
 
 @dataclass(frozen=True)
 class Sum:
-    """값이 있는 것만 더한다. 하나도 없으면 없음."""
+    """값이 있는 것만 더한다. 하나도 없으면 없음.
+
+    Attributes:
+        parts: 더할 하위 식.
+    """
 
     parts: tuple[Expr, ...]
 
 
 @dataclass(frozen=True)
 class Neg:
-    """부호를 뒤집는다 — 현금 유출 개념(양수로 보고)을 Sharadar 의 음수 규약으로."""
+    """부호를 뒤집는다 — 현금 유출 개념(양수로 보고)을 Sharadar 의 음수 규약으로.
+
+    Attributes:
+        part: 부호를 뒤집을 하위 식.
+    """
 
     part: Expr
 
@@ -85,10 +101,26 @@ Expr = C | First | Sum | Neg
 
 
 def first(*names: str | Expr) -> First:
+    """`First` 사슬을 만든다. 문자열은 `C` 로 감싼다.
+
+    Args:
+        *names: 개념 이름 또는 하위 식, 우선순위 순서.
+
+    Returns:
+        앞에서부터 처음 값이 있는 것을 고르는 식.
+    """
     return First(tuple(C(n) if isinstance(n, str) else n for n in names))
 
 
 def total(*names: str | Expr) -> Sum:
+    """`Sum` 식을 만든다. 문자열은 `C` 로 감싼다.
+
+    Args:
+        *names: 개념 이름 또는 하위 식.
+
+    Returns:
+        값이 있는 것만 더하는 식.
+    """
     return Sum(tuple(C(n) if isinstance(n, str) else n for n in names))
 
 
@@ -101,6 +133,11 @@ class FieldSpec:
     """`fundamentals` 열 하나를 어디서 어떻게 읽는가.
 
     `key` 는 못 찾으면 NULL, `component` 는 그 표가 있으면 0 (`docs/28` §8.2).
+
+    Attributes:
+        statement: 속한 재무제표 (`income`·`cash`·`balance`).
+        role: `key`(못 찾으면 NULL) 또는 `component`(표가 있으면 0).
+        expr: 값을 읽을 개념 사슬.
     """
 
     statement: Statement
@@ -236,7 +273,16 @@ ZERO_LABEL = "(0: 개념 없음)"
 
 @dataclass
 class IngestReport:
-    """조용히 버리거나 채운 것을 센다 (`CLAUDE.md` §2)."""
+    """조용히 버리거나 채운 것을 센다 (`CLAUDE.md` §2).
+
+    Attributes:
+        zero_filled: 열별로, 표는 있는데 개념이 없어 0 으로 채운 분기 수.
+        underivable: 열별로, 개념은 보고됐지만 분기값을 만들 수 없어 NULL 로 둔 분기 수.
+        missing: 열별로, 핵심 항목(`key`)·주식 수를 찾지 못해 NULL 로 둔 분기 수.
+        after_datekey: 열별로, 값이 `datekey` 뒤에야 공시돼 NULL 로 둔 분기 수.
+        collisions: 같은 달력 분기로 떨어져 늦은 기간만 남긴 횟수.
+        non_usd: USD 사실이 없고 다른 통화 사실만 있었는지.
+    """
 
     zero_filled: Counter[str] = field(default_factory=Counter)
     #: 개념은 그 기간에 보고됐는데 분기값을 만들 수 없었다(직전 누적이 없음 등) — 0 이 아니라 NULL
@@ -249,6 +295,15 @@ class IngestReport:
 
 @dataclass
 class FundamentalsResult:
+    """`quarterly_fundamentals` 의 산출물.
+
+    Attributes:
+        rows: ARQ 행 목록, `calendardate` 오름차순.
+        provenance: (calendardate, 열) → 그 값에 쓴 개념.
+        report: 적재 리포트 (0 채움·NULL·충돌 집계).
+        shares_asof: calendardate → `sharesbas` 를 센 날. 분할 조정의 기준.
+    """
+
     rows: list[dict[str, Any]]
     #: (calendardate, 열) → 쓴 개념 (`docs/28` §3.2 "어떤 개념을 썼는지 행마다 남긴다")
     provenance: dict[tuple[date, str], str]
@@ -262,6 +317,16 @@ class FundamentalsResult:
 
 @dataclass(frozen=True)
 class _Fact:
+    """XBRL 사실 하나 (정기 보고서 양식만).
+
+    Attributes:
+        val: 보고된 값.
+        end: 기간 말(시점 값이면 그 시점).
+        start: 기간 시작. 시점 값(재무상태표)이면 None.
+        filed: 공시일.
+        accn: 공시 접수번호.
+    """
+
     val: float
     end: date
     start: date | None
@@ -270,6 +335,7 @@ class _Fact:
 
     @property
     def days(self) -> int:
+        """기간 길이(일) — 기간 사실에서만 부른다."""
         assert self.start is not None
         return (self.end - self.start).days
 
@@ -279,15 +345,45 @@ _Value = tuple[float, date, str]
 
 
 def _d(s: str) -> date:
+    """ISO 날짜 문자열을 날짜로 바꾼다.
+
+    Args:
+        s: `YYYY-MM-DD` 문자열.
+
+    Returns:
+        해당 날짜.
+    """
     return date.fromisoformat(s)
 
 
 def _first_filed(fs: Iterable[_Fact]) -> _Fact | None:
+    """가장 먼저 공시된 사실을 고른다 (공시일, 접수번호 순).
+
+    Args:
+        fs: 후보 사실.
+
+    Returns:
+        처음 공시된 사실. 후보가 없으면 None.
+    """
     return min(fs, key=lambda f: (f.filed, f.accn), default=None)
 
 
 class _Facts:
+    """`companyfacts` 의 사실을 개념별로 색인한다.
+
+    us-gaap USD 사실은 `by_concept`, 단위가 `shares` 인 사실은 `shares` 에 둔다.
+    정기 보고서(`FORMS`) 사실만 남긴다.
+    """
+
     def __init__(self, payload: Mapping[str, Any]) -> None:
+        """`companyfacts` JSON 을 색인한다.
+
+        us-gaap 에 USD 가 아닌 통화 사실(단위에 `/` 가 없는 것)이 있으면 `other_currency`
+        를 켠다.
+
+        Args:
+            payload: SEC `companyfacts` JSON.
+        """
         self.by_concept: dict[str, list[_Fact]] = {}
         self.shares: dict[str, list[_Fact]] = {}
         self.other_currency = False
@@ -313,18 +409,58 @@ class _Facts:
                         self.other_currency = True
 
     def _known(self, name: str, asof: date | None) -> list[_Fact]:
-        """`asof` 까지 공시된 사실만 — 사슬은 그 시점에 있던 개념 중에서 고른다."""
+        """`asof` 까지 공시된 사실만 — 사슬은 그 시점에 있던 개념 중에서 고른다.
+
+        Args:
+            name: us-gaap 개념 이름.
+            asof: 공시일 상한(포함). None 이면 제한 없음.
+
+        Returns:
+            그 개념의 USD 사실 목록. 개념이 없으면 빈 목록.
+        """
         return [x for x in self.by_concept.get(name, ()) if asof is None or x.filed <= asof]
 
     def mentions(self, expr: Expr, end: date) -> bool:
-        """사슬의 어느 개념이든 이 기간 말로 보고된 적이 있는가 (기간 길이·공시일 무관)."""
+        """사슬의 어느 개념이든 이 기간 말로 보고된 적이 있는가 (기간 길이·공시일 무관).
+
+        Args:
+            expr: 개념 사슬.
+            end: 기간 말.
+
+        Returns:
+            한 개념이라도 `end` 로 끝나는 사실이 있으면 True.
+        """
         return any(x.end == end for n in _names(expr) for x in self.by_concept.get(n, ()))
 
     def instant(self, name: str, end: date, asof: date | None) -> _Value | None:
+        """시점 값(재무상태표) — `end` 시점의 처음 공시된 값.
+
+        Args:
+            name: us-gaap 개념 이름.
+            end: 시점.
+            asof: 공시일 상한(포함). None 이면 제한 없음.
+
+        Returns:
+            (값, 공시일, 개념). 없으면 None.
+        """
         f = _first_filed(x for x in self._known(name, asof) if x.start is None and x.end == end)
         return (f.val, f.filed, name) if f else None
 
     def duration(self, name: str, end: date, asof: date | None) -> _Value | None:
+        """`end` 로 끝나는 3개월 값 — 직접 값이 없으면 누적값끼리 빼서 만든다.
+
+        기간 `QUARTER_DAYS` 사실이 있으면 그 처음 공시값. 없으면 `end` 로 끝나는 누적값
+        (최장 `CUMULATIVE_MAX_DAYS`)과, 시작일이 같고 한 분기 앞서 끝나는 누적값의 차이.
+        공시일은 둘 중 늦은 쪽이다.
+
+        Args:
+            name: us-gaap 개념 이름.
+            end: 기간 말.
+            asof: 공시일 상한(포함). None 이면 제한 없음.
+
+        Returns:
+            (값, 공시일, 개념). 만들 수 없으면 None.
+        """
         fs = [x for x in self._known(name, asof) if x.start is not None]
         lo, hi = QUARTER_DAYS
         direct = _first_filed(x for x in fs if x.end == end and lo <= x.days <= hi)
@@ -345,6 +481,14 @@ class _Facts:
 
 
 def _names(expr: Expr) -> Iterable[str]:
+    """식에 들어 있는 개념 이름을 깊이 우선으로 낸다.
+
+    Args:
+        expr: 개념 사슬.
+
+    Yields:
+        개념 이름 (중복 제거 없음).
+    """
     if isinstance(expr, C):
         yield expr.name
     elif isinstance(expr, Neg):
@@ -355,7 +499,11 @@ def _names(expr: Expr) -> Iterable[str]:
 
 
 def concepts() -> tuple[str, ...]:
-    """변환이 읽는 개념 전부 — 픽스처를 줄이는 `scripts/trim_companyfacts.py` 가 쓴다."""
+    """변환이 읽는 개념 전부 — 픽스처를 줄이는 `scripts/trim_companyfacts.py` 가 쓴다.
+
+    Returns:
+        열 사슬·부채 사슬·주식 수 개념의 이름, 정렬·중복 제거.
+    """
     exprs: list[Expr] = [spec.expr for spec in FIELDS.values()]
     exprs += [LIABILITIES_CURRENT, *CLASSIFIED.values(), UNCLASSIFIED_DEBT]
     names = {n for e in exprs for n in _names(e)} | {SHARES_COVER, SHARES_WEIGHTED}
@@ -363,6 +511,19 @@ def concepts() -> tuple[str, ...]:
 
 
 def _eval(expr: Expr, get: Callable[[str], _Value | None]) -> _Value | None:
+    """개념 사슬을 평가한다.
+
+    `C` 는 `get` 으로 읽고, `Neg` 는 값의 부호를 뒤집어 개념 앞에 `−` 를 붙이고,
+    `First` 는 처음 값이 있는 하위 식, `Sum` 은 값이 있는 하위 식의 합(공시일은 가장
+    늦은 것, 개념은 `+` 로 잇는다)이다.
+
+    Args:
+        expr: 개념 사슬.
+        get: 개념 이름 → (값, 공시일, 개념) 또는 None.
+
+    Returns:
+        (값, 공시일, 쓴 개념). 값이 하나도 없으면 None.
+    """
     if isinstance(expr, C):
         return get(expr.name)
     if isinstance(expr, Neg):
@@ -381,6 +542,14 @@ def _eval(expr: Expr, get: Callable[[str], _Value | None]) -> _Value | None:
 
 
 def _nearest_quarter_end(d: date) -> date:
+    """가장 가까운 달력 분기 말(3/31·6/30·9/30·12/31). 같은 거리면 이른 쪽.
+
+    Args:
+        d: 회계 기간 말.
+
+    Returns:
+        달력 분기 말 (`calendardate`).
+    """
     ends = [
         date(y, m, dd)
         for y in (d.year - 1, d.year, d.year + 1)
@@ -390,6 +559,14 @@ def _nearest_quarter_end(d: date) -> date:
 
 
 def _add(*xs: float | None) -> float | None:
+    """NULL 전파 합 — 하나라도 None 이면 None.
+
+    Args:
+        *xs: 더할 값.
+
+    Returns:
+        합. 하나라도 None 이면 None.
+    """
     return None if any(x is None for x in xs) else float(sum(x for x in xs if x is not None))
 
 
@@ -397,7 +574,20 @@ def _add(*xs: float | None) -> float | None:
 
 
 def quarterly_fundamentals(payload: Mapping[str, Any], *, ticker: str) -> FundamentalsResult:
-    """`companyfacts` JSON → ARQ 행. 행은 `calendardate` 오름차순."""
+    """`companyfacts` JSON → ARQ 행. 행은 `calendardate` 오름차순.
+
+    기간은 시점 `Assets` 와 손익(`NetIncomeLoss`·`ProfitLoss`) 기간 사실이 둘 다 있는
+    기간 말이다. 같은 달력 분기로 떨어지는 기간이 둘이면 늦은 것을 남기고
+    `report.collisions` 를 센다.
+
+    Args:
+        payload: SEC `companyfacts` JSON.
+        ticker: 행의 `ticker` 열에 넣을 값.
+
+    Returns:
+        행·행별 출처·적재 리포트·주식 수 기준일. us-gaap USD 사실이 없으면 빈 행이고
+        `report.non_usd` 가 다른 통화 여부를 적는다.
+    """
     facts = _Facts(payload)
     report = IngestReport()
     if not facts.by_concept:
@@ -437,6 +627,22 @@ def quarterly_fundamentals(payload: Mapping[str, Any], *, ticker: str) -> Fundam
 def _quarter_row(
     facts: _Facts, end: date, primary: _Fact, report: IngestReport
 ) -> tuple[dict[str, Any], dict[str, str], date | None]:
+    """한 기간의 열 값을 `datekey` 시점 PIT 로 만든다 (`docs/28` §8).
+
+    `datekey` 는 그 기간 말 `Assets` 가 처음 공시된 날이다. 표(손익·현금흐름·재무상태표)가
+    없으면 그 표의 열은 NULL, 표가 있으면 `key` 는 못 찾을 때 NULL, `component` 는 0 으로
+    채우고 `report` 에 센다. 부채 열은 재무상태표의 유동/비유동 구분 여부로 갈리고, 파생
+    열(`ebit`·`ebitda`·`fcf`·`invcap`)은 NULL 을 전파해 더한다.
+
+    Args:
+        facts: 사실 색인.
+        end: 회계 기간 말.
+        primary: 그 기간 말 `Assets` 의 처음 공시 사실.
+        report: 집계를 더할 적재 리포트 (제자리에서 바뀐다).
+
+    Returns:
+        (열 값, 열별 쓴 개념, `sharesbas` 를 센 날 또는 None).
+    """
     datekey = primary.filed
     out: dict[str, Any] = {"datekey": datekey}
     src: dict[str, str] = {}
@@ -525,6 +731,19 @@ def _shares(
     """(주식 수, 센 날). 그 분기 첫 공시의 표지 주식 수 → 없으면 3개월 가중평균 기본 주식 수.
 
     공시 원문 그대로다 — 분할 조정은 `split_adjust` 가 한다.
+
+    표지 주식 수가 여러 종류로 보고되면 합하고, 센 날은 그중 가장 늦은 날이다. 가중평균은
+    `primary` 공시일 이전에 공시된 것만 쓰고, 센 날은 기간 말로 둔다.
+
+    Args:
+        facts: 사실 색인.
+        end: 회계 기간 말.
+        primary: 그 기간의 첫 공시 사실(`Assets`).
+        src: 열별 쓴 개념 (제자리에서 `sharesbas` 를 적는다).
+        report: 적재 리포트. 둘 다 없으면 `missing["sharesbas"]` 를 센다.
+
+    Returns:
+        (주식 수, 센 날). 찾지 못하면 (None, None).
     """
     cover = {(x.end, x.val) for x in facts.shares.get(SHARES_COVER, ()) if x.accn == primary.accn}
     if cover:
@@ -550,6 +769,13 @@ def split_adjust(
 
     `splits` 는 (권리락일, 배수) — 10:1 분할이면 10.0, 1:10 병합이면 0.1. 주식 수를 센 날
     (`res.shares_asof`)이 권리락일보다 앞이면 배수를 곱한다. 분할 이력은 가격 공급자가 준다.
+
+    Args:
+        res: `quarterly_fundamentals` 결과. 바꾸지 않는다.
+        splits: (권리락일, 배수) 목록.
+
+    Returns:
+        행 사본 목록. `sharesbas` 나 센 날이 없는 행은 그대로 복사한다.
     """
     events = list(splits)
     out: list[dict[str, Any]] = []
@@ -583,6 +809,14 @@ class EdgarError(ProviderError):
 
 
 def sec_user_agent() -> str:
+    """환경변수 `MSA_SEC_USER_AGENT` 에서 SEC User-Agent 를 읽는다.
+
+    Returns:
+        앞뒤 공백을 뺀 User-Agent.
+
+    Raises:
+        SecUserAgentMissing: 값이 비었거나 연락 이메일(`@`)이 없을 때.
+    """
     ua = env_value(SEC_UA_ENV)
     if ua is None:
         raise SecUserAgentMissing(
@@ -609,6 +843,18 @@ class EdgarClient:
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
+        """User-Agent 를 정하고 HTTP 클라이언트를 연다.
+
+        Args:
+            user_agent: SEC User-Agent. None 이면 `MSA_SEC_USER_AGENT` 를 읽는다.
+            timeout: HTTP 타임아웃 (초).
+            transport: httpx 전송 계층 (테스트용 대체). None 이면 기본.
+            clock: 요청 간격을 잴 단조 시계 (초).
+            sleep: 간격을 채울 대기 함수 (초).
+
+        Raises:
+            SecUserAgentMissing: `user_agent` 가 None 이고 환경변수가 없거나 이메일이 없을 때.
+        """
         ua = user_agent if user_agent is not None else sec_user_agent()
         self._client = httpx.Client(
             base_url=SEC_DATA_BASE,
@@ -620,15 +866,37 @@ class EdgarClient:
         self._last: float | None = None
 
     def close(self) -> None:
+        """HTTP 클라이언트를 닫는다."""
         self._client.close()
 
     def __enter__(self) -> EdgarClient:
+        """컨텍스트 매니저 진입 — 자기 자신을 돌려준다.
+
+        Returns:
+            이 클라이언트.
+        """
         return self
 
     def __exit__(self, *exc: object) -> None:
+        """컨텍스트 매니저 종료 — 클라이언트를 닫는다. 예외는 삼키지 않는다.
+
+        Args:
+            *exc: 예외 타입·값·트레이스백 (쓰지 않는다).
+        """
         self.close()
 
     def _get(self, path: str) -> dict[str, Any]:
+        """요청 간격(`SEC_MIN_INTERVAL_S`)을 지켜 GET 하고 JSON 을 돌려준다.
+
+        Args:
+            path: `SEC_DATA_BASE` 아래 경로.
+
+        Returns:
+            파싱한 JSON 응답.
+
+        Raises:
+            EdgarError: HTTP 상태가 400 이상일 때.
+        """
         if self._last is not None:
             wait = SEC_MIN_INTERVAL_S - (self._clock() - self._last)
             if wait > 0:
@@ -641,7 +909,29 @@ class EdgarClient:
         return payload
 
     def companyfacts(self, cik: int) -> dict[str, Any]:
+        """XBRL `companyfacts` JSON 을 받는다.
+
+        Args:
+            cik: SEC CIK 번호 (10자리로 0 을 채운다).
+
+        Returns:
+            `companyfacts` JSON.
+
+        Raises:
+            EdgarError: HTTP 오류일 때.
+        """
         return self._get(f"/api/xbrl/companyfacts/CIK{cik:010d}.json")
 
     def submissions(self, cik: int) -> dict[str, Any]:
+        """회사 공시 목록(`submissions`) JSON 을 받는다.
+
+        Args:
+            cik: SEC CIK 번호 (10자리로 0 을 채운다).
+
+        Returns:
+            `submissions` JSON.
+
+        Raises:
+            EdgarError: HTTP 오류일 때.
+        """
         return self._get(f"/submissions/CIK{cik:010d}.json")

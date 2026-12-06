@@ -22,19 +22,51 @@ RULE = "─" * 78
 
 
 def _pct(x: float | None, nd: int = 1) -> str:
-    """비율 → `12.3%` (부호 없음), 없으면 `—`."""
+    """비율 → `12.3%` (부호 없음), 없으면 `—`.
+
+    Args:
+        x: 비율.
+        nd: 소수점 아래 자릿수.
+
+    Returns:
+        표시 문자열.
+    """
     return fmt.pct(x, sign=False, na="—", nd=nd)
 
 
 def _px(x: float | None) -> str:
+    """가격 → `$1,234.56`, 없으면 `$—`.
+
+    Args:
+        x: 달러 가격.
+
+    Returns:
+        표시 문자열.
+    """
     return "$—" if x is None else f"${x:,.2f}"
 
 
 def _src_label(s: str) -> str:
+    """확신도 산출 주체 → 표시 이름 (`human` → `사람`). 모르는 값은 그대로.
+
+    Args:
+        s: `confidence_source` 값.
+
+    Returns:
+        표시 이름.
+    """
     return {"human": "사람", "referee": "referee"}.get(s, s)
 
 
 def _loss_line(sl: ScenarioLoss) -> str:
+    """시나리오 손실 `L_i` 한 줄 — 두 항과 구속 항, 또는 못 만든 사유.
+
+    Args:
+        sl: 종목의 시나리오 손실.
+
+    Returns:
+        계획서용 들여쓴 한 줄.
+    """
     if sl.computable:
         assert sl.hist_term is not None and sl.case_raw is not None and sl.case_term is not None
         # `× 0.5`(CASE_DEATH_FACTOR)는 2026-08-28 에 없앴다 (docs/21·docs/22) — 사례 항은
@@ -70,6 +102,12 @@ def _tier2_budget_text(res: PortfolioResult) -> str:
     """`docs/07` §4 의 예산 역산 — 진단에만 있던 것을 계획서에도 싣는다.
 
     Tier-2 −35% 가 **탐색값이 아니라 예산에서 역산한 값**이라는 사실이 계획서에서 읽혀야 한다.
+
+    Args:
+        res: L5 실행 결과 (`extra["tier2_budget"]`).
+
+    Returns:
+        역산 한 줄, 진단이 없으면 `—`.
     """
     b = res.extra.get("tier2_budget")
     if not isinstance(b, dict):
@@ -87,6 +125,12 @@ def _c4_text(res: PortfolioResult) -> str:
     자본(`--capital`) 이 없으면 `w·Capital ≤ 0.10·ADV20` 은 식을 세울 수 없어 **한 번도 걸리지
     않는다.** 문서가 "핵심 제약" 이라 부른 것이 무효인 채로 계획서가 나가면 안 되므로, 경고란
     뿐 아니라 머리에도 그 사실을 적는다. 여기서 자본 기본값을 **정하지 않는다** (`CLAUDE.md` §1).
+
+    Args:
+        res: L5 실행 결과 (`extra["capital_usd"]`·`solution.c4_skipped`).
+
+    Returns:
+        적용/미적용 한 줄.
     """
     cap = res.extra.get("capital_usd")
     if not isinstance(cap, int | float) or not c4_active(float(cap)):
@@ -103,6 +147,12 @@ def _tier2_text(p: PositionPlan) -> str:
 
     두 규칙 중 먼저 오는 쪽이 유효 스탑이므로, 진 규칙은 뒤에 참고로만 남긴다.
     가격과 % 가 서로 다른 규칙을 가리키는 일이 없어야 한다 — 스탑은 틀리면 안 되는 자리다.
+
+    Args:
+        p: 종목 매매계획.
+
+    Returns:
+        유효 스탑 가격·하락률과 진 규칙 참고를 담은 한 줄.
     """
     eff_pct = f"초기가 −{abs(p.tier2_effective_vs_initial) * 100:.1f}%"
     if p.tier2_rule == TIER2_RULE_CAPITAL:
@@ -115,6 +165,14 @@ def _tier2_text(p: PositionPlan) -> str:
 
 
 def _position_block(p: PositionPlan) -> list[str]:
+    """종목 하나의 계획 블록 — 비중·사다리·Tier1/Tier2·시간 스탑·TP·트리거·L4 메모.
+
+    Args:
+        p: 종목 매매계획.
+
+    Returns:
+        계획서 줄 목록. 가격이 없으면 `$—` 로 찍힌다.
+    """
     role = {
         "eligible": "적격",
         "anchor": "앵커",
@@ -173,6 +231,14 @@ def _position_block(p: PositionPlan) -> list[str]:
 
 
 def _theme_header(r: ThemeRow) -> str:
+    """테마 머리 한 줄 — 확신도·산출 주체·압축값·축 1 가능 여부와 비중(또는 제외 사유).
+
+    Args:
+        r: 테마 행.
+
+    Returns:
+        계획서 한 줄.
+    """
     ct = "" if r.c_tilde is None else f", c̃={r.c_tilde:.2f}"
     ax = "축1 가능" if r.axis1_declared else "축1 불가"
     if r.axis1_available is False and r.axis1_declared:
@@ -184,6 +250,17 @@ def _theme_header(r: ThemeRow) -> str:
 
 
 def render_plan(res: PortfolioResult) -> str:
+    """`docs/07` §6 형식의 매매계획서 텍스트를 만든다.
+
+    머리(MDD 사용률·ENB·C4·Tier-2 예산·Σ) → 테마별 블록(`L_i`·종목) → 축 1 목록 →
+    확신도 출처 → 경고 순서다. 성과 수치는 싣지 않는다.
+
+    Args:
+        res: L5 실행 결과.
+
+    Returns:
+        계획서 전문.
+    """
     s = res.solution
     out: list[str] = []
     out.append(RULE)

@@ -69,6 +69,10 @@ def _setup_logging(verbose: bool) -> None:
     """루트 로거를 **한 번만** 구성한다. 이미 구성됐으면 `verbose` 일 때 레벨만 올린다.
 
     전역 `msa -v …` 와 명령별 `… -v` 가 둘 다 여기로 온다 — 어느 쪽이든 DEBUG 로 올라간다.
+
+    Args:
+        verbose: 참이면 DEBUG, 거짓이면 INFO. 비밀을 담는 HTTP 로거(`httpx`·`httpcore`)는
+            이 값과 무관하게 WARNING 으로 묶는다.
     """
     root = logging.getLogger()
     if not root.handlers:
@@ -88,6 +92,13 @@ def cli_guard[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
     """도메인 예외(`MsaError`)를 메시지 + 종료 코드로 바꾼다 — 트레이스백은 버그에만 남긴다.
 
     종료 코드는 예외 뿌리가 정한다 (`msa.errors`: 입력 거부 1 · 산출물 기각 2 · 제공자 3).
+
+    Args:
+        fn: 감쌀 명령 함수.
+
+    Returns:
+        같은 시그니처의 래퍼. `MsaError` 를 받으면 메시지를 stderr 에 찍고
+        `typer.Exit(code=e.exit_code)` 를 던진다. 다른 예외는 그대로 통과한다.
     """
 
     @functools.wraps(fn)
@@ -102,11 +113,24 @@ def cli_guard[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
 
 
 def _echo_saved(out_dir: Path | str | None) -> None:
+    """저장 위치를 `저장: <경로>` 한 줄로 찍는다.
+
+    Args:
+        out_dir: 산출물 경로. `None`·빈 문자열이면 아무것도 찍지 않는다 (`--no-write`).
+    """
     if out_dir:
         typer.echo(f"저장: {out_dir}")
 
 
 def _fmt(n: int | None) -> str:
+    """정수를 천 단위 쉼표로 적는다.
+
+    Args:
+        n: 셀 값. `None` 이면 값이 없다는 뜻이다.
+
+    Returns:
+        `1,234` 꼴의 문자열. `n` 이 `None` 이면 `—`.
+    """
     return "—" if n is None else f"{n:,}"
 
 
@@ -115,13 +139,25 @@ OPT_VERBOSE = typer.Option(False, "--verbose", "-v")
 
 
 def _no_write_option(target: str) -> Any:
-    """`--no-write` — 도움말의 대상 디렉터리만 다르다."""
+    """`--no-write` — 도움말의 대상 디렉터리만 다르다.
+
+    Args:
+        target: 도움말에 적을 저장 대상 디렉터리 (예: `state/scans/`).
+
+    Returns:
+        기본값 `False` 인 `--no-write` 플래그의 `typer.Option`.
+    """
     return typer.Option(False, "--no-write", help=f"{target} 에 저장하지 않는다")
 
 
 @app.callback()
 def _main(verbose: bool = OPT_VERBOSE) -> None:
-    """전역 옵션. `msa -v <명령>` 은 명령별 `-v` 와 같다."""
+    """전역 옵션. `msa -v <명령>` 은 명령별 `-v` 와 같다.
+    \f
+
+    Args:
+        verbose: 전역 `-v`/`--verbose`. 참이면 루트 로거를 DEBUG 로 구성한다.
+    """
     _setup_logging(verbose)
 
 
@@ -144,6 +180,13 @@ def demo(
     """합성 데모 — 가짜 스토어로 실제 일일 파이프라인(스캔→명단→트리아지→다이제스트)을 돌린다.
 
     키·네트워크·실제 스토어가 필요 없다. L3 판별(LLM)과 증거 실사만 끈다.
+    \f
+
+    Args:
+        out: 산출물을 남길 디렉터리. 빈 문자열이면 임시 디렉터리에서 돌고 지운다.
+
+    Raises:
+        typer.Exit: 항상 — 데모 실행 결과의 종료 코드로 끝낸다.
     """
     from msa import demo as _demo
 
@@ -157,7 +200,12 @@ def demo(
 @app.command()
 @cli_guard
 def doctor() -> None:
-    """환경 점검 — 스토어·LLM·FRED 키 중 무엇이 있고, 지금 무엇을 돌릴 수 있는지."""
+    """환경 점검 — 스토어·LLM·FRED 키 중 무엇이 있고, 지금 무엇을 돌릴 수 있는지.
+    \f
+
+    Raises:
+        typer.Exit: 항상 — 진단 결과의 종료 코드로 끝낸다.
+    """
     rep = _doctor.diagnose()
     typer.echo(_doctor.render(rep))
     raise typer.Exit(code=rep.exit_code)
@@ -171,7 +219,14 @@ def data_status(
         "", "--etf", help="쉼표로 구분한 ETF 티커. 벌크 funds.csv.zip 을 1회 스캔한다(~12초)."
     ),
 ) -> None:
-    """전 소스의 최신 시점·행수·결측률. (M1 완료 판정 항목)"""
+    """전 소스의 최신 시점·행수·결측률. (M1 완료 판정 항목)
+    \f
+
+    Args:
+        verbose: 참이면 DEBUG 로그를 켠다.
+        etf: 쉼표로 구분한 ETF 티커. 주면 벌크 `funds.csv.zip` 을 한 번 읽어
+            티커별 행수·기간을 찍고, 비면 조회하지 않는다.
+    """
     from msa.data import fred
     from msa.data.store import ETF_IN_STORE, Store, etf_prices
 
@@ -264,6 +319,15 @@ def data_audit(
     """커버리지 감사(`docs/01` §5) 중 데이터 부분 — category 제외 수 · 폐지 포함 · 중복 소속.
 
     미분류 시총 비율과 ETF 상관은 테마 버킷 정의(M2)가 있어야 계산되므로 여기 없다.
+    \f
+
+    Args:
+        start: 폐지 종목 포함 감사 구간의 시작일 (YYYY-MM-DD).
+        end: 감사 구간의 끝 (YYYY-MM-DD). 기본은 모듈을 읽은 날.
+        verbose: 참이면 DEBUG 로그를 켠다.
+
+    Raises:
+        typer.Exit: 폐지 종목 누락 또는 중복 소속이 있으면 종료 코드 1.
     """
     from msa.data.store import Store
     from msa.data.universe import (
@@ -321,7 +385,14 @@ def data_fred_lag(
     ),
     verbose: bool = OPT_VERBOSE,
 ) -> None:
-    """L1 이 쓰는 FRED 시리즈(CPI + physical_ref)의 발표 지연·개정 실측 — `docs/08` §3 표."""
+    """L1 이 쓰는 FRED 시리즈(CPI + physical_ref)의 발표 지연·개정 실측 — `docs/08` §3 표.
+    \f
+
+    Args:
+        vintage: ALFRED 빈티지 날짜 (YYYY-MM-DD). 주면 개정 여부까지 판정하고,
+            비면 지연만 잰다.
+        verbose: 참이면 DEBUG 로그를 켠다.
+    """
     from msa.data.fred import FredClient, l1_series
 
     _setup_logging(verbose)
@@ -350,7 +421,19 @@ def scan(
     no_vcp: bool = typer.Option(False, "--no-vcp", help="vcp_index 계산 생략 (빠른 확인용)"),
     verbose: bool = OPT_VERBOSE,
 ) -> None:
-    """L1 사이클 스캐너 → 테마 스코어보드 (docs/02). 산출물: state/scans/<date>/"""
+    """L1 사이클 스캐너 → 테마 스코어보드 (docs/02). 산출물: state/scans/<date>/
+    \f
+
+    Args:
+        asof: 기준일 (YYYY-MM-DD). 그 이전 마지막 완결 월말 버킷을 쓴다.
+            비면 스토어 최종일이고, 이때만 진행 중인 달의 부분 버킷을 쓴다.
+        top: 표에 보일 상위 N. 0 이면 전부.
+        force: 패널·재무·지표 캐시를 무시하고 다시 만든다.
+        no_write: 참이면 `state/scans/` 에 저장하지 않는다.
+        no_fetch: 참이면 FRED 를 받지 않고 캐시만 쓴다.
+        no_vcp: 참이면 `vcp_index` 계산을 생략한다.
+        verbose: 참이면 DEBUG 로그를 켠다.
+    """
     from msa.l1.scan import run_scan
 
     _setup_logging(verbose)
@@ -385,7 +468,16 @@ STORE_LAG_WARN_DAYS = _doctor.STORE_LAG_WARN_DAYS
 
 
 def _echo_store_lag(stats: list[Any]) -> None:
-    """스토어가 며칠 뒤처졌는지 찍는다. 문서에만 적으면 아무도 안 본다 (`CLAUDE.md` §2)."""
+    """스토어가 며칠 뒤처졌는지 찍는다. 문서에만 적으면 아무도 안 본다 (`CLAUDE.md` §2).
+
+    지연은 `prices` 의 끝 날짜에서 오늘까지의 달력일이다. `STORE_LAG_WARN_DAYS` 를 넘으면
+    적재 명령 안내를 함께 찍는다.
+
+    Args:
+        stats: `Store.table_stats()` 의 항목들. `name == "prices"` 이고 `end` 가
+            있는 것을 쓴다.
+            없으면 적재 상태를 확인하라는 한 줄만 찍는다.
+    """
     from datetime import date as _date
 
     px = next((s for s in stats if s.name == "prices" and s.end), None)
@@ -414,6 +506,11 @@ def _echo_required_tickers(store: Any) -> None:
     ETF 없이 다시 만들어져 **SPY 가 0행**이 됐다. 스토어 최신도는 "1일 전 · 정상" 이었고
     행수도 비슷해서 `msa data status` 로는 아무 이상이 없어 보였다. 스캔을 돌려야 알았다.
     Sharadar 는 주식(`sep`)과 펀드(`sfp`)를 다른 테이블로 준다 (`docs/18` §6).
+
+    Args:
+        store: 열린 `Store`. `prices` 에서 `ETF_IN_STORE` 종목의 행수를 세고, 빠진 종목은
+            벌크 쪽 끝 날짜와 `prices` 끝 날짜의 차이를 찍는다.
+            다 있으면 아무것도 찍지 않는다.
     """
     from msa.data.store import ETF_IN_STORE, etf_prices_or_empty
     from msa.l1.panel import SPY_LAG_WARN_DAYS
@@ -464,6 +561,14 @@ def data_fred_fetch(
 
     키(`FRED_API_KEY`)가 없으면 첫 시리즈에서 던진다. 실패한 시리즈는 이름을 전부 찍고 종료코드 1.
     (L2 드라이버 24종은 2026-08-23 L2 제거와 함께 받지 않는다 — docs/13 §9.)
+    \f
+
+    Args:
+        force: 참이면 이미 캐시된 시리즈도 다시 받는다.
+        verbose: 참이면 DEBUG 로그를 켠다.
+
+    Raises:
+        typer.Exit: 실패한 시리즈가 하나라도 있으면 종료 코드 1.
     """
     from msa.data.fred import L1_SERIES, l1_series
     from msa.l1.physical import fetch_fred_to_cache, read_fred_cache
@@ -512,6 +617,12 @@ def backtest_l1(
     """L1 스코어보드 백테스트 — rank-IC · 스프레드 · breadth_lead 실측 · DSR/PBO (M3.5).
 
     산출물: state/backtests/l1/<store_end>/. 결과로 가중치를 바꾸지 않는다 (CLAUDE.md §1).
+    \f
+
+    Args:
+        force: 패널·재무·지표 캐시를 무시하고 다시 만든다.
+        no_write: 참이면 `state/backtests/` 에 저장하지 않는다.
+        verbose: 참이면 DEBUG 로그를 켠다.
     """
     from msa.l1.backtest import render_report, run_backtest
 
@@ -533,6 +644,12 @@ def backtest_l1_structures(
     M3.6 은 후보별 rank-IC CI 하한 > 0, M3.7 은 짝지은 스프레드 차 `X − S2` 의 CI 하한 > 0 으로
     판정한다. 둘 다 사전 등록이고 결과로 가중치를 옮기지 않는다 (CLAUDE.md §1).
     산출물: state/backtests/l1/<store_end>/structures_*.
+    \f
+
+    Args:
+        force: 패널·재무·지표 캐시를 무시하고 다시 만든다.
+        no_write: 참이면 `state/backtests/` 에 저장하지 않는다.
+        verbose: 참이면 DEBUG 로그를 켠다.
     """
     from msa.l1.structures import render_structure_report, run_structures
 
@@ -561,6 +678,16 @@ def backtest_l4(
 
     산출물: state/backtests/l4/<store_end>/. 결과로 축 가중치·하드 임계를 바꾸지 않는다
     (CLAUDE.md §1, docs/14 §4.2·§4.3). --themes/--max-months 는 스모크용이며 판정을 내지 않는다.
+    \f
+
+    Args:
+        force: 테마별 특성 패널 parquet 캐시를 무시하고 다시 만든다.
+        jobs: 테마 단위 병렬 프로세스 수. 0 이면 기본값(`min(14, cpu−2)`)에 맡긴다.
+        themes: 스모크 전용 테마 id 쉼표 목록. 주면 산출물이 `-smoke` 로 갈린다.
+        max_months: 스모크 전용 — 격자의 마지막 N 개월만. 0 이면 전체,
+            주면 판정하지 않는다.
+        no_write: 참이면 `state/backtests/` 에 저장하지 않는다.
+        verbose: 참이면 DEBUG 로그를 켠다.
     """
     from msa.l4.backtest import render_report, run_backtest
 
@@ -598,6 +725,16 @@ def backtest_l4_structures(
     산출물: state/backtests/l4-structures/<store_end>/ · 판정 docs/15. 특성 패널 캐시는
     `msa backtest l4` 의 것(state/backtests/l4/<store_end>/cache/)을 그대로 재사용한다.
     결과로 축 가중치·하드 임계를 바꾸지 않는다 (CLAUDE.md §1).
+    \f
+
+    Args:
+        force: 테마별 특성 패널 parquet 캐시를 무시하고 다시 만든다.
+        jobs: 테마 단위 병렬 프로세스 수. 0 이면 기본값(`min(14, cpu-2)`)에 맡긴다.
+        themes: 스모크 전용 테마 id 쉼표 목록. 주면 산출물이 `-smoke` 로 갈린다.
+        max_months: 스모크 전용 — 격자의 마지막 N 개월만. 0 이면 전체,
+            주면 판정하지 않는다.
+        no_write: 참이면 `state/backtests/` 에 저장하지 않는다.
+        verbose: 참이면 DEBUG 로그를 켠다.
     """
     from msa.l4.structures import render_report, run_structures
 
@@ -642,6 +779,25 @@ def balance(
 
     산출물 state/balance/<theme>.balance.yaml · .report.md.
     **트리아지 점수에 들어가지 않는다** (docs/26 §3.5) — 명단이 아니라 논지를 준다.
+    \f
+
+    Args:
+        themes: 테마 id 쉼표 목록. 비면 회전 선정 (조사 없는 편입 가능 테마 먼저,
+            그다음 낡은 것).
+        asof: 기준일 (YYYY-MM-DD). 비면 오늘.
+        n: 회전 선정 시 한 번에 조사할 테마 수.
+        unit: 실물 단위 힌트 (예: 온스·톤·TEU).
+        provider: LLM 제공자 (`claude_code` | `anthropic` | `mock` | `fixture`).
+        dry_run: 참이면 `mock` 제공자로 경로만 검증한다.
+        no_write: 참이면 `state/balance/` 에 저장하지 않는다.
+        fixtures: `--provider fixture` 의 루트. 비면 제공자 기본값.
+        show: 참이면 호출하지 않고 가진 조사만 보여준다.
+        verbose: 명령별 `-v`. 이 명령은 로거를 다시 구성하지 않는다
+            (전역 `msa -v` 가 쓰인다).
+
+    Raises:
+        typer.Exit: `--show` 이거나 낡은 조사가 없으면 0, 편입 가능 테마가 없으면 2,
+            한 테마라도 조사·검증에 실패하면 1.
     """
     from datetime import date as _date
 
@@ -740,6 +896,23 @@ def stock_notes(
     같은 종목의 판정이 매일 흔들려 사람이 무엇을 믿을지 모르게 된다.
 
     산출물 state/stock_notes/<TICKER>.yaml → 다음 `msa run daily` 의 J 축에 반영된다.
+    \f
+
+    Args:
+        asof: 기준일 (YYYY-MM-DD). 이 날짜 이하의 최신 다이제스트를 읽는다. 비면 최신.
+        top_n: 구획 I-A 의 triage 상위 몇 종목에 분석가를 붙일지.
+        provider: LLM 제공자 (`claude_code` | `anthropic` | `mock` | `fixture`).
+        dry_run: 참이면 `mock` 제공자로 경로만 검증한다.
+        no_write: 참이면 `state/stock_notes/` 에 저장하지 않는다.
+        refresh: 참이면 노트가 이미 있어도 다시 부른다. 기본은 새 종목만.
+        fixtures: `--provider fixture` 의 루트. 비면 제공자 기본값.
+        show: 참이면 호출하지 않고 가진 노트만 보여준다.
+        verbose: 명령별 `-v`. 이 명령은 로거를 다시 구성하지 않는다
+            (전역 `msa -v` 가 쓰인다).
+
+    Raises:
+        typer.Exit: `--show` 이거나 부를 종목이 없으면 0, 다이제스트나 트리아지 블록이
+            없으면 2, 한 종목이라도 실패하면 1.
     """
     import json as _json
 
@@ -834,6 +1007,21 @@ def regime(
     판정은 트리아지 **R 축의 계수**로만 쓰인다: tailwind 1.00 · neutral 0.85 · headwind 0.70.
     J(판정 신뢰도)·C(재무 명료도)·구획은 **못 건드린다** — 매크로는 그 테마의 가치함정 판별이
     옳은지에 대해서도 그 회사의 재무에 대해서도 아무 말을 하지 않는다.
+    \f
+
+    Args:
+        week: ISO 주 (YYYY-Www). 비면 `asof` 가 속한 주.
+        asof: 기준일 (YYYY-MM-DD). 비면 오늘.
+        provider: LLM 제공자 (`claude_code` | `anthropic` | `mock` | `fixture`).
+        dry_run: 참이면 `mock` 제공자로 경로만 검증한다.
+        no_write: 참이면 판정만 찍고 `state/regime/` 에 저장하지 않는다.
+        fixtures: `--provider fixture` 의 루트. 비면 제공자 기본값.
+        show: 참이면 호출하지 않고 최신 레짐만 보여준다.
+        verbose: 명령별 `-v`. 이 명령은 로거를 다시 구성하지 않는다
+            (전역 `msa -v` 가 쓰인다).
+
+    Raises:
+        typer.Exit: `--show` 나 `--no-write` 이면 종료 코드 0 으로 일찍 끝낸다.
     """
     from datetime import date as _date
 
@@ -920,6 +1108,23 @@ def research(
     산출물: state/theses/<date>/<theme>.thesis.yaml · <theme>.report.md · rejections-pending.yaml ·
     contested.json.
     스키마 미달이면 저장하지 않고 종료 코드 2. 게이트 기각은 저장한다 (docs/05 §4).
+    \f
+
+    Args:
+        theme: 테마 id (`state/themes.yaml`).
+        asof: 기준일 (YYYY-MM-DD). 그 이전 최신 스캔을 쓴다. 비면 최신 스캔.
+        decision_date: 판정일 (YYYY-MM-DD). 증거가 미래인지 이 날짜로 잰다. 비면 오늘.
+        provider: LLM 제공자 (`claude_code` | `anthropic` | `mock` | `fixture`).
+        dry_run: 참이면 `mock` 제공자로 경로만 검증한다 (저장도 한다 — 합성 표기).
+        no_write: 참이면 `state/theses/` 에 저장하지 않는다.
+        no_store: 참이면 DuckDB 구성원 재무 요약을 생략한다.
+        fixtures: `--provider fixture` 의 루트. 비면 제공자 기본값.
+        record: `claude_code` 성공 산출을 남길 디렉터리. 비면 남기지 않는다.
+        verbose: 참이면 DEBUG 로그를 켠다.
+
+    Raises:
+        typer.Exit: 입력 조립 오류(`InputsError`)면 1, 스키마 거부(`ThesisRejected`)면 2,
+            제공자 오류(`ProviderError`)면 3.
     """
     from msa.l3.contracts import InputsError, assemble_inputs
     from msa.l3.pipeline import run_research
@@ -988,6 +1193,16 @@ def picks(
 
     3축(S·T·M)·종합·순위·바벨 라벨은 함께 산출되지만 **관찰 지표이고 선정에 쓰이지 않는다.**
     산출물: state/picks/<date>/<theme>/
+    \f
+
+    Args:
+        theme: 테마 id.
+        asof: 기준일 (YYYY-MM-DD). 비면 스토어 최종일.
+        top: 관찰용 바벨 라벨 수. 선정에 쓰이지 않는다.
+        no_write: 참이면 `state/picks/` 에 저장하지 않는다.
+        no_physical: 참이면 상품가 탄력성(`price_beta_hist`) 계산을 생략한다.
+        no_fetch: 참이면 FRED 를 받지 않고 캐시만 쓴다.
+        verbose: 참이면 DEBUG 로그를 켠다.
     """
     from msa.l4.picks import run_picks
 
@@ -1031,7 +1246,23 @@ def portfolio(
     ),
     verbose: bool = OPT_VERBOSE,
 ) -> None:
-    """L5 포트 구성 + 매매계획서 (docs/07). 산출물: state/portfolio/<date>/"""
+    """L5 포트 구성 + 매매계획서 (docs/07). 산출물: state/portfolio/<date>/
+    \f
+
+    Args:
+        inputs: 입력 디렉터리 (`picks.csv` · `theses/*.yaml`, `returns.csv` 는 선택).
+        asof: 기준일 (YYYY-MM-DD). 비면 오늘.
+        cases: 케이스 스터디 표 경로. 비면 `state/cases/cases.yaml`.
+        capital: 총자본(USD). 0 보다 크면 C4 유동성 상한(ADV20 의 10%)을 건다.
+        cluster_cap: 선택적 클러스터 상한 `name=cap` 목록. 비면 걸지 않는다.
+        no_write: 참이면 `state/portfolio/` 에 저장하지 않는다.
+        emit_positions: 참이면 미체결 제안(`positions-proposal.yaml` + `.md`)도 쓴다.
+            `state/positions.yaml` 은 건드리지 않는다.
+        verbose: 참이면 DEBUG 로그를 켠다.
+
+    Raises:
+        typer.BadParameter: `--emit-positions` 와 `--no-write` 를 같이 줬을 때.
+    """
     from msa.l5.plan import render_plan
     from msa.l5.run import cluster_caps_from_args, run_portfolio
 
@@ -1079,6 +1310,15 @@ def portfolio_inputs(
     """L4 picks + L3/사람 thesis → L5 입력 묶음 (picks.csv · theses/).
 
     산출물: state/portfolio_inputs/<date>/
+    \f
+
+    Args:
+        asof: 기준일 (YYYY-MM-DD). 이 날짜 이하의 최신 picks·thesis 를 쓴다. 비면 오늘.
+        themes: 테마 id 쉼표 목록 (`state/themes.yaml`).
+        human_theses: 사람이 쓴 논지 디렉터리. 있으면 L3 산출보다 우선한다.
+        top: 테마당 종목 상한. 0 이면 적격 전부 (사람이 주는 상한이지 L4 규칙이 아니다).
+        no_write: 참이면 `state/portfolio_inputs/` 에 저장하지 않는다.
+        verbose: 참이면 DEBUG 로그를 켠다.
     """
     from msa.pipeline.assemble import assemble_inputs
 
@@ -1100,7 +1340,12 @@ def portfolio_inputs(
 
 
 def _echo_run_report(rep: Any) -> None:
-    """단계 표 + 사람 TODO 를 찍는다 (마크다운 전문은 파일에)."""
+    """단계 표 + 사람 TODO 를 찍는다 (마크다운 전문은 파일에).
+
+    Args:
+        rep: 케이던스 실행 리포트 (`cadence`·`asof`·`write`·`steps`·`stopped`·
+            `stopped_reason`·`human_todo` 속성). 중단 사유는 stderr 로 찍는다.
+    """
     typer.echo(f"{rep.cadence} · {rep.asof}" + ("" if rep.write else " · no-write"))
     for s in rep.steps:
         outs = f"  → {', '.join(s.outputs)}" if s.outputs else ""
@@ -1153,6 +1398,25 @@ def run_monthly_cmd(
     산출물: state/runs/<date>/monthly-report.md · monthly-run.json (+ 각 계층의 state/ 산출물).
     끝은 진입 초안·미체결 제안이다 — 저널 확정·positions.yaml 승격·주문은 사람이 한다.
     종료 코드 1 은 스캔 중단일 때만; 부분 가용(테마별 실패)은 0 + 리포트.
+    \f
+
+    Args:
+        asof: 기준일 (YYYY-MM-DD). 비면 오늘. 스캔·thesis·picks·포트 전부 이 날짜.
+        top_k: 스코어보드 상위 K (자격 테마만).
+        themes: 순위와 무관하게 L3 에 넣을 테마 쉼표 목록.
+        provider: L3 제공자. `none` 이면 L3 를 부르지 않고
+            사람 논지·직전 thesis 만 찾는다.
+        human_theses: 사람이 쓴 논지 디렉터리. 있으면 L3 보다 우선한다.
+        capital: 총자본(USD). 0 보다 크면 L5 C4 유동성 상한을 건다.
+        skip_research: 참이면 L3 단계를 생략한다 (논지는 찾는다).
+        skip_picks: 참이면 L4 단계를 생략한다.
+        skip_portfolio: 참이면 묶음·L5 단계를 생략한다.
+        no_write: 참이면 `state/` 에 아무것도 쓰지 않는다 (중간 산출물은 임시 샌드박스).
+        verbose: 참이면 DEBUG 로그를 켠다.
+
+    Raises:
+        typer.BadParameter: 실행이 `RunError` 로 거부됐을 때.
+        typer.Exit: 실행 결과의 종료 코드가 0 이 아닐 때 그 코드로.
     """
     from msa.pipeline.run import RunError, run_monthly
 
@@ -1193,6 +1457,17 @@ def run_weekly_cmd(
     --send 없이는 아무것도 발신하지 않는다 (alerts.json 에만 남는다) — msa run daily 와 같다.
 
     산출물: state/runs/<date>/weekly-report.md · weekly-run.json · state/checks/<date>/.
+    \f
+
+    Args:
+        asof: 기준일 (YYYY-MM-DD). 비면 오늘.
+        no_write: 참이면 `state/` 에 아무것도 쓰지 않는다.
+        send: 참이면 점검 알림을 텔레그램으로 보낸다. 기본은 파일에만 남긴다.
+        verbose: 참이면 DEBUG 로그를 켠다.
+
+    Raises:
+        typer.BadParameter: 실행이 `RunError` 로 거부됐을 때.
+        typer.Exit: 실행 결과의 종료 코드가 0 이 아닐 때 그 코드로.
     """
     from msa.pipeline.run import RunError, run_weekly
 
@@ -1258,6 +1533,24 @@ def run_daily_cmd(
     측정값·후보 목록이지 투자 조언이 아니다 (L1 점수 예측력 약함, docs/02 §7.1).
     결정 케이던스는 월간 그대로 (msa run monthly).
     --send 없이는 아무것도 발신하지 않는다 — 다이제스트도, 보유 점검 알림도 (파일에만 남는다).
+    \f
+
+    Args:
+        asof: 기준일 (YYYY-MM-DD). 비면 오늘.
+        top_k: 스코어보드 상위 K (자격 테마만).
+        themes: 순위와 무관하게 다이제스트에 넣을 테마 쉼표 목록.
+        per_theme: 테마당 표시 종목 수. 표시 개수일 뿐 선정 규칙이 아니다.
+        no_write: 참이면 `state/daily/` 에 쓰지 않는다 (화면 출력만, `--send` 도 무효).
+        send: 참이면 다이제스트 요약과 보유 점검 알림의 발신을 허용한다
+            (`MSA_TELEGRAM_*` 둘 다 있을 때만).
+        no_audit: 참이면 편입 가능 테마의 증거 실사를 건너뛴다.
+        no_readme: 참이면 '오늘의 결론' 블록을 갱신하지 않는다.
+        no_research: 참이면 미판별 상위 테마의 판별을 건너뛴다.
+        verbose: 참이면 DEBUG 로그를 켠다.
+
+    Raises:
+        typer.BadParameter: 실행이 `RunError` 로 거부됐을 때.
+        typer.Exit: 실행 결과의 종료 코드가 0 이 아닐 때 그 코드로.
     """
     from msa.pipeline.daily import run_daily
     from msa.pipeline.run import RunError
@@ -1315,6 +1608,20 @@ def check(
     """보유 포지션의 트리거·무효화·Tier-2·사다리·시간스탑·TP 점검 (docs/09 §1).
 
     주문은 내지 않는다 (CLAUDE.md §8).
+    \f
+
+    Args:
+        asof: 기준일 (YYYY-MM-DD). 비면 오늘.
+        daily: 일간 모드 — 무효화·사다리·TP·시간스탑 자동 확인.
+        weekly: 주간 모드 — 전 항목 + manual 목록. 둘 다 없으면 주간이다.
+        no_write: 참이면 `state/checks/` 에 저장하지 않고 알림 전달·실행 기록도 건너뛴다.
+        no_send: 참이면 텔레그램을 보내지 않는다 (파일만).
+        positions: `positions.yaml` 경로. 비면 `state/positions.yaml`.
+        verbose: 참이면 DEBUG 로그를 켠다.
+
+    Raises:
+        typer.BadParameter: `--daily` 와 `--weekly` 를 같이 줬을 때.
+        typer.Exit: 점검 리포트에 문제(`problems`)가 있으면 종료 코드 2.
     """
     from msa.data.store import Store
     from msa.ops.alerts import deliver
@@ -1380,7 +1687,15 @@ def check(
 def journal_template(
     type_: str = typer.Argument(..., metavar="TYPE", help="entry|check|add|tp|exit|reject"),
 ) -> None:
-    """항목 YAML 골격을 출력한다 — 채워서 `msa journal new --from` 에 준다."""
+    """항목 YAML 골격을 출력한다 — 채워서 `msa journal new --from` 에 준다.
+    \f
+
+    Args:
+        type_: 항목 종류 (`entry`|`check`|`add`|`tp`|`exit`|`reject`).
+
+    Raises:
+        typer.BadParameter: `type_` 이 알려진 템플릿이 아닐 때.
+    """
     from msa.ops.journal import TEMPLATES
 
     if type_ not in TEMPLATES:
@@ -1395,7 +1710,20 @@ def journal_new(
     suffix: str = typer.Option("", help="같은 날 같은 종류가 둘이면 파일명 접미사"),
     journal: str = typer.Option("", help="journal/ 경로 (기본 저장소 루트의 journal/)"),
 ) -> None:
-    """저널 항목을 추가한다. 필수 필드가 비면 거부, 기존 파일은 덮어쓰지 않는다."""
+    """저널 항목을 추가한다. 필수 필드가 비면 거부, 기존 파일은 덮어쓰지 않는다.
+    \f
+
+    Args:
+        from_: 항목 YAML 파일 경로 (`type` 키로 종류 지정).
+        suffix: 같은 날 같은 종류가 둘일 때 붙일 파일명 접미사.
+        journal: `journal/` 경로. 비면 저장소 루트의 `journal/`.
+
+    Raises:
+        typer.BadParameter: YAML 최상위가 dict 가 아닐 때.
+        IncompleteEntry: 필수 필드가 비었을 때 (`cli_guard` 가 종료 코드 1 로 바꾼다).
+        JournalImmutable: 기존 파일을 덮어쓰려 할 때
+            (`cli_guard` 가 종료 코드 1 로 바꾼다).
+    """
     import yaml
 
     from msa.ops.journal import journal_dir, record_from_dict, write_record
@@ -1420,7 +1748,16 @@ def journal_verify(
     staged: bool = typer.Option(False, "--staged", help="인덱스만 본다 (pre-commit)"),
     repo: str = typer.Option("", help="저장소 루트 (기본 이 저장소)"),
 ) -> None:
-    """커밋된 journal/ 파일이 수정·삭제됐으면 실패 (append-only, CLAUDE.md §6)."""
+    """커밋된 journal/ 파일이 수정·삭제됐으면 실패 (append-only, CLAUDE.md §6).
+    \f
+
+    Args:
+        staged: 참이면 인덱스만 본다 (pre-commit 용).
+        repo: 저장소 루트. 비면 이 저장소.
+
+    Raises:
+        typer.Exit: append-only 위반이 있으면 종료 코드 1.
+    """
     from msa.ops.journal import verify_append_only
 
     root = Path(repo) if repo else REPO_ROOT
@@ -1442,7 +1779,16 @@ def journal_install_hook(
     force: bool = typer.Option(False, "--force", help="기존 pre-commit 훅을 덮어쓴다"),
     repo: str = typer.Option("", help="저장소 루트"),
 ) -> None:
-    """.git/hooks/pre-commit 에 scripts/journal-precommit.sh 를 건다 (명시적 호출로만 설치)."""
+    """.git/hooks/pre-commit 에 scripts/journal-precommit.sh 를 건다 (명시적 호출로만 설치).
+    \f
+
+    Args:
+        force: 참이면 기존 pre-commit 훅을 덮어쓴다.
+        repo: 저장소 루트. 비면 이 저장소.
+
+    Raises:
+        typer.Exit: 훅이 이미 있고 `--force` 가 없으면 종료 코드 1.
+    """
     from msa.ops.journal import install_hook
 
     try:
@@ -1459,7 +1805,13 @@ def journal_diff(
     theme: str = typer.Argument(..., help="테마 id"),
     journal: str = typer.Option("", help="journal/ 경로"),
 ) -> None:
-    """최근 두 thesis 스냅샷의 필드 단위 diff — 논지 표류 추적 (docs/05 §6)."""
+    """최근 두 thesis 스냅샷의 필드 단위 diff — 논지 표류 추적 (docs/05 §6).
+    \f
+
+    Args:
+        theme: 테마 id.
+        journal: `journal/` 경로. 비면 저장소 루트의 `journal/`.
+    """
     from msa.ops.journal import journal_dir, thesis_drift
 
     typer.echo(thesis_drift(Path(journal) if journal else journal_dir(REPO_ROOT), theme))
@@ -1486,6 +1838,17 @@ def ops_audit_evidence(
     스키마는 형식만 본다. 그것을 통과하면서 원문에 없는 수치를 적을 수 있고, 2026-08-25
     실사에서 표본의 20% 가 그랬다. 이 명령은 판정을 만든 증거만 골라 원문을 받아 대조한다.
     문맥은 못 본다 — 못 찾은 것과 못 읽은 것을 알려줘 **사람이 어느 URL 을 먼저 열지** 정한다.
+    \f
+
+    Args:
+        theme: 테마 id.
+        asof: 기준일 (YYYY-MM-DD). 이 날짜 이하의 최신 논지를 쓴다. 비면 오늘.
+        all_evidence: 참이면 판정을 만든 증거뿐 아니라 전부 실사한다.
+        no_write: 참이면 `state/audits/` 에 저장하지 않는다.
+        verbose: 참이면 DEBUG 로그를 켠다.
+
+    Raises:
+        typer.Exit: `asof` 이하의 논지가 없으면 종료 코드 1.
     """
     from msa.io import write_snapshot
     from msa.l3.evidence_audit import audit_thesis, http_fetch, render_audit
@@ -1541,7 +1904,14 @@ def ops_schedule(
     print_cron: bool = typer.Option(False, "--print-cron", help="crontab 텍스트"),
     systemd: bool = typer.Option(False, "--systemd", help="systemd 타이머 텍스트"),
 ) -> None:
-    """케이던스(docs/09 §1) → crontab/systemd 텍스트. 아무것도 설치하지 않는다."""
+    """케이던스(docs/09 §1) → crontab/systemd 텍스트. 아무것도 설치하지 않는다.
+    \f
+
+    Args:
+        print_cron: crontab 텍스트를 찍는다. `--systemd` 가 없으면 이 값과 무관하게
+            crontab 을 찍는다.
+        systemd: 참이면 crontab 대신 systemd 타이머 텍스트를 찍는다.
+    """
     from msa.ops.scheduler import cron_lines, systemd_units
 
     if systemd:
@@ -1562,6 +1932,13 @@ def ops_why(
 
     인용이면 원문과 URL 을, 근거가 없으면 **없다는 사실과 왜 없는지**를 찍는다.
     근거 없음은 결함이 아니라 CLAUDE.md §1 이 요구하는 기록이다.
+    \f
+
+    Args:
+        name: 상수 이름. 주면 그 상수만 찍고 나머지 옵션은 보지 않는다. 비면 전체 표.
+        missing_only: 참이면 근거 없는 상수만.
+        unsearched: 참이면 아직 조사하지 않은 상수만.
+        weak: 참이면 자르거나 게이트를 쥐는데 근거가 없는 상수만 (가장 약한 고리).
     """
     from msa.basis import BASES, Citation, NoBasis, render, render_table, weakest_links
 
@@ -1604,7 +1981,17 @@ def ops_due(
     cadence: str = typer.Argument(..., help="monthly|weekly|daily|quarterly"),
     asof: str = typer.Option("", help="기준일 (기본 오늘)"),
 ) -> None:
-    """오늘이 그 케이던스의 실행일이면 0, 아니면 1 — cron 의 '1영업일' 게이트."""
+    """오늘이 그 케이던스의 실행일이면 0, 아니면 1 — cron 의 '1영업일' 게이트.
+    \f
+
+    Args:
+        cadence: 케이던스 (`monthly`|`weekly`|`daily`|`quarterly`).
+        asof: 기준일. 비면 오늘.
+
+    Raises:
+        typer.BadParameter: 알려진 케이던스가 아닐 때.
+        typer.Exit: 항상 — 실행일이면 종료 코드 0, 아니면 1.
+    """
     from msa.ops.scheduler import CADENCES, is_due
 
     if cadence not in CADENCES:
@@ -1623,7 +2010,13 @@ def ops_calibration(
         True, "--write/--no-write", help="state/calibration/<date>.txt 저장"
     ),
 ) -> None:
-    """cycle_confidence 캘리브레이션 (docs/10 §4). N<20 이면 '결론 없음' + 표본 나열."""
+    """cycle_confidence 캘리브레이션 (docs/10 §4). N<20 이면 '결론 없음' + 표본 나열.
+    \f
+
+    Args:
+        journal: `journal/` 경로. 비면 저장소 루트의 `journal/`.
+        write: 참이면 `state/calibration/<오늘>.txt` 와 `.json` 을 저장한다.
+    """
     import json
 
     from msa.ops.calibration import run, to_json
@@ -1647,7 +2040,13 @@ def ops_rejections_update(
     asof: str = typer.Option("", help="기준일 (기본 오늘)"),
     dry_run: bool = typer.Option(False, "--dry-run", help="파일을 쓰지 않는다"),
 ) -> None:
-    """기각 대장 r_12m/r_24m 갱신 + 세 질문 집계 → state/rejections-summary.md (내부 기록)."""
+    """기각 대장 r_12m/r_24m 갱신 + 세 질문 집계 → state/rejections-summary.md (내부 기록).
+    \f
+
+    Args:
+        asof: 기준일. 비면 오늘.
+        dry_run: 참이면 집계만 찍고 기각 대장·요약 파일을 쓰지 않는다.
+    """
     from msa.ops.journal import journal_dir
     from msa.ops.rejections import load_axis1_monthly, load_theme_index, summarize
     from msa.ops.state_files import load_rejections, save_rejections
@@ -1696,6 +2095,19 @@ def ops_ingest_theses(
 
     진입 항목은 쓰지 않는다 — 초안(journal-draft-<theme>.yaml)을 남기고 사람이 종목·비중·사다리와
     "기계 권고와 다르게 결정한 이유" 를 채워 `msa journal new --from` 으로 확정한다.
+    \f
+
+    Args:
+        theses_dir: `msa research` 산출 라운드 디렉터리 (`state/theses/<date>/`).
+        scan: 스캔 디렉터리 (`state/scans/<date>/`). 비면 thesis 의 `inputs.scan_dir`.
+        asof: 기각일·관찰 등록일. 비면 `theses_dir` 이름의 날짜, 그것도 아니면 오늘.
+        journal: `journal/` 경로. 비면 저장소 루트의 `journal/`.
+        dry_run: 참이면 판정만 하고 파일을 쓰지 않는다.
+
+    Raises:
+        typer.BadParameter: `theses_dir` 가 디렉터리가 아닐 때.
+        typer.Exit: 적재 불가한 기각(`reject_blocked`)이나 읽지 못한 thesis
+            (`unknown_status`)가 있으면 종료 코드 1.
     """
     from msa.dates import parse_date
     from msa.ops.ingest import ingest_round
@@ -1732,7 +2144,17 @@ def ops_reproduce(
     scan_date: str = typer.Argument(..., help="YYYY-MM-DD 또는 state/scans/<date>/ 경로"),
     show: bool = typer.Option(False, "--show", help="재생성 리포트 전문 출력"),
 ) -> None:
-    """저장된 스냅샷만으로 리포트를 재생성하고 보관본과 대조한다 (재계산 없음)."""
+    """저장된 스냅샷만으로 리포트를 재생성하고 보관본과 대조한다 (재계산 없음).
+    \f
+
+    Args:
+        scan_date: 스캔 날짜 (YYYY-MM-DD) 또는 `state/scans/<date>/` 경로. 경로가 없으면
+            `state/scans/` 아래의 날짜로 본다.
+        show: 참이면 재생성 리포트 전문을 찍는다.
+
+    Raises:
+        typer.Exit: 재생성본이 보관본과 다르면 종료 코드 1 (diff 앞 60줄을 찍는다).
+    """
     from msa.ops.reproduce import reproduce
 
     d = Path(scan_date)

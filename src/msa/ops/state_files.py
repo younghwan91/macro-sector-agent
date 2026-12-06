@@ -57,7 +57,18 @@ class ImmutableRowChanged(Immutable, StateFileError):
 
 def _d(v: Any, ctx: str = "state") -> date | None:
     """None/"" → None, ISO 날짜 → `date`. **틀린 문자열은 거부한다** — `opt_date` 의 "모르면 None"
-    을 그대로 쓰면 `opened_at: 2026/09/01` 이 조용히 `date.min` 이 된다 (`CLAUDE.md` §2)."""
+    을 그대로 쓰면 `opened_at: 2026/09/01` 이 조용히 `date.min` 이 된다 (`CLAUDE.md` §2).
+
+    Args:
+        v: YAML 에서 읽은 값 (`date`, ISO 문자열, None, "").
+        ctx: 오류 문구 앞에 붙일 위치 표시.
+
+    Returns:
+        `date`. 값이 None 이거나 "" 이면 None.
+
+    Raises:
+        StateFileError: 값이 있는데 `YYYY-MM-DD` 날짜로 읽을 수 없을 때.
+    """
     if v is None or v == "":
         return None
     d = opt_date(v)
@@ -67,10 +78,31 @@ def _d(v: Any, ctx: str = "state") -> date | None:
 
 
 def _req(d: dict[str, Any], key: str, ctx: str) -> Any:
+    """필수 필드를 꺼낸다 — 없거나 비면 `StateFileError`.
+
+    Args:
+        d: YAML 에서 읽은 행.
+        key: 필드 이름.
+        ctx: 오류 문구 앞에 붙일 위치 표시.
+
+    Returns:
+        `d[key]` 의 값.
+
+    Raises:
+        StateFileError: 키가 없거나 값이 None·빈 문자열·NaN 일 때 (`msa.coerce.require`).
+    """
     return require(d, key, ctx, StateFileError)
 
 
 def _opt_float(v: Any) -> float | None:
+    """None 은 그대로, 그 밖에는 `float` 로 바꾼다.
+
+    Args:
+        v: 숫자 또는 None.
+
+    Returns:
+        `float(v)`, 또는 `v` 가 None 이면 None.
+    """
     return None if v is None else float(v)
 
 
@@ -81,7 +113,17 @@ def _opt_float(v: Any) -> float | None:
 
 @dataclass
 class LadderStep:
-    """사다리 한 단. `trigger_pct` 는 초기 진입가 대비 하락률(양수, 예 0.13). 1단은 0."""
+    """사다리 한 단. `trigger_pct` 는 초기 진입가 대비 하락률(양수, 예 0.13). 1단은 0.
+
+    Attributes:
+        step: 단 번호 (1부터).
+        weight: 목표 비중 대비 이 단의 배분 (예 0.50).
+        trigger_pct: 초기 진입가 대비 하락률 (양수). 1단은 0.
+        trigger_price: 발동 가격 = 초기가 × (1 − trigger_pct). 1단은 진입가.
+        filled_date: 체결일. 미체결이면 None.
+        filled_price: 체결가. 미체결이면 None.
+        filled_shares: 체결 주식 수. 미체결이면 None.
+    """
 
     step: int
     weight: float  # 목표 비중 대비 배분 (예 0.50)
@@ -93,6 +135,7 @@ class LadderStep:
 
     @property
     def filled(self) -> bool:
+        """체결가가 적혀 있으면 True."""
         return self.filled_price is not None
 
 
@@ -102,6 +145,14 @@ class TpLevel:
 
     `condition` 은 사람이 읽는 문구 (예 "밸류 P50 회복 또는 +2R"). 밸류 백분위 조건은 가격이
     아니므로 `manual` 로 분류된다 — 가격 조건(+2R · 직전 고점 50%)만 `price` 로 환산해 둔다.
+
+    Attributes:
+        level: 단계 이름 (`tp1`·`tp2`·`runner`).
+        fraction: 이 단계에서 정리할 물량 비율 (예 1/3).
+        condition: 사람이 읽는 조건 문구.
+        price: 가격 조건을 환산한 가격. 가격 조건이 아니면 None.
+        filled_date: 체결일. 미체결이면 None.
+        filled_price: 체결가. 미체결이면 None.
     """
 
     level: TpLevelName
@@ -113,6 +164,7 @@ class TpLevel:
 
     @property
     def filled(self) -> bool:
+        """체결가가 적혀 있으면 True."""
         return self.filled_price is not None
 
 
@@ -126,6 +178,27 @@ class Position:
       runner_trail_pct · thesis_snapshot · journal_entry · status
 
     `status: proposed` 행은 L5 제안(`l5/positions.py`)이다 — 체결·저널이 없으므로 점검하지 않는다.
+
+    Attributes:
+        ticker: 종목 티커 (대문자).
+        theme: 소속 테마 키.
+        role: `anchor` 또는 `torque`.
+        target_weight: 목표 비중.
+        opened_at: 진입일.
+        entry_price: 1단 진입가 (사다리·Tier-2 '초기가 대비 %' 의 기준).
+        ladder: 사다리 단 목록 (비지 않는다).
+        tier2_stop_price: Tier-2 스탑 가격 (평단 −35%, TP1 후 본전으로 상향).
+        time_stop_date: 시간 스탑일 (opened_at + horizon 상한 개월).
+        horizon_months: `(하한, 상한)` 개월.
+        thesis_snapshot: thesis 스냅샷 상대 경로. `proposed` 만 None 허용.
+        journal_entry: 저널 항목 상대 경로. `proposed` 만 None 허용.
+        tier2_basis: Tier-2 유효 스탑의 근거 (`TIER2_BASES` 중 하나).
+        tp: 익절 단계 목록.
+        runner_trail_pct: 러너 트레일링 스탑 비율 (고점 대비).
+        runner_ma_weeks: 러너 이동평균 주 수.
+        status: `proposed`·`open`·`closed`.
+        closed_at: 청산일. 열려 있으면 None.
+        note: 자유 메모.
     """
 
     ticker: str
@@ -159,10 +232,23 @@ class Position:
 
     @property
     def tp1_filled(self) -> bool:
+        """`tp1` 단계가 체결됐으면 True."""
         return any(t.level == "tp1" and t.filled for t in self.tp)
 
 
 def _ladder_from(d: dict[str, Any], ctx: str) -> LadderStep:
+    """YAML 행 하나를 `LadderStep` 으로 읽는다.
+
+    Args:
+        d: 사다리 단 dict. `step`·`weight`·`trigger_pct` 는 필수.
+        ctx: 오류 문구 앞에 붙일 위치 표시.
+
+    Returns:
+        읽은 `LadderStep`.
+
+    Raises:
+        StateFileError: 필수 필드가 없거나 날짜 형식이 틀릴 때.
+    """
     return LadderStep(
         step=int(_req(d, "step", ctx)),
         weight=float(_req(d, "weight", ctx)),
@@ -175,6 +261,19 @@ def _ladder_from(d: dict[str, Any], ctx: str) -> LadderStep:
 
 
 def _tp_from(d: dict[str, Any], ctx: str) -> TpLevel:
+    """YAML 행 하나를 `TpLevel` 로 읽는다. `fraction` 이 없으면 1/3.
+
+    Args:
+        d: 익절 단계 dict. `level`·`condition` 은 필수.
+        ctx: 오류 문구 앞에 붙일 위치 표시.
+
+    Returns:
+        읽은 `TpLevel`.
+
+    Raises:
+        StateFileError: 필수 필드가 없거나, `level` 이 `TP_LEVELS` 밖이거나,
+            날짜 형식이 틀릴 때.
+    """
     lvl = _req(d, "level", ctx)
     if lvl not in TP_LEVELS:
         raise StateFileError(f"{ctx}: tp.level 값 불가 {lvl!r}")
@@ -189,6 +288,22 @@ def _tp_from(d: dict[str, Any], ctx: str) -> TpLevel:
 
 
 def position_from_dict(d: dict[str, Any]) -> Position:
+    """`positions.yaml` 의 행 하나를 검증하며 `Position` 으로 읽는다.
+
+    티커는 대문자로 바꾼다. `thesis_snapshot`·`journal_entry` 는 `status: proposed` 일 때만
+    비워 둘 수 있다.
+
+    Args:
+        d: 포지션 dict.
+
+    Returns:
+        읽은 `Position`.
+
+    Raises:
+        StateFileError: 필수 필드가 없거나, `role`·`tier2_basis`·`status`·`tp.level` 값이
+            허용 밖이거나, `horizon_months` 가 두 원소가 아니거나, `ladder` 가 비었거나,
+            날짜 형식이 틀릴 때.
+    """
     ctx = f"positions[{d.get('ticker', '?')}]"
     role = _req(d, "role", ctx)
     if role not in ROLES:
@@ -240,25 +355,60 @@ def position_from_dict(d: dict[str, Any]) -> Position:
 
 @dataclass
 class PositionsFile:
+    """`positions.yaml` 전체.
+
+    Attributes:
+        asof: 파일 기준일.
+        positions: 포지션 행 목록 (상태 무관).
+    """
+
     asof: date
     positions: list[Position]
 
     def open_positions(self) -> list[Position]:
+        """`status: open` 인 포지션만.
+
+        Returns:
+            열린 포지션 목록 (파일 순서).
+        """
         return [p for p in self.positions if p.status == "open"]
 
     def proposed_positions(self) -> list[Position]:
-        """L5 가 낸 미체결 제안 — 점검 대상이 아니다 (`check.run_check` 가 목록만 적는다)."""
+        """L5 가 낸 미체결 제안 — 점검 대상이 아니다 (`check.run_check` 가 목록만 적는다).
+
+        Returns:
+            `status: proposed` 인 포지션 목록 (파일 순서).
+        """
         return [p for p in self.positions if p.status == "proposed"]
 
 
 def _load_yaml(path: Path) -> Any:
+    """YAML 파일을 읽는다.
+
+    Args:
+        path: 읽을 파일.
+
+    Returns:
+        파싱한 객체. 파일이 없으면(또는 비면) None.
+    """
     if not path.exists():
         return None
     return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
 def load_positions(path: Path) -> PositionsFile:
-    """없으면 빈 파일로 취급한다 — 포지션이 없는 것은 결측이 아니라 사실이다."""
+    """없으면 빈 파일로 취급한다 — 포지션이 없는 것은 결측이 아니라 사실이다.
+
+    Args:
+        path: `positions.yaml` 경로.
+
+    Returns:
+        읽은 `PositionsFile`. 파일이 없거나 `asof` 가 비면 기준일은 오늘.
+
+    Raises:
+        StateFileError: 최상위가 `positions` 키를 가진 매핑이 아니거나, 행이 스키마를
+            어길 때.
+    """
     raw = _load_yaml(path)
     if raw is None:
         return PositionsFile(asof=date.today(), positions=[])
@@ -271,6 +421,12 @@ def load_positions(path: Path) -> PositionsFile:
 
 
 def save_positions(path: Path, pf: PositionsFile) -> None:
+    """`PositionsFile` 을 YAML 로 쓴다 (상위 디렉터리가 없으면 만든다). 검증은 하지 않는다.
+
+    Args:
+        path: 쓸 경로.
+        pf: 쓸 내용.
+    """
     dump_yaml(path, {"asof": pf.asof, "positions": pf.positions})
 
 
@@ -281,7 +437,19 @@ def save_positions(path: Path, pf: PositionsFile) -> None:
 
 @dataclass
 class WatchItem:
-    """편입 전 관찰 테마 + 대기 조건 (docs/09 §4). contested 는 여기만 올라간다 (04 §3.1)."""
+    """편입 전 관찰 테마 + 대기 조건 (docs/09 §4). contested 는 여기만 올라간다 (04 §3.1).
+
+    Attributes:
+        theme: 테마 키.
+        added_at: 관찰 목록에 올린 날.
+        reason: 올린 이유 (`WATCH_REASONS` 중 하나).
+        waiting_condition: 무엇이 관측되면 재검토하는가. 비면 거부된다.
+        scan: 근거 스캔 경로 (`state/scans/<date>/`).
+        thesis_snapshot: thesis 스냅샷 경로. 없으면 None.
+        journal: 저널 항목 경로. 없으면 None.
+        scoreboard_rank: 그 스캔의 스코어보드 순위. 없으면 None.
+        note: 자유 메모.
+    """
 
     theme: str
     added_at: date
@@ -295,6 +463,18 @@ class WatchItem:
 
 
 def watch_from_dict(d: dict[str, Any]) -> WatchItem:
+    """`watchlist.yaml` 의 행 하나를 검증하며 `WatchItem` 으로 읽는다.
+
+    Args:
+        d: 관찰 항목 dict.
+
+    Returns:
+        읽은 `WatchItem` (`waiting_condition` 은 앞뒤 공백을 자른 값).
+
+    Raises:
+        StateFileError: 필수 필드가 없거나, `reason` 이 허용 밖이거나,
+            `waiting_condition` 이 공백뿐이거나, 날짜 형식이 틀릴 때.
+    """
     ctx = f"watchlist[{d.get('theme', '?')}]"
     reason = _req(d, "reason", ctx)
     if reason not in WATCH_REASONS:
@@ -316,6 +496,17 @@ def watch_from_dict(d: dict[str, Any]) -> WatchItem:
 
 
 def load_watchlist(path: Path) -> list[WatchItem]:
+    """`watchlist.yaml` 을 읽는다. 최상위가 `watchlist` 매핑이거나 맨 리스트여도 된다.
+
+    Args:
+        path: `watchlist.yaml` 경로.
+
+    Returns:
+        관찰 항목 목록. 파일이 없으면 빈 리스트.
+
+    Raises:
+        StateFileError: 최상위가 매핑인데 `watchlist` 키가 없거나, 행이 스키마를 어길 때.
+    """
     raw = _load_yaml(path)
     if raw is None:
         return []
@@ -326,7 +517,12 @@ def load_watchlist(path: Path) -> list[WatchItem]:
 
 
 def save_watchlist(path: Path, items: list[WatchItem]) -> None:
-    """CLI 가 아직 쓰지 않는다 — docs/09 §4 의 "로드/저장" 계약으로 남긴다 (L3/L4 연결 시 호출)."""
+    """CLI 가 아직 쓰지 않는다 — docs/09 §4 의 "로드/저장" 계약으로 남긴다 (L3/L4 연결 시 호출).
+
+    Args:
+        path: 쓸 경로.
+        items: 쓸 관찰 항목. 검증은 하지 않는다.
+    """
     dump_yaml(path, {"watchlist": items})
 
 
@@ -351,7 +547,21 @@ FILLABLE_FIELDS: tuple[str, ...] = ("r_12m", "r_24m")
 @dataclass
 class Rejection:
     """기각 대장 한 행. **필드 순서가 `rejections.yaml` 행 모양이다** —
-    `l3.gates.rejection_row` 가 이 순서로 키를 낸다. 바꾸지 않는다."""
+    `l3.gates.rejection_row` 가 이 순서로 키를 낸다. 바꾸지 않는다.
+
+    Attributes:
+        theme: 테마 키.
+        rejected_at: 기각일.
+        path: 기각 경로 (`REJECTION_PATHS` 중 하나).
+        reason: 기각 이유.
+        cycle_confidence: 기각 시점의 사이클 확신도. 없으면 None (그래도 키는 적는다).
+        scoreboard_rank: 기각 시점의 스코어보드 순위. 없으면 None.
+        journal: 저널 항목 경로.
+        scan: 근거 스캔 경로.
+        r_12m: 기각 후 12개월 수익률. 분기 감사가 한 번만 채운다.
+        r_24m: 기각 후 24개월 수익률. 분기 감사가 한 번만 채운다.
+        axis_verdicts: 축별 판정 스냅샷. 있으면 불변 필드로 취급한다.
+    """
 
     theme: str
     rejected_at: date
@@ -368,10 +578,23 @@ class Rejection:
 
     @property
     def key(self) -> tuple[str, str]:
+        """행 식별자 `(theme, rejected_at ISO 문자열)`."""
         return (self.theme, self.rejected_at.isoformat())
 
 
 def rejection_from_dict(d: dict[str, Any]) -> Rejection:
+    """`rejections.yaml` 의 행 하나를 검증하며 `Rejection` 으로 읽는다.
+
+    Args:
+        d: 기각 행 dict.
+
+    Returns:
+        읽은 `Rejection`.
+
+    Raises:
+        StateFileError: 필수 필드가 없거나, `path` 가 `REJECTION_PATHS` 밖이거나,
+            `cycle_confidence` 키 자체가 없거나(null 은 허용), 날짜 형식이 틀릴 때.
+    """
     ctx = f"rejections[{d.get('theme', '?')}@{d.get('rejected_at', '?')}]"
     path = _req(d, "path", ctx)
     if path not in REJECTION_PATHS:
@@ -395,6 +618,17 @@ def rejection_from_dict(d: dict[str, Any]) -> Rejection:
 
 
 def load_rejections(path: Path) -> list[Rejection]:
+    """`rejections.yaml` 을 읽는다. 최상위가 `rejections` 매핑이거나 맨 리스트여도 된다.
+
+    Args:
+        path: `rejections.yaml` 경로.
+
+    Returns:
+        기각 행 목록. 파일이 없으면 빈 리스트.
+
+    Raises:
+        StateFileError: 최상위가 매핑인데 `rejections` 키가 없거나, 행이 스키마를 어길 때.
+    """
     raw = _load_yaml(path)
     if raw is None:
         return []
@@ -405,13 +639,33 @@ def load_rejections(path: Path) -> list[Rejection]:
 
 
 def _immutable_view(r: Rejection) -> dict[str, Any]:
+    """불변 필드(`IMMUTABLE_FIELDS` + `axis_verdicts`)만 뽑은 비교용 dict.
+
+    Args:
+        r: 기각 행.
+
+    Returns:
+        필드 이름 → 평범한 값(`to_plain`) dict.
+    """
     v = {k: to_plain(getattr(r, k)) for k in IMMUTABLE_FIELDS}
     v["axis_verdicts"] = r.axis_verdicts
     return v
 
 
 def check_rejections_append_only(previous: list[Rejection], new: list[Rejection]) -> None:
-    """`previous` 의 모든 행이 `new` 에 있고 불변 필드가 같고, 채워진 r_* 가 바뀌지 않았는가."""
+    """`previous` 의 모든 행이 `new` 에 있고 불변 필드가 같고, 채워진 r_* 가 바뀌지 않았는가.
+
+    행은 `(theme, rejected_at)` 키로 맞춘다. 새 행 추가와 null → 값 채움은 허용한다.
+
+    Args:
+        previous: 저장돼 있던 행들.
+        new: 저장하려는 행들.
+
+    Raises:
+        ImmutableRowChanged: 이전 행이 사라졌거나, 불변 필드가 바뀌었거나, 이미 채워진
+            `r_12m`·`r_24m` 이 바뀌었을 때.
+        StateFileError: `new` 에 `(theme, rejected_at)` 중복 행이 있을 때.
+    """
     by_key = {r.key: r for r in new}
     for old in previous:
         cur = by_key.get(old.key)
@@ -434,7 +688,17 @@ def check_rejections_append_only(previous: list[Rejection], new: list[Rejection]
 
 
 def save_rejections(path: Path, rows: list[Rejection]) -> None:
-    """이전 파일과 대조해 불변 규칙을 확인한 뒤에만 쓴다."""
+    """이전 파일과 대조해 불변 규칙을 확인한 뒤에만 쓴다.
+
+    Args:
+        path: `rejections.yaml` 경로.
+        rows: 저장할 전체 행 (이전 행 포함).
+
+    Raises:
+        ImmutableRowChanged: append-only 규칙을 어길 때 (`check_rejections_append_only`).
+        StateFileError: 중복 행이 있거나, `path` 값이 `REJECTION_PATHS` 밖이거나,
+            이전 파일이 스키마를 어길 때.
+    """
     previous = load_rejections(path)
     check_rejections_append_only(previous, rows)
     for r in rows:

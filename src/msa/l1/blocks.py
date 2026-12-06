@@ -172,13 +172,29 @@ def _to_panel(series: pd.Series, me: pd.DatetimeIndex) -> pd.Series:
 
     `reindex(me)` 만 하면 발표 시차 때문에 마지막 버킷이 반드시 비고, 그 결과 축 1 이
     "데이터 있음" 인데도 판정 불가가 된다. `ffill(limit=)` 로 한도 안에서만 끌어온다.
+
+    Args:
+        series: 월말 인덱스 참조 시계열.
+        me: 패널 월말 격자.
+
+    Returns:
+        `me` 인덱스 시리즈. 마지막 관측에서 `PHYSICAL_STALE_TOL_MONTHS` 행(월)을 넘는 곳은 NaN.
     """
     return series.reindex(series.index.union(me)).ffill(limit=PHYSICAL_STALE_TOL_MONTHS).reindex(me)
 
 
 def _ref_lag_months(series: pd.Series, me: pd.DatetimeIndex) -> pd.Series:
     """각 버킷에서 참조의 마지막 실측이 몇 개월 전인지 — 오래된 값으로 판정했다는 사실을
-    숨기지 않기 위해 지표로 남긴다 (`CLAUDE.md` §2)."""
+    숨기지 않기 위해 지표로 남긴다 (`CLAUDE.md` §2).
+
+    Args:
+        series: 월말 인덱스 참조 시계열.
+        me: 패널 월말 격자.
+
+    Returns:
+        `me` 인덱스 시리즈 — 버킷일과 그 이전 마지막 관측일의 차이 (일 / 30.44, 소수 1자리).
+        이전 관측이 없으면 NaN.
+    """
     obs = (
         pd.Series(series.index, index=series.index)
         .reindex(series.index.union(me))
@@ -246,10 +262,28 @@ _SS_FALLBACK_REQUIRED = (
 
 @dataclass(frozen=True)
 class Indicators:
+    """월말 × 테마 × 지표 긴 표와 그 메타.
+
+    Attributes:
+        monthly: `(date, theme)` 인덱스, 지표·플래그·문자열 출력 열의 표. `date` 는 월말 버킷 라벨.
+        meta: 월말 범위·테마 수·CPI 상태·VCP 계산 여부·계산 불가 지표 등.
+    """
+
     monthly: pd.DataFrame  # index (date, theme)
     meta: dict[str, Any] = field(default_factory=dict)
 
     def wide(self, column: str) -> pd.DataFrame:
+        """`column` 을 date × theme 행렬로.
+
+        Args:
+            column: `monthly` 의 열 이름.
+
+        Returns:
+            날짜 오름차순 행렬.
+
+        Raises:
+            KeyError: `column` 이 없을 때.
+        """
         return self.monthly[column].unstack("theme").sort_index()
 
     @cached_property
@@ -277,6 +311,16 @@ class Indicators:
 
         부분 버킷은 격자의 **마지막** 라벨뿐이다 (격자는 `to_month_end(P)` 의 resample 라벨이라
         스토어 최종일이 속한 달까지만 있다). 그래서 "마지막 라벨" 이 곧 "스토어 끝" 이다.
+
+        Args:
+            date: 요청 날짜.
+
+        Returns:
+            `date` 가 월말 라벨과 같거나 그 달이 격자의 마지막 라벨이면 그 라벨, 아니면
+            `date` 이하의 마지막 라벨.
+
+        Raises:
+            KeyError: `date` 이하의 버킷이 하나도 없을 때.
         """
         date = pd.Timestamp(date)
         idx = self.dates
@@ -289,7 +333,17 @@ class Indicators:
         return pd.Timestamp(cand[-1])
 
     def at(self, date: pd.Timestamp) -> pd.DataFrame:
-        """그 월(버킷)의 테마 × 지표 표. `bucket_for` 참조."""
+        """그 월(버킷)의 테마 × 지표 표. `bucket_for` 참조.
+
+        Args:
+            date: 요청 날짜.
+
+        Returns:
+            테마 인덱스, 지표 열의 표.
+
+        Raises:
+            KeyError: `date` 이하의 버킷이 없을 때.
+        """
         out = self.monthly.xs(self.bucket_for(date), level="date")
         assert isinstance(out, pd.DataFrame)
         return out
@@ -300,7 +354,16 @@ class Indicators:
 
 def rolling_slope(y: pd.DataFrame, window: int, min_periods: int | None = None) -> pd.DataFrame:
     """열별 OLS 기울기 (x = 0..window−1). 누적합으로 완전 벡터화. NaN 은 구간 안에서 무시하지 않는다
-    (구간에 NaN 이 있으면 NaN) — 지수는 연속이므로 실제로 문제되지 않는다."""
+    (구간에 NaN 이 있으면 NaN) — 지수는 연속이므로 실제로 문제되지 않는다.
+
+    Args:
+        y: 행이 시간 순인 값 표 (일별이면 기울기 단위는 일당).
+        window: 회귀 창 길이 (행 수).
+        min_periods: 창 안 최소 관측 수. None 이면 `window`.
+
+    Returns:
+        `y` 와 같은 모양의 기울기 표. 창이 덜 찬 앞부분은 NaN.
+    """
     mp = window if min_periods is None else min_periods
     n = window
     k = np.arange(n, dtype=float)
@@ -325,7 +388,17 @@ def own_history_pct(
     z_min: int = OWN_HIST_Z_MIN,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """자기이력 백분위 (월별). 이력이 `min_periods` 미만이고 `z_min` 이상이면 z-score → Φ 로 대체.
-    반환: (pct, short_hist_flag)."""
+    반환: (pct, short_hist_flag).
+
+    Args:
+        m: 월 × 테마 값 표.
+        window: 자기이력 창 (개월).
+        min_periods: 순위 백분위를 쓸 최소 이력 (개월).
+        z_min: z-score 대체를 쓸 최소 이력 (개월). 이보다 짧으면 NaN.
+
+    Returns:
+        `(pct, short)` — 0~1 백분위 표와 z-score 로 대체한 칸의 bool 표.
+    """
     pct = m.rolling(window, min_periods=min_periods).rank(pct=True)
     cnt = m.rolling(window, min_periods=1).count()
     mu = m.rolling(window, min_periods=z_min).mean()
@@ -339,7 +412,16 @@ def own_history_pct(
 
 def months_since_peak(pm: pd.DataFrame, window: int = M10Y, min_periods: int = 12) -> pd.DataFrame:
     """월별. 최근 `window` 개월 창 안의 최고점(**최초 도달**)으로부터 지난 개월 수.
-    관측이 `min_periods` 미만이면 NaN. (`rolling(window).apply(len−1−nanargmax)` 와 같다.)"""
+    관측이 `min_periods` 미만이면 NaN. (`rolling(window).apply(len−1−nanargmax)` 와 같다.)
+
+    Args:
+        pm: 월말 × 테마 지수 레벨.
+        window: 최고점을 찾는 창 (개월).
+        min_periods: 창 안 최소 관측 수.
+
+    Returns:
+        `pm` 과 같은 모양의 개월 수 표 (float).
+    """
     a = pm.to_numpy(dtype=float)
     if a.shape[0] == 0:
         return pd.DataFrame(a, index=pm.index, columns=pm.columns)
@@ -353,7 +435,19 @@ def months_since_peak(pm: pd.DataFrame, window: int = M10Y, min_periods: int = 1
 
 
 def _vcp_score(piv: list[Pivot], ref_level: float, max_cons: int) -> float:
-    """피벗 목록 → VCP 점수 ∈ [0,1]. 수축 2개 미만이면 0."""
+    """피벗 목록 → VCP 점수 ∈ [0,1]. 수축 2개 미만이면 0.
+
+    깊이가 0 인 수축은 버리고 최근 `max_cons` 개만 본다. 점수는 직전보다 얕아진 단계 수 /
+    (수축 수 − 1).
+
+    Args:
+        piv: 시간순 피벗 목록.
+        ref_level: 수축을 만들 때의 기준 레벨 (창 안 최고가).
+        max_cons: 볼 최근 수축 수의 상한.
+
+    Returns:
+        0~1 점수.
+    """
     cons = build_contractions(
         compress_pivots(piv), ref_level=ref_level, tol=0.10, max_drop_from_ref=1.0
     )
@@ -370,7 +464,17 @@ def _vcp_score(piv: list[Pivot], ref_level: float, max_cons: int) -> float:
 def vcp_index_score(
     close: pd.Series, *, left: int = VCP_PIVOT, right: int = VCP_PIVOT, max_cons: int = VCP_MAX_CONS
 ) -> float:
-    """지수 레벨 VCP 점수 ∈ [0,1]. 수축 2개 미만이면 0. 관측 60 미만이면 NaN."""
+    """지수 레벨 VCP 점수 ∈ [0,1]. 수축 2개 미만이면 0. 관측 60 미만이면 NaN.
+
+    Args:
+        close: 지수 레벨 시계열. 결측은 지운다.
+        left: 피벗 왼쪽 확인 일수.
+        right: 피벗 오른쪽 확인 일수.
+        max_cons: 볼 최근 수축 수의 상한.
+
+    Returns:
+        0~1 점수, 관측이 `VCP_MIN_OBS` 미만이면 NaN.
+    """
     c = close.dropna()
     if len(c) < VCP_MIN_OBS:
         return np.nan
@@ -381,7 +485,17 @@ def _pivots_all(c: pd.Series, left: int, right: int) -> tuple[np.ndarray, list[P
     """전 구간 피벗 (`find_pivots` 와 같은 목록 — 같은 시점은 H 가 L 앞). 위치 배열을 함께 돌려준다.
 
     임의 창 `[lo, hi)` 의 피벗은 이 목록에서 위치가 `[lo+left, hi−right)` 인 것과 **정확히 같다** —
-    피벗 조건이 좌우 `left`·`right` 일만 보기 때문이다."""
+    피벗 조건이 좌우 `left`·`right` 일만 보기 때문이다.
+
+    Args:
+        c: 결측 없는 레벨 시계열.
+        left: 피벗 왼쪽 확인 일수.
+        right: 피벗 오른쪽 확인 일수.
+
+    Returns:
+        `(위치 배열, 피벗 목록)`. 같은 길이이고 위치는 `c` 안의 정수 위치다.
+        `c` 가 `left + right + 1` 보다 짧으면 둘 다 비어 있다.
+    """
     vals = c.to_numpy(dtype=float)
     n = len(vals)
     span = left + right + 1
@@ -416,7 +530,19 @@ def vcp_index_matrix(
     """월말 × 테마 `vcp_index` — 각 월말에서 직전 `window` 일 창의 `vcp_index_score`.
 
     피벗은 테마별로 전 구간에서 한 번만 찾고 창마다 잘라 쓴다 (결과는 창마다 `find_pivots` 를
-    다시 부르는 것과 같다). 창 안 관측 60 미만이면 NaN."""
+    다시 부르는 것과 같다). 창 안 관측 60 미만이면 NaN.
+
+    Args:
+        P: 일별 × 테마 지수 레벨.
+        me: 월말 격자. 각 월말 이하의 마지막 `window` 행을 창으로 쓴다.
+        window: 창 길이 (거래일).
+        left: 피벗 왼쪽 확인 일수.
+        right: 피벗 오른쪽 확인 일수.
+        max_cons: 볼 최근 수축 수의 상한.
+
+    Returns:
+        `me` 인덱스, `P` 열의 점수 표.
+    """
     out = np.full((len(me), P.shape[1]), np.nan)
     ends = P.index.searchsorted(me, side="right")
     for j, col in enumerate(P.columns):
@@ -436,7 +562,16 @@ def vcp_index_matrix(
 
 
 def breadth_lead_months(breadth: pd.DataFrame, above: pd.DataFrame, cap: int = 12) -> pd.DataFrame:
-    """월별. `breadth ≥ 0.5` 구간의 시작과 지수 전환 시점의 차이 (개월)."""
+    """월별. `breadth ≥ 0.5` 구간의 시작과 지수 전환 시점의 차이 (개월).
+
+    Args:
+        breadth: 월 × 테마 `breadth_200`.
+        above: 월 × 테마 "지수가 SMA200 위" bool 표. 결측은 False 로 본다.
+        cap: 개월 수 상한.
+
+    Returns:
+        같은 모양의 개월 수 표. 기준 시점에 활성 구간이 없으면 0.
+    """
     br = (breadth >= 0.5) & breadth.notna()
     ab = above.fillna(False).astype(bool)
     pos = pd.DataFrame(
@@ -459,7 +594,15 @@ def breadth_lead_months(breadth: pd.DataFrame, above: pd.DataFrame, cap: int = 1
 
 
 def axis1_verdict(cagr10: float, cagr5: float) -> str:
-    """`docs/04-value-trap.md` 축 1 판정표. 임계는 불변."""
+    """`docs/04-value-trap.md` 축 1 판정표. 임계는 불변.
+
+    Args:
+        cagr10: 10년 CAGR (소수, 예: −0.02 = −2%).
+        cagr5: 5년 CAGR.
+
+    Returns:
+        `n/a`(어느 하나라도 결측)·`cycle`·`warning`·`death` 중 하나.
+    """
     if pd.isna(cagr10) or pd.isna(cagr5):
         return "n/a"
     if cagr10 >= 0:
@@ -472,7 +615,15 @@ def axis1_verdict(cagr10: float, cagr5: float) -> str:
 
 
 def _verdicts(cagr10: pd.Series, cagr5: pd.Series) -> pd.Series:
-    """`axis1_verdict` 의 벡터판 (같은 표, 같은 순서의 조건)."""
+    """`axis1_verdict` 의 벡터판 (같은 표, 같은 순서의 조건).
+
+    Args:
+        cagr10: 10년 CAGR 시리즈.
+        cagr5: 같은 인덱스의 5년 CAGR 시리즈.
+
+    Returns:
+        `cagr10` 인덱스의 판정 문자열 시리즈 (object dtype).
+    """
     c10 = cagr10.to_numpy(dtype=float)
     c5 = cagr5.to_numpy(dtype=float)
     out = np.select(
@@ -484,6 +635,15 @@ def _verdicts(cagr10: pd.Series, cagr5: pd.Series) -> pd.Series:
 
 
 def _cagr(ratio: pd.Series | pd.DataFrame | float, years: float) -> Any:
+    """배율 → 연율 성장률. 부호를 보존한다 (`sign(r) × |r|^(1/years) − 1`).
+
+    Args:
+        ratio: 기간 배율 (끝 / 시작).
+        years: 기간 (년). 0 이하면 NaN.
+
+    Returns:
+        `ratio` 와 같은 모양의 CAGR (소수).
+    """
     return np.sign(ratio) * np.abs(ratio) ** (1.0 / years) - 1.0 if years > 0 else np.nan
 
 
@@ -492,7 +652,23 @@ def _cagr(ratio: pd.Series | pd.DataFrame | float, years: float) -> Any:
 
 @dataclass(frozen=True)
 class _Ctx:
-    """블록 함수들이 공유하는 재료 — 일별 행렬과 월말 격자."""
+    """블록 함수들이 공유하는 재료 — 일별 행렬과 월말 격자.
+
+    Attributes:
+        P: 동일가중(EW) 지수, 일별.
+        Pcw: 시총가중(CW) 지수, 일별.
+        Pm: EW 지수 월말.
+        ret: EW 일별 수익률.
+        dv: 일별 달러 거래대금.
+        n_listed: 일별 가격 행이 있는 구성원 수.
+        nl_m: `n_listed` 월말.
+        S: SPY 종가 (`P.index` 에 맞춰 ffill).
+        dv_spy: SPY 달러 거래대금 (`P.index` 에 맞춤).
+        me: 월말 격자.
+        theme_cols: 테마 열 순서.
+        cpi_ok: CPI 시리즈가 있는지.
+        cpi: 월말 CPI (원 주기 그대로, dropna 전). 없으면 None.
+    """
 
     P: pd.DataFrame  # EW 지수 (일별)
     Pcw: pd.DataFrame  # CW 지수 (일별)
@@ -509,9 +685,22 @@ class _Ctx:
     cpi: pd.Series | None  # 월말 CPI (원 주기 그대로, dropna 전)
 
     def m_last(self, df: pd.DataFrame) -> pd.DataFrame:
+        """일별 표의 월말 값(그 달 마지막 행)을 월말 격자에 맞춘다.
+
+        Args:
+            df: 일별 × 테마 표.
+
+        Returns:
+            `me` 인덱스 표.
+        """
         return to_month_end(df).reindex(self.me)
 
     def nan(self) -> pd.DataFrame:
+        """월말 × 테마 전부 NaN 표 (계산하지 않는 지표의 자리).
+
+        Returns:
+            `me` 인덱스, `theme_cols` 열의 NaN 표.
+        """
         return pd.DataFrame(np.nan, index=self.me, columns=self.theme_cols)
 
 
@@ -524,6 +713,19 @@ def compute_indicators(
     month_ends: pd.DatetimeIndex | None = None,
     compute_vcp: bool = True,
 ) -> Indicators:
+    """6블록 지표와 축 1 계열을 계산해 월말 × 테마 긴 표로 조립한다.
+
+    Args:
+        panel: 테마 가격 패널 (일별).
+        fund: 테마 재무 패널 (월말).
+        physical: 실물 참조와 CPI 묶음.
+        themes: 테마 집합.
+        month_ends: 월말 격자. None 이면 EW 지수의 월말 라벨.
+        compute_vcp: False 면 `vcp_index` 를 NaN 으로 둔다.
+
+    Returns:
+        `(date, theme)` 인덱스로 정렬한 `Indicators`. 플래그 열은 결측을 False 로 채운다.
+    """
     P = panel.index_level("ew")
     spy = panel.spy.reindex(P.index).ffill()
     n_listed = panel.wide("n_listed").astype(float)
@@ -581,7 +783,13 @@ def compute_indicators(
 
 
 def _block_a(ctx: _Ctx, out: dict[str, pd.DataFrame], flags: dict[str, pd.DataFrame]) -> None:
-    """A 망각 — dd_10y · dd_real · months_since_peak · liquidity_decay · count_decay."""
+    """A 망각 — dd_10y · dd_real · months_since_peak · liquidity_decay · count_decay.
+
+    Args:
+        ctx: 공유 재료.
+        out: 지표 이름 → 월말 × 테마 표. 여기에 채운다.
+        flags: 플래그 이름 → bool 표. `cpi_missing` 을 채운다.
+    """
     P, Pm = ctx.P, ctx.Pm
     out["dd_10y"] = ctx.m_last(P / P.rolling(D10Y, min_periods=252).max() - 1.0)
     if ctx.cpi is not None:
@@ -607,7 +815,15 @@ def _block_b(
     *,
     compute_vcp: bool,
 ) -> None:
-    """B 베이스 — rv_ratio · range_compression · decline_angle · volume_dryup · vcp_index."""
+    """B 베이스 — rv_ratio · range_compression · decline_angle · volume_dryup · vcp_index.
+
+    Args:
+        ctx: 공유 재료.
+        panel: 테마 가격 패널 (지금은 본문에서 쓰지 않는다).
+        out: 지표 이름 → 월말 × 테마 표. 여기에 채운다.
+        flags: 플래그 이름 → bool 표. `short_hist_range` 를 채운다.
+        compute_vcp: False 면 `vcp_index` 를 NaN 으로 둔다.
+    """
     P, ret, dv = ctx.P, ctx.ret, ctx.dv
     out["rv_ratio"] = ctx.m_last(
         ret.rolling(63, min_periods=40).std() / ret.rolling(252, min_periods=160).std()
@@ -627,7 +843,13 @@ def _block_b(
 
 
 def _block_c(ctx: _Ctx, panel: ThemePanel, out: dict[str, pd.DataFrame]) -> None:
-    """C 턴 — 모멘텀 · SMA200 · 상대강도 · 브레드스 3종 · breadth_lead · ew_vs_cw."""
+    """C 턴 — 모멘텀 · SMA200 · 상대강도 · 브레드스 3종 · breadth_lead · ew_vs_cw.
+
+    Args:
+        ctx: 공유 재료.
+        panel: 테마 가격 패널 (브레드스 카운트 열을 읽는다).
+        out: 지표 이름 → 월말 × 테마 표. 여기에 채운다.
+    """
     P, S = ctx.P, ctx.S
     out["mom_13612w"] = momentum_13612w(ctx.Pm)
     sma200 = P.rolling(200, min_periods=200).mean()
@@ -655,7 +877,14 @@ def _block_d(
     out: dict[str, pd.DataFrame],
     flags: dict[str, pd.DataFrame],
 ) -> None:
-    """D 밸류 — 중앙값 5종과 그 자기이력 백분위 · 적자 제외 비율."""
+    """D 밸류 — 중앙값 5종과 그 자기이력 백분위 · 적자 제외 비율.
+
+    Args:
+        ctx: 공유 재료.
+        fund_w: 재무 열 이름 → 월말 × 테마 표.
+        out: 지표 이름 → 월말 × 테마 표. 여기에 채운다.
+        flags: 플래그 이름 → bool 표. `short_hist_D` 를 채운다.
+    """
     short_D = pd.DataFrame(False, index=ctx.me, columns=ctx.theme_cols)
     for c in _VALUE_MED_COLS:
         out[c] = fund_w(c)
@@ -673,7 +902,15 @@ def _block_e(
     out: dict[str, pd.DataFrame],
     flags: dict[str, pd.DataFrame],
 ) -> None:
-    """E 자본 사이클 — capex/D&A · 자산성장 · ROIC · 주식수 · 순부채 · 진입/퇴출."""
+    """E 자본 사이클 — capex/D&A · 자산성장 · ROIC · 주식수 · 순부채 · 진입/퇴출.
+
+    Args:
+        ctx: 공유 재료.
+        g: 재무 합계 열 이름 → 월말 × 테마 표 (`_FUND_SUM_COLS`).
+        fund_w: 재무 열 이름 → 월말 × 테마 표 (액션 카운트를 읽는다).
+        out: 지표 이름 → 월말 × 테마 표. 여기에 채운다.
+        flags: 플래그 이름 → bool 표. `short_hist_roic` 를 채운다.
+    """
     ratio_ttm = g["capex_ttm_sum"] / g["da_ttm_sum"].replace(0.0, np.nan)
     out["capex_to_da_ttm"] = ratio_ttm
     out["capex_to_da"] = ratio_ttm.rolling(36, min_periods=24).mean()
@@ -712,7 +949,14 @@ def _block_f(
     out: dict[str, pd.DataFrame],
     flags: dict[str, pd.DataFrame],
 ) -> None:
-    """F 펀더멘털 — 매출 성장과 가속 · 마진과 자기이력 · (없는) 서프라이즈·리비전."""
+    """F 펀더멘털 — 매출 성장과 가속 · 마진과 자기이력 · (없는) 서프라이즈·리비전.
+
+    Args:
+        ctx: 공유 재료.
+        g: 재무 합계 열 이름 → 월말 × 테마 표 (`_FUND_SUM_COLS`).
+        out: 지표 이름 → 월말 × 테마 표. 여기에 채운다.
+        flags: 플래그 이름 → bool 표. `short_hist_margin` 을 채운다.
+    """
     rev_yoy = g["revenue_ss"] / g["revenue_prev_ss"].replace(0.0, np.nan) - 1.0
     out["rev_yoy"] = rev_yoy
     out["rev_yoy_d2"] = (rev_yoy - rev_yoy.shift(3)) - (rev_yoy.shift(3) - rev_yoy.shift(6))
@@ -737,7 +981,24 @@ def _unit_block(
     g: dict[str, pd.DataFrame],
     cpi_ok: bool,
 ) -> dict[str, dict[str, pd.DataFrame]]:
-    """축 1 `unit_series` 계열 — 테마별로 참조 종류에 따라 갈린다 (`docs/04` 축 1)."""
+    """축 1 `unit_series` 계열 — 테마별로 참조 종류에 따라 갈린다 (`docs/04` 축 1).
+
+    `volume`·`nominal`(CPI 로 실질화) 참조는 외부 시리즈로 CAGR 을 내고, `price` 참조는
+    동일 구성원 매출 / 가격지수로 낸다. 참조가 없거나, CPI·동일 구성원 열이 없거나, 관측이
+    `MIN_REF_OBS` 미만이면 `data_missing` 으로 둔다.
+
+    Args:
+        fund: 재무 패널 (동일 구성원 열).
+        physical: 실물 참조와 CPI 묶음.
+        themes: 테마 집합.
+        me: 월말 격자.
+        theme_cols: 테마 열 순서. 여기 없는 테마는 건너뛴다.
+        g: 재무 합계 열 이름 → 월말 × 테마 표 (`revenue_ttm_sum` 을 읽는다).
+        cpi_ok: CPI 시리즈가 있는지.
+
+    Returns:
+        `{"numeric": {...}, "text": {...}}` — 수치 지표 표들과 `TEXT_OUTPUTS` 문자열 표들.
+    """
 
     def nan() -> pd.DataFrame:
         return pd.DataFrame(np.nan, index=me, columns=theme_cols)

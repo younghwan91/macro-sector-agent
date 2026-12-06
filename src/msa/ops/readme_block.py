@@ -47,6 +47,14 @@ class MarkerMissing(RuntimeError):
 
 
 def _fmt_money(v: Any) -> str:
+    """달러 금액을 짧게 적는다 (T·B·M·K 단위, 그 아래는 그대로).
+
+    Args:
+        v: 금액 (숫자로 읽을 수 있는 값).
+
+    Returns:
+        `$1.2B` 꼴 문자열. 숫자로 읽을 수 없으면 `—`.
+    """
     try:
         x = float(v)
     except (TypeError, ValueError):
@@ -58,6 +66,17 @@ def _fmt_money(v: Any) -> str:
 
 
 def _verdict_rows(themes: list[dict[str, Any]]) -> list[str]:
+    """상위 `TOP_N` 테마의 판별 표 행 (순위 · 테마 · 점수 · 판별 · 명단 크기 · 플래그).
+
+    판별하지 않은 테마는 `판별 안 함`, 명단이 돌지 않았으면 명단 크기를 `—` 로 적는다
+    (0 과 모름을 가른다).
+
+    Args:
+        themes: 다이제스트의 테마 블록 목록 (순위 순).
+
+    Returns:
+        마크다운 표 행 목록.
+    """
     rows = []
     for t in themes[:TOP_N]:
         th = t.get("thesis") or {}
@@ -86,7 +105,14 @@ def _verdict_rows(themes: list[dict[str, Any]]) -> list[str]:
 
 def _eligible(themes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """상위 K 안에서 **편입 가능**한 테마. `게이트 passed` 로 거르면 안 된다 — 확신도 미달로
-    통과 상태이면서 편입 불가인 경우가 흔하다 (2026-08-25 실측: 상위 4테마 중 4테마)."""
+    통과 상태이면서 편입 불가인 경우가 흔하다 (2026-08-25 실측: 상위 4테마 중 4테마).
+
+    Args:
+        themes: 다이제스트의 테마 블록 목록.
+
+    Returns:
+        `thesis.portfolio_eligible` 이 참인 테마 블록.
+    """
     return [t for t in themes if (t.get("thesis") or {}).get("portfolio_eligible")]
 
 
@@ -96,6 +122,12 @@ def _judged_eligible(digest: dict[str, Any]) -> list[dict[str, Any]]:
     결론을 상위 K 로 세면 순위 밖의 통과 테마가 사라진다 — 2026-08-25 실측에서 통과 2개가
     5위 밖이라 "판별을 통과한 테마가 0개" 라는 거짓 결론이 나왔다. L1 순위와 L3 판별은
     다른 축이다.
+
+    Args:
+        digest: `digest.json` 내용.
+
+    Returns:
+        `digest["judged"]` 중 `portfolio_eligible` 이 참인 항목.
     """
     return [j for j in (digest.get("judged") or []) if j.get("portfolio_eligible")]
 
@@ -105,6 +137,12 @@ def _triage_order(digest: dict[str, Any]) -> dict[str, float]:
 
     계산 불가(`triage: null`)는 넣지 않는다. 넣으면 0 으로 읽혀 맨 뒤로 밀리는데,
     "모른다" 와 "가장 낮다" 는 다른 말이다 (`CLAUDE.md` §2).
+
+    Args:
+        digest: `digest.json` 내용.
+
+    Returns:
+        티커 → triage 값.
     """
     rows = (digest.get("triage") or {}).get("rows") or []
     return {str(r["ticker"]): float(r["triage"]) for r in rows if r.get("triage") is not None}
@@ -117,6 +155,13 @@ def _pullbacks(
 
     `order`(트리아지)가 주어지면 그 내림차순이 곧 읽는 순서다. 없으면 낙폭 깊은 순 —
     **없는 것을 있다고 말하지 않는다.**
+
+    Args:
+        themes: 다이제스트의 테마 블록 목록.
+        order: 티커 → triage. triage 가 없는 티커는 -1.0 으로 보고 뒤로 보낸다.
+
+    Returns:
+        눌린 종목 dict 목록 (명단 항목 + `theme` 키).
     """
     out: list[dict[str, Any]] = []
     for t in _eligible(themes):
@@ -134,6 +179,14 @@ def _resolved_ids(digest: dict[str, Any]) -> dict[str, set[int]]:
 
     `digest["triage"]["resolutions"]` 는 건수만 들고 있어 id 를 모른다. 대장 파일을 직접
     읽는다 — 없으면 빈 dict 이고 아무것도 안 빠진다.
+
+    대장을 읽다 어떤 예외가 나도 빈 dict 를 돌려준다 (리포트를 죽이지 않는다).
+
+    Args:
+        digest: `digest.json` 내용 (`evidence_audit` 의 테마 키를 쓴다).
+
+    Returns:
+        테마 → 유효 판정이 있는 증거 id 집합. 처리한 것이 없는 테마는 키가 없다.
     """
     from msa.config import paths
     from msa.ops import resolutions as res
@@ -151,7 +204,17 @@ def _resolved_ids(digest: dict[str, Any]) -> dict[str, set[int]]:
 
 
 def _audit_line(digest: dict[str, Any]) -> str:
-    """증거 실사 요약 한 조각. 결론 안에 넣는다 — 파일에만 있으면 아무도 안 본다."""
+    """증거 실사 요약 한 조각. 결론 안에 넣는다 — 파일에만 있으면 아무도 안 본다.
+
+    부분 확인·읽기 실패 건수, 테마별 "먼저 열 것" 증거 번호(대장에서 처리한 것은 뺀다),
+    확인된 근거가 없는 축을 적는다.
+
+    Args:
+        digest: `digest.json` 내용.
+
+    Returns:
+        앞에 공백이 붙은 문장 조각. 실사 결과가 없거나 확인 건수가 0 이면 빈 문자열.
+    """
     audit = digest.get("evidence_audit") or {}
     if not audit:
         return ""
@@ -217,6 +280,12 @@ def _concentration_line(digest: dict[str, Any]) -> str:
     경고가 구획 표 아래에만 있으면 결론만 읽는 사람은 못 본다. 2026-08-29 실측에서
     구획 I-A 의 3종목이 전부 한 테마·한 군집이었는데, 그 사실이 결론에는 없고 표
     아래에만 있었다 — **명단의 가장 중요한 사실이 가장 안 읽히는 자리에 있었다.**
+
+    Args:
+        digest: `digest.json` 내용 (`risk.partitions` 의 I-A·I-B 경고를 본다).
+
+    Returns:
+        첫 테마·군집 집중 경고의 머리말로 만든 문장 조각. 경고가 없으면 빈 문자열.
     """
     parts = (digest.get("risk") or {}).get("partitions") or {}
     warns = [
@@ -236,6 +305,13 @@ def _sector_line(digest: dict[str, Any]) -> str:
 
     체인이 `digest.md` 에만 있으면 README 결론만 읽는 사람은 "여섯 관문 중 어디서
     막혔나" 를 못 본다 — 그런데 그것이 **오늘 무엇을 해야 하는가**를 정하는 정보다.
+
+    Args:
+        digest: `digest.json` 내용 (`sector` 블록을 본다).
+
+    Returns:
+        전부 통과한 섹터가 있으면 그 이름들, 없으면 체인의 한 줄 결론. 결론이 없으면 빈
+        문자열.
     """
     block = digest.get("sector") or {}
     head = str(block.get("headline") or "")
@@ -258,6 +334,12 @@ def _headline(digest: dict[str, Any]) -> tuple[str, str]:
        → `portfolio_eligible` 로 센다.
     2. 상위 K 로 세면 **순위 밖의 편입 가능 테마**가 사라져 "통과 0개" 라는 거짓이 된다.
        → 판별된 전부(`digest["judged"]`)를 모집단으로 쓴다.
+
+    Args:
+        digest: `digest.json` 내용.
+
+    Returns:
+        `(결론 한 줄, 근거 문단)`. 결론 줄에는 굵게 표시(`**`)를 넣지 않는다.
     """
     themes = list(digest.get("themes") or [])
     judged = list(digest.get("judged") or [])
@@ -345,6 +427,13 @@ def _dip_lines(themes: list[dict[str, Any]], order: dict[str, float] | None = No
 
     `order` 가 없으면 옛 규칙 그대로 테마·티커 순이다 — 없는 것을 있다고 말하지 않는다.
     거래대금과 레드플래그를 같이 싣는 것은 어느 경우든 그대로다.
+
+    Args:
+        themes: 다이제스트의 테마 블록 목록.
+        order: 티커 → triage. 비거나 None 이면 테마·티커 순.
+
+    Returns:
+        제목 · 막대 그래프 · 표 줄 목록. 눌린 종목이 없으면 빈 리스트.
     """
     if order:
         dips = _pullbacks(themes, order=order)
@@ -378,7 +467,18 @@ def _dip_lines(themes: list[dict[str, Any]], order: dict[str, float] | None = No
 
 
 def render_block(digest: dict[str, Any], *, today: date | None = None) -> str:
-    """`digest.json` → README 블록 텍스트 (마커 포함)."""
+    """`digest.json` → README 블록 텍스트 (마커 포함).
+
+    스토어 최신도는 달력이 아니라 존재 가능한 마지막 미국 거래일과 비교한다. 스토어가
+    뒤처졌으면 경고 줄을 넣는다.
+
+    Args:
+        digest: `digest.json` 내용.
+        today: 블록 제목에 적을 날짜. None 이면 오늘.
+
+    Returns:
+        `BEGIN` … `END` 마커를 포함한 마크다운 블록.
+    """
     scan = digest.get("scan") or {}
     # 스캔 기준일과 **다이제스트가 저장된 디렉터리**는 다르다. 스토어가 뒤처지면
     # 스캔 asof(가격이 끊긴 날) < 실행일이고, 다이제스트는 실행일 디렉터리에 저장된다.
@@ -446,7 +546,18 @@ def render_block(digest: dict[str, Any], *, today: date | None = None) -> str:
 
 
 def update_readme(readme: Path | str, block: str) -> bool:
-    """마커 사이를 `block` 으로 교체. 내용이 같으면 쓰지 않고 False."""
+    """마커 사이를 `block` 으로 교체. 내용이 같으면 쓰지 않고 False.
+
+    Args:
+        readme: 대상 문서 경로.
+        block: 새 블록 (마커 포함, `render_block` 결과).
+
+    Returns:
+        파일을 다시 썼으면 True, 내용이 같아 쓰지 않았으면 False.
+
+    Raises:
+        MarkerMissing: 시작·끝 마커가 없거나 순서가 뒤집혀 있을 때.
+    """
     p = Path(readme)
     text = p.read_text(encoding="utf-8")
     i, j = text.find(BEGIN), text.find(END)

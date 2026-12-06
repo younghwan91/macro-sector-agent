@@ -51,6 +51,14 @@ class NoteRejected(Rejected, ValueError):
 
 @dataclass(frozen=True)
 class Candidate:
+    """분석가를 붙일 종목 하나 — `candidates()` 가 코드로 고른다.
+
+    Attributes:
+        ticker: 티커.
+        theme: 소속 테마 id. 트리아지 줄에 없으면 빈 문자열.
+        triage: 트리아지 점수 (읽는 순서이지 매수 신호가 아니다).
+    """
+
     ticker: str
     theme: str
     triage: float
@@ -64,6 +72,14 @@ def candidates(
     `top_n` 은 **표시·호출 개수**이지 선정 규칙이 아니다 — L4 의 선정은 여전히 "하드 제외
     통과 전부" 이고 (`journal/2026-08-24-l4-selection-retired.md`), 여기서 자르는 것은
     *누구에게 분석가를 붙일 것인가* 뿐이다.
+
+    Args:
+        triage_rows: 트리아지 줄. `partition`·`triage`·`ticker`·`theme` 키를 읽는다.
+        partition: 고를 구획 이름. 다른 구획과 `triage` 가 `None` 인 줄은 뺀다.
+        top_n: 고를 개수. 음수는 0 으로 본다.
+
+    Returns:
+        triage 내림차순(동률은 티커 오름차순) 상위 `top_n` 후보.
     """
     rows = [
         r for r in triage_rows if r.get("partition") == partition and r.get("triage") is not None
@@ -149,7 +165,16 @@ CONTEXT_COLUMNS: tuple[str, ...] = (
 
 
 def build_request(cand: Candidate, pick: Mapping[str, Any], asof: str) -> CompletionRequest:
-    """한 종목에 대한 요청 하나."""
+    """한 종목에 대한 요청 하나.
+
+    Args:
+        cand: 대상 종목.
+        pick: 그 종목의 picks 줄. `CONTEXT_COLUMNS` 중 값이 있는 열만 프롬프트에 싣는다.
+        asof: 기준일 문자열 (프롬프트에 그대로 들어간다).
+
+    Returns:
+        역할 `stock_analyst`, 시스템 프롬프트 `SYSTEM`, 스키마 `SCHEMA` 를 단 요청.
+    """
     rows = "\n".join(
         f"- `{c}` = {pick.get(c)!r}" for c in CONTEXT_COLUMNS if pick.get(c) is not None
     )
@@ -170,7 +195,16 @@ def build_request(cand: Candidate, pick: Mapping[str, Any], asof: str) -> Comple
 
 
 def validate(note: Mapping[str, Any]) -> None:
-    """노트 검증 — L3 계약을 그대로 승계한다 (`CLAUDE.md` §3·§5)."""
+    """노트 검증 — L3 계약을 그대로 승계한다 (`CLAUDE.md` §3·§5).
+
+    Args:
+        note: 검증할 종목 노트.
+
+    Raises:
+        NoteRejected: `ticker`·`mechanism` 이 비었거나, `verdict` 가 `VERDICTS` 밖이거나,
+            `invalidations`·`evidence` 가 비었거나, 증거의 `source_url` 이 URL 이 아니거나
+            `claim` 이 비었을 때.
+    """
     if not str(note.get("ticker") or "").strip():
         raise NoteRejected("ticker 가 비었다")
     if note.get("verdict") not in VERDICTS:
@@ -192,12 +226,32 @@ def validate(note: Mapping[str, Any]) -> None:
 
 
 def path_for(root: Path, ticker: str) -> Path:
+    """종목 노트 파일 경로.
+
+    Args:
+        root: 노트 디렉터리.
+        ticker: 티커.
+
+    Returns:
+        `<root>/<ticker>.yaml`.
+    """
     return Path(root) / f"{ticker}.yaml"
 
 
 def write(root: Path, note: Mapping[str, Any]) -> Path:
     """검증 후 저장. 같은 종목을 다시 분석하면 **덮어쓴다** — 재무는 분기마다 바뀌고,
-    옛 판정을 남겨 두면 어느 것이 오늘의 판정인지 모른다. 이력은 `journal/` 이 진다."""
+    옛 판정을 남겨 두면 어느 것이 오늘의 판정인지 모른다. 이력은 `journal/` 이 진다.
+
+    Args:
+        root: 노트 디렉터리. 없으면 만든다.
+        note: 저장할 노트 (`validate()` 를 먼저 통과해야 한다).
+
+    Returns:
+        쓴 YAML 파일 경로.
+
+    Raises:
+        NoteRejected: 노트가 `validate()` 를 통과하지 못할 때 (저장하지 않는다).
+    """
     validate(note)
     p = path_for(root, str(note["ticker"]))
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -206,6 +260,15 @@ def write(root: Path, note: Mapping[str, Any]) -> Path:
 
 
 def read(root: Path, ticker: str) -> dict[str, Any] | None:
+    """저장된 종목 노트를 읽는다.
+
+    Args:
+        root: 노트 디렉터리.
+        ticker: 티커.
+
+    Returns:
+        노트 사전. 파일이 없거나 YAML 최상위가 매핑이 아니면 `None`.
+    """
     p = path_for(root, ticker)
     if not p.exists():
         return None
@@ -218,6 +281,14 @@ def load_all(root: Path, tickers: Iterable[str]) -> dict[str, float]:
 
     없음을 0 으로 채우면 분석가를 안 부른 종목이 "재무가 무너지는 종목" 과 같은 값을
     받는다 (`CLAUDE.md` §2).
+
+    Args:
+        root: 노트 디렉터리.
+        tickers: 조회할 티커.
+
+    Returns:
+        티커 → `NOTE_TRUST[verdict]`. 노트가 없거나 판정이 3값 밖이거나 합성(`synthetic`)
+        노트인 티커는 빠진다.
     """
     out: dict[str, float] = {}
     for t in tickers:
@@ -234,7 +305,15 @@ def load_all(root: Path, tickers: Iterable[str]) -> dict[str, float]:
 
 
 def skipped_synthetic(root: Path, tickers: Iterable[str]) -> list[str]:
-    """점수에서 제외된 **합성 노트**의 티커. 조용히 버리지 않는다 (`CLAUDE.md` §2)."""
+    """점수에서 제외된 **합성 노트**의 티커. 조용히 버리지 않는다 (`CLAUDE.md` §2).
+
+    Args:
+        root: 노트 디렉터리.
+        tickers: 조회할 티커.
+
+    Returns:
+        `synthetic` 표시가 있는 노트의 티커 (중복 없이 정렬).
+    """
     out: list[str] = []
     for t in tickers:
         note = read(root, t)
@@ -249,7 +328,21 @@ def run(
     pick: Mapping[str, Any],
     asof: str,
 ) -> dict[str, Any]:
-    """분석가를 한 번 부르고 노트 모양으로 돌려준다. 검증은 호출자(`write`)가 한다."""
+    """분석가를 한 번 부르고 노트 모양으로 돌려준다. 검증은 호출자(`write`)가 한다.
+
+    Args:
+        provider: LLM 제공자.
+        cand: 대상 종목.
+        pick: 그 종목의 picks 줄 (프롬프트 재료).
+        asof: 기준일 문자열.
+
+    Returns:
+        `ticker`·`theme`·`asof`·`verdict`·`mechanism`·`invalidations`·`evidence` 를 담은
+        노트. 제공자 응답에 `synthetic` 이 있으면 그 표시를 그대로 남긴다.
+
+    Raises:
+        ProviderError: 제공자가 쓸 수 있는 JSON 응답을 주지 못했을 때 (그대로 통과시킨다).
+    """
     obj = provider.complete(build_request(cand, pick, asof)).json()
     return {
         "ticker": cand.ticker,
@@ -266,6 +359,14 @@ def run(
 
 
 def summarize(notes: Sequence[Mapping[str, Any]]) -> str:
+    """종목 노트의 판정 분포를 한 줄로 요약한다.
+
+    Args:
+        notes: 종목 노트들.
+
+    Returns:
+        판정 3값별 개수 문장. 노트가 없으면 J 가 테마 성분만으로 계산된다는 안내.
+    """
     if not notes:
         return "종목 노트 없음 — J 는 테마 성분만으로 계산된다 (분석가를 안 불렀다는 뜻이다)"
     counts = {v: sum(1 for n in notes if n.get("verdict") == v) for v in VERDICTS}
@@ -273,6 +374,11 @@ def summarize(notes: Sequence[Mapping[str, Any]]) -> str:
 
 
 def declared_constants() -> dict[str, Any]:
+    """이 모듈의 선언 상수와 후보·질문·주기 규칙을 리포트용으로 묶는다.
+
+    Returns:
+        `note_trust` · `verdicts` · `candidate_rule` · `question` · `cadence` 사전.
+    """
     return {
         "note_trust": dict(NOTE_TRUST),
         "verdicts": list(VERDICTS),

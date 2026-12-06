@@ -163,7 +163,19 @@ _PICK_BOOL: frozenset[str] = frozenset(
 
 @dataclass
 class DailyResult:
-    """`run_daily` 의 결과 — 단계 장부(`report`) + 다이제스트(기계 `digest` · 사람 `digest_md`)."""
+    """`run_daily` 의 결과 — 단계 장부(`report`) + 다이제스트(기계 `digest` · 사람 `digest_md`).
+
+    Attributes:
+        report: 단계별 결과 장부. 종료코드도 여기서 나온다.
+        digest: 기계용 다이제스트 dict (`digest.json` 의 내용). 스캔 실패면 빈 dict.
+        digest_md: 사람용 다이제스트 마크다운 (`digest.md`·`report.txt` 본문).
+        out_dir: 다이제스트를 쓴 디렉터리. `write=False` 거나 스캔 실패면 None.
+        scan: L1 스캔 결과 (`ScanResult`). 스캔 실패면 None.
+        selection: 테마 선정 결과. 스캔 실패면 None.
+        picks: 테마 → L4 랭킹 결과. picks 가 실패한 테마는 키가 없다.
+        check: 보유 점검 보고. 보유가 없거나 점검이 실패하면 None.
+        telegram: 다이제스트 발신 상태 문자열 (`DeliveryStatus`). 보내지 않았으면 None.
+    """
 
     report: RunReport
     digest: dict[str, Any] = field(default_factory=dict)
@@ -177,6 +189,7 @@ class DailyResult:
 
     @property
     def exit_code(self) -> int:
+        """단계 장부의 종료코드 (`RunReport.exit_code`)."""
         return self.report.exit_code
 
 
@@ -184,7 +197,18 @@ class DailyResult:
 
 
 def previous_digest(daily_root: Path, asof_s: str) -> tuple[str, dict[str, Any]] | None:
-    """`state/daily/<date < asof>/digest.json` 의 최신 → (날짜, 내용). 없으면 None (첫 실행)."""
+    """`state/daily/<date < asof>/digest.json` 의 최신 → (날짜, 내용). 없으면 None (첫 실행).
+
+    Args:
+        daily_root: 일간 다이제스트 루트 (`state/daily`).
+        asof_s: 기준일 ISO 문자열. 이 날짜보다 앞선 것만 본다 (같은 날 제외).
+
+    Returns:
+        (직전 다이제스트 날짜 ISO 문자열, `digest.json` 내용). 기준이 없으면 None.
+
+    Raises:
+        RunError: 가장 최근 직전 다이제스트를 읽거나 파싱하지 못했을 때 (건너뛰지 않는다).
+    """
     import json
 
     for d, p in reversed(scan_dirs(daily_root)):
@@ -198,6 +222,15 @@ def previous_digest(daily_root: Path, asof_s: str) -> tuple[str, dict[str, Any]]
 
 
 def _theme_names(themes: list[dict[str, Any]], *, scoreboard_only: bool) -> list[str]:
+    """테마 항목 목록에서 테마 이름만 입력 순서대로 뽑는다.
+
+    Args:
+        themes: 다이제스트의 테마 항목 목록 (`theme`·`source` 키).
+        scoreboard_only: 참이면 `source == "scoreboard"` 인 항목만 (지정 테마 제외).
+
+    Returns:
+        테마 이름 목록.
+    """
     return [
         str(t["theme"]) for t in themes if not scoreboard_only or t.get("source") == "scoreboard"
     ]
@@ -216,7 +249,19 @@ def diff_digests(
     `baseline_error` 는 **직전 기준이 있었는데 읽지 못한 경우**다 (`previous_digest` 가 던진
     사유). 이때는 첫 실행이 아니다 — `first_run: false` · `baseline_broken: <사유>` 로 두고
     diff 를 내지 않는다. "첫 실행 — 전부 신규" 로 둔갑시키면 그날 diff 전체가 거짓이 된다
-    (`CLAUDE.md` §2)."""
+    (`CLAUDE.md` §2).
+
+    Args:
+        cur_themes: 오늘 다이제스트의 테마 항목 목록 (`_theme_entry` 산출).
+        prev: `previous_digest` 의 결과 (날짜, 내용). None 이면 첫 실행.
+        baseline_error: 직전 기준을 읽지 못한 사유. 주어지면 `prev` 보다 우선한다.
+        top_n: "상위 N 신규" 를 볼 종목 수 — 각 테마 `picks` 의 앞 N 개.
+
+    Returns:
+        `first_run`·`baseline_broken`·`prev_asof`·`themes_entered`·`themes_left`·
+        `rank_moves`(+N = N 계단 상승)·`stocks`(테마별 신규 목록) 키의 dict.
+        첫 실행이거나 기준이 손상됐으면 `note` 키가 붙는다.
+    """
     if baseline_error is not None:
         return {
             "first_run": False,
@@ -294,11 +339,28 @@ def diff_digests(
 
 
 def _num(v: Any) -> float | None:
+    """값을 float 로 바꾼다. 숫자로 읽을 수 없거나 결측이면 None.
+
+    Args:
+        v: 임의의 스칼라 (`pd.to_numeric(errors="coerce")` 로 변환한다).
+
+    Returns:
+        float 값 또는 None.
+    """
     x = pd.to_numeric(v, errors="coerce")
     return None if pd.isna(x) else float(x)
 
 
 def _sb_row(sb: pd.DataFrame, theme: str) -> pd.Series | None:
+    """스코어보드에서 테마의 행을 꺼낸다. 인덱스가 중복이면 첫 행.
+
+    Args:
+        sb: 테마를 인덱스로 둔 L1 스코어보드 표.
+        theme: 테마 id.
+
+    Returns:
+        그 테마의 행. 스코어보드에 없으면 None.
+    """
     if theme not in sb.index:
         return None
     got = sb.loc[theme]
@@ -311,6 +373,13 @@ def _pick_rows(ranking: pd.DataFrame) -> list[dict[str, Any]]:
     잘라 내는 곳은 표시하는 쪽이다: 텔레그램은 길이 제한이 있어 앞에서 몇 개만 싣고 **몇 개를
     줄였는지 본문에 적는다**(`build_digest_alert`), diff 의 "상위 N 신규" 도 앞 N 개만 본다
     (`diff_digests(top_n=...)`). 그래야 무엇이 잘렸는지가 산출물에 남는다 (`CLAUDE.md` §2).
+
+    Args:
+        ranking: L4 `PicksResult.ranking` (티커 인덱스, `PICK_COLUMNS` 열 일부).
+
+    Returns:
+        종목당 dict 목록 — `ticker` + `PICK_COLUMNS`. 문자열 열의 결측은 `""`,
+        불리언·수치 열의 결측은 None, `rank` 는 int.
     """
     rows: list[dict[str, Any]] = []
     for tk, r in ranking.iterrows():
@@ -337,6 +406,23 @@ def _theme_entry(
     err: str | None,
     asof: str,
 ) -> dict[str, Any]:
+    """다이제스트의 테마 항목 하나 — 스코어보드 값, L4 명단·제외 사유, 논지 머리.
+
+    제외 행이 있는데 `stage` 열이 없으면 제외 명단을 싣지 못한 사실을 경고 로그로 남긴다.
+
+    Args:
+        theme: 테마 id.
+        sel: 테마 선정 결과 (순위·플래그·지정 여부를 읽는다).
+        sb: L1 스코어보드 표 (점수·pool·블록 백분위를 읽는다).
+        res: 그 테마의 L4 랭킹 결과. picks 가 실패했으면 None.
+        err: picks 실패 사유. 성공이면 None.
+        asof: 기준일 ISO 문자열. 이 날짜 이하의 최신 논지만 붙인다 (PIT).
+
+    Returns:
+        테마 항목 dict (`theme`·`source`·`rank`·`score`·`pool`·`flags`·`blocks`·
+        `picks`·`eligible_tickers`·`hard_excluded_tickers`·`excluded`·`picks_error`·
+        `new_since_prev`·`thesis`).
+    """
     row = _sb_row(sb, theme)
     entry: dict[str, Any] = {
         "theme": theme,
@@ -402,6 +488,15 @@ def _theme_entry(
 
 
 def _arrow(theme: str, diff: dict[str, Any]) -> str:
+    """`변화` 칸 — 신규 진입 `NEW`, 순위 이동 `▲N`/`▼N`, 그 외 `=`.
+
+    Args:
+        theme: 테마 id.
+        diff: `diff_digests` 의 결과.
+
+    Returns:
+        변화 표시 문자열.
+    """
     if theme in diff.get("themes_entered", []):
         return "NEW"
     d = diff.get("rank_moves", {}).get(theme)
@@ -411,17 +506,40 @@ def _arrow(theme: str, diff: dict[str, Any]) -> str:
 
 
 def _f2(v: Any) -> str:
+    """수치를 소수 둘째 자리 문자열로 쓴다. None 이면 `—`.
+
+    Args:
+        v: 수치 또는 None.
+
+    Returns:
+        `"0.12"` 꼴 문자열 또는 `"—"`.
+    """
     return "—" if v is None else f"{float(v):.2f}"
 
 
 def _clip(s: str, n: int) -> str:
-    """길이 제한이 있는 채널(텔레그램)용 축약 — 자른 자리에 `…` 를 남긴다."""
+    """길이 제한이 있는 채널(텔레그램)용 축약 — 자른 자리에 `…` 를 남긴다.
+
+    Args:
+        s: 원문. 거짓 값은 빈 문자열로 본다. 연속 공백·줄바꿈은 한 칸으로 접는다.
+        n: 최대 글자 수 (`…` 포함).
+
+    Returns:
+        공백을 접고 `n` 자 이하로 줄인 문자열.
+    """
     t = " ".join(str(s or "").split())
     return t if len(t) <= n else t[: n - 1].rstrip() + "…"
 
 
 def _md_cell(s: str) -> str:
-    """마크다운 표 칸 — `|` 만 이스케이프한다 (감점 문자열에 `[`·`]` 가 들어 있어도 그대로 둔다)."""
+    """마크다운 표 칸 — `|` 만 이스케이프한다 (감점 문자열에 `[`·`]` 가 들어 있어도 그대로 둔다).
+
+    Args:
+        s: 칸 문자열.
+
+    Returns:
+        `|` 를 이스케이프한 문자열.
+    """
     return s.replace("|", "\\|")
 
 
@@ -430,6 +548,13 @@ def roster_table_md(picks: list[dict[str, Any]], new_top: set[str]) -> list[str]
 
     칸 포맷은 `l4.picks.judgment_cells` 하나를 쓴다. 다이제스트가 자기 포맷을 따로 들면 같은
     종목이 두 산출물에서 다른 숫자로 보인다.
+
+    Args:
+        picks: 테마 항목의 `picks` 목록 (`_pick_rows` 산출).
+        new_top: "상위 N 신규" 티커 집합 — `변화` 열에 `NEW` 를 단다.
+
+    Returns:
+        마크다운 표 줄 목록. 종목이 없으면 `["- 적격 종목 0"]`.
     """
     if not picks:
         return ["- 적격 종목 0"]
@@ -455,6 +580,13 @@ def excluded_lines_md(ex: list[dict[str, Any]], theme: str = "<theme>") -> list[
     다이제스트 24KB 중 대부분이 `TWX`·`VIAB` 같은 폐지 티커 문자열이었고 정작 봐야 할
     hard_filter 사유가 그 사이에 묻혔다. **수와 경로를 적으면 절단이 아니다** (`CLAUDE.md` §2 는
     "잘린 것을 표시하라" 이지 "전문을 인라인하라" 가 아니다).
+
+    Args:
+        ex: 테마 항목의 `excluded` 목록 (`ticker`·`stage`·`reason`).
+        theme: `excluded.csv` 경로 안내에 넣을 테마 id.
+
+    Returns:
+        빈 줄로 시작하는 마크다운 줄 목록. 제외가 없으면 `["", "제외 0"]`.
     """
     if not ex:
         return ["", "제외 0"]
@@ -472,7 +604,14 @@ def excluded_lines_md(ex: list[dict[str, Any]], theme: str = "<theme>") -> list[
 
 
 def new_item_lines(diff: dict[str, Any]) -> list[str]:
-    """ "오늘 새로 올라온 것" — md 섹션과 텔레그램이 같은 줄을 쓴다. 사실의 나열이다."""
+    """ "오늘 새로 올라온 것" — md 섹션과 텔레그램이 같은 줄을 쓴다. 사실의 나열이다.
+
+    Args:
+        diff: `diff_digests` 의 결과.
+
+    Returns:
+        사람이 읽는 줄 목록. 기준 손상·첫 실행이면 그 사실 한 줄, 변화가 없으면 빈 목록.
+    """
     if diff.get("baseline_broken"):
         return [
             "직전 기준 다이제스트 손상 — 오늘 변화(diff)를 내지 않았다 "
@@ -498,7 +637,14 @@ def new_item_lines(diff: dict[str, Any]) -> list[str]:
 
 
 def _eligibility_cell(theme: dict[str, Any]) -> str:
-    """상위 K 표의 `편입` 열. 순위표만 보고 사는 것을 막는 유일한 열이다."""
+    """상위 K 표의 `편입` 열. 순위표만 보고 사는 것을 막는 유일한 열이다.
+
+    Args:
+        theme: 테마 항목 dict (`thesis` 키를 읽는다).
+
+    Returns:
+        `판별 안 함`, `**가능** <확신도>` 또는 `불가 <확신도>`. 확신도가 없으면 `?`.
+    """
     th = theme.get("thesis") or {}
     if not th.get("found"):
         return "판별 안 함"
@@ -509,7 +655,14 @@ def _eligibility_cell(theme: dict[str, Any]) -> str:
 
 def _conclusion_lines(digest: dict[str, Any]) -> list[str]:
     """다이제스트 머리의 결론. `readme_block._headline` 을 그대로 쓴다 — 같은 사실에서
-    두 문서가 갈라지지 않게."""
+    두 문서가 갈라지지 않게.
+
+    Args:
+        digest: 다이제스트 dict.
+
+    Returns:
+        인용 블록 결론 줄 + 결론이 가리키는 종목 표 줄(`_dip_lines`). 빈 줄로 끝난다.
+    """
     from msa.ops.readme_block import _dip_lines, _headline, _triage_order
 
     verdict, detail = _headline(digest)
@@ -530,7 +683,14 @@ _PARTITION_HEADINGS = {
 
 
 def sector_section_md(digest: dict[str, Any]) -> list[str]:
-    """관문 체인 절. **리포트에서 가장 위에 온다** — 이것이 오늘의 결론이다."""
+    """관문 체인 절. **리포트에서 가장 위에 온다** — 이것이 오늘의 결론이다.
+
+    Args:
+        digest: `sector` 블록(`_sector_block` 산출)이 붙은 다이제스트.
+
+    Returns:
+        `msa.sector.render_md` 의 마크다운 줄 목록. 관문 행이 없으면 빈 목록.
+    """
     from msa import sector as sector_mod
 
     block = digest.get("sector") or {}
@@ -551,7 +711,14 @@ def sector_section_md(digest: dict[str, Any]) -> list[str]:
 
 
 def sector_verdict_md(digest: dict[str, Any]) -> list[str]:
-    """**투자 판단** 절 — 리포트의 첫 절. 관문이 결론이고 나머지가 그 근거다."""
+    """**투자 판단** 절 — 리포트의 첫 절. 관문이 결론이고 나머지가 그 근거다.
+
+    Args:
+        digest: `sector` 블록(`_sector_block` 산출)이 붙은 다이제스트.
+
+    Returns:
+        `msa.sector.verdict_md` 의 마크다운 줄 목록. 관문 행이 없으면 빈 목록.
+    """
     from msa import sector as sector_mod
 
     rows = (digest.get("sector") or {}).get("rows") or []
@@ -571,7 +738,14 @@ def sector_verdict_md(digest: dict[str, Any]) -> list[str]:
 
 
 def balance_section_md(digest: dict[str, Any]) -> list[str]:
-    """수급 조사 절. **점수가 아니라 논지의 목록**이고, 없는 것을 없다고 적는다."""
+    """수급 조사 절. **점수가 아니라 논지의 목록**이고, 없는 것을 없다고 적는다.
+
+    Args:
+        digest: `balance` 블록(`_balance_block` 산출)이 붙은 다이제스트.
+
+    Returns:
+        수급 절 마크다운 줄 목록. 요약 줄도 누락 목록도 없으면 빈 목록.
+    """
     block = digest.get("balance") or {}
     if not (block.get("lines") or block.get("missing")):
         return []
@@ -594,6 +768,12 @@ def triage_section_md(digest: dict[str, Any]) -> list[str]:
     **구획 간 정렬은 하지 않는다** — 백분위가 구획별로 따로 매겨지므로 I-B 의 값이
     I-A 보다 커질 수 있다 (스펙 §6). 그래서 표를 구획마다 끊어 낸다: 한 표에 담으면
     비교 가능한 것처럼 보인다.
+
+    Args:
+        digest: `triage` 블록과 (있으면) `risk` 블록이 붙은 다이제스트.
+
+    Returns:
+        구획별 표·주석·리스크 경고 줄 목록. 트리아지 행이 없으면 빈 목록.
     """
     block = digest.get("triage") or {}
     rows = block.get("rows") or []
@@ -638,7 +818,14 @@ def triage_section_md(digest: dict[str, Any]) -> list[str]:
 
 def render_digest_md(digest: dict[str, Any]) -> str:
     """사람용 다이제스트 — 머리에 정직성 한 줄, 상위 K 표, 테마별 상위 N 한 줄씩, 새로 올라온
-    것, 보유 점검 요약, "고르면 다음"."""
+    것, 보유 점검 요약, "고르면 다음".
+
+    Args:
+        digest: `run_daily` 가 만든 다이제스트 dict (`diff`·`themes`·`scan`·`params` 필수).
+
+    Returns:
+        `digest.md` 본문 문자열.
+    """
     diff = digest["diff"]
     themes: list[dict[str, Any]] = digest["themes"]
     L = [
@@ -817,6 +1004,13 @@ def _alert_pick_line(p: dict[str, Any], new_top: Container[str] = ()) -> str:
 
     `new_top` 은 diff 가 만든 "상위 N 신규" 집합이다 — **행 자체에는 그 표시가 없다**
     (`PICK_COLUMNS` 는 랭킹 열만 담는다). md 표(`roster_table_md`)와 같은 근거를 쓴다.
+
+    Args:
+        p: 종목 dict (`_pick_rows` 산출).
+        new_top: "상위 N 신규" 티커 집합. 들어 있으면 줄 끝에 `NEW` 를 단다.
+
+    Returns:
+        `티커 · 시총 … · 비고 · NEW` 꼴의 한 줄. 값이 없는 칸은 뺀다.
     """
     tk = str(p["ticker"])
     cells = dict(zip(TABLE_HEADERS, judgment_cells(tk, p), strict=True))
@@ -830,7 +1024,16 @@ def _alert_pick_line(p: dict[str, Any], new_top: Container[str] = ()) -> str:
 
 
 def _new_top_for(theme: str, picks: list[dict[str, Any]], diff: dict[str, Any]) -> set[str]:
-    """md 표와 알림이 같은 "NEW" 를 쓰게 하는 한 곳 (`build_report_md` 의 `new_top` 과 같은 식)."""
+    """md 표와 알림이 같은 "NEW" 를 쓰게 하는 한 곳 (`build_report_md` 의 `new_top` 과 같은 식).
+
+    Args:
+        theme: 테마 id.
+        picks: 그 테마의 종목 dict 목록.
+        diff: `diff_digests` 의 결과.
+
+    Returns:
+        `NEW` 를 달 티커 집합. 첫 실행이면 `picks` 전부.
+    """
     if diff.get("first_run"):
         return {str(p["ticker"]) for p in picks}
     return {str(x) for x in (diff.get("stocks", {}).get(theme, {}) or {}).get("new_in_top", [])}
@@ -845,7 +1048,17 @@ def build_digest_alert(digest: dict[str, Any], asof_d: date, *, picks_per_theme:
     **테마별 종목**(그룹·종합·S/T/M·가격·거래대금·레드플래그) · 쓰인 플래그의 뜻 · 보유 점검 요약.
     본문 ≤ `TELEGRAM_MAX_CHARS`(4000). 넘치면 **종목 → 테마 → 새 항목** 순으로 줄이고
     **줄인 개수를 본문에 적는다** (`CLAUDE.md` §2 조용한 절단 금지). 문구 규약은
-    `format_alert` 안의 `assert_wording_ok` 가 강제한다."""
+    `format_alert` 안의 `assert_wording_ok` 가 강제한다.
+
+    Args:
+        digest: `run_daily` 가 만든 다이제스트 dict.
+        asof_d: 알림 기준일.
+        picks_per_theme: 테마당 싣기 시작하는 종목 수. 본문이 넘치면 3 까지,
+            무효화 조건을 뺀 뒤에도 넘치면 1 까지 줄인다.
+
+    Returns:
+        `text` 가 채워진 `AlertKind.DAILY_DIGEST` 알림.
+    """
     news = new_item_lines(digest["diff"])
     path = f"state/daily/{digest['asof']}/digest.md"
     all_themes = digest["themes"]
@@ -965,6 +1178,12 @@ def unjudged_above_best(digest: dict[str, Any]) -> list[str]:
 
     실제로 2026-08-29 에 `life_science_tools`(0.78)가 편입 가능 `shipping_container`(0.77)
     **위에** 있으면서 판별을 안 받은 상태였다. 그것이 편입 가능이면 오늘의 답이 바뀐다.
+
+    Args:
+        digest: `themes`(점수)·`judged`(판별 결과)가 있는 다이제스트.
+
+    Returns:
+        미판별 테마 id 목록 — 점수 내림차순. 점수가 없는 테마는 빠진다.
     """
     themes = digest.get("themes") or []
     judged = {str(j["theme"]): j for j in (digest.get("judged") or [])}
@@ -1001,6 +1220,18 @@ def _research_until_eligible(
 
     구독 CLI(`--provider claude_code`)로 돈다 — **크레딧 0.** 느린 대신 공짜이고, 하루에
     한둘이면 감당된다. 실패는 다이제스트를 죽이지 않고 단계로 보고한다 (`CLAUDE.md` §2).
+
+    Args:
+        report: 단계 장부. `research` 단계 결과를 여기에 더한다.
+        digest: 판별 대상을 고를 다이제스트 (`unjudged_above_best`).
+        asof_s: 기준일 ISO 문자열 — L3 입력 조립의 기준.
+        enabled: 거짓이면 건너뛴다 (`--no-research`).
+        write: 거짓이면 판별 결과를 저장할 수 없어 건너뛴다.
+        scan: 오늘 스캔. 주어지면 스냅샷으로 저장하고, L3 가 그 스냅샷을 읽는다고
+            확인된 경우에만 판별한다.
+
+    Returns:
+        이번에 판별을 마친 테마 id 튜플 (판별 순서). 건너뛰었으면 빈 튜플.
     """
     t = _Timer()
     if not enabled:
@@ -1142,6 +1373,12 @@ def _audit_eligible(
 
     편입 불가 테마는 건너뛴다 — 사지 않을 테마의 URL 수십 개를 매일 받을 이유가 없다.
     실패는 다이제스트를 죽이지 않지만 **단계로 보고한다** (`CLAUDE.md` §2).
+
+    Args:
+        report: 단계 장부. `audit` 단계 결과와 테마별 실패 사유(`notes`)를 더한다.
+        digest: 다이제스트. 결과를 `evidence_audit` 키에 써 넣는다 (제자리 수정).
+        asof_s: 기준일 ISO 문자열 — 이 날짜 이하의 논지를 찾아 실사한다.
+        enabled: 거짓이면 건너뛴다.
     """
     t = _Timer()
     if not enabled:
@@ -1260,6 +1497,13 @@ def _regime_block(digest: dict[str, Any]) -> dict[str, Any]:
 
     레짐이 없으면 `tilts` 가 비고 계수는 1.0 이 된다 — **없는 것을 중립이라 말하지 않는다.**
     `note` 가 어느 쪽인지 적는다.
+
+    Args:
+        digest: `themes` 와 (있으면) `balance.surveyed` 가 있는 다이제스트 — 계수를
+            만들 테마 모집단.
+
+    Returns:
+        `week`·`note`·`declared`·`tilts`(계수가 1.0 이 아닌 테마 → R 계수) 키의 dict.
     """
     from msa.l2 import analyst as regime_analyst
     from msa.l2 import regime as regime_mod
@@ -1299,6 +1543,13 @@ def _stock_notes_block(digest: dict[str, Any]) -> dict[str, float]:
     **노트가 없는 종목은 키가 없다** — 그러면 `J = J_theme` 이 되어 오늘의 식이 그대로
     특수해가 된다. 없음을 0 으로 채우면 분석가를 안 부른 종목이 "재무가 무너지는 종목" 과
     같은 값을 받는다 (`CLAUDE.md` §2).
+
+    Args:
+        digest: `themes[*].picks` 가 있는 다이제스트 — 노트를 찾을 티커 모집단.
+
+    Returns:
+        티커 → `J_ticker` 성분. 노트가 없는 티커는 키가 없고, 노트 디렉터리를
+        읽지 못하면 빈 dict.
     """
     from msa.l4 import analyst as stock_analyst
 
@@ -1320,7 +1571,14 @@ def _stock_notes_block(digest: dict[str, Any]) -> dict[str, float]:
 
 
 def _scan_pools(sb: pd.DataFrame) -> dict[str, dict[str, Any]]:
-    """테마 → 스코어보드의 `pool`·`score`. 상위 K 밖 테마의 ① 관문을 채우는 데 쓴다."""
+    """테마 → 스코어보드의 `pool`·`score`. 상위 K 밖 테마의 ① 관문을 채우는 데 쓴다.
+
+    Args:
+        sb: L1 스코어보드 표 (`theme` 이 인덱스 이름이거나 열).
+
+    Returns:
+        테마 → {`pool`, `score`} (결측은 None). 표가 비었거나 `theme` 이 없으면 빈 dict.
+    """
     out: dict[str, dict[str, Any]] = {}
     if sb is None or len(sb) == 0:
         return out
@@ -1338,6 +1596,12 @@ def _sector_block(digest: dict[str, Any]) -> dict[str, Any]:
     """관문 체인 (`msa.sector`) — **모든 계층을 하나로 꿴다.**
 
     새 계산은 없다. 여섯 계층이 이미 낸 판정을 읽어 "어디서 막혔나" 만 정한다.
+
+    Args:
+        digest: 앞 단계 블록이 모두 붙은 다이제스트 (`msa.sector.evaluate` 입력).
+
+    Returns:
+        `declared`·`headline`·`cleared`·`rows`(테마별 관문 결과) 키의 dict.
     """
     from msa import sector as sector_mod
 
@@ -1365,6 +1629,13 @@ def _balance_block(digest: dict[str, Any]) -> dict[str, Any]:
     **점수에 안 들어간다.** 읽기만 하고 트리아지에 전달하지 않는다 — 수급이 타이트한 것과
     지금 살 자리인 것은 다른 명제다. 조사가 **없는** 편입 가능 테마를 짚는 것이 이 블록의
     절반이다: 없는 것을 "중립" 으로 읽지 않는다 (`CLAUDE.md` §2).
+
+    Args:
+        digest: `judged` 가 있는 다이제스트 — 편입 가능 테마를 읽는다.
+
+    Returns:
+        `surveyed`(조사가 있는 테마)·`missing`(편입 가능인데 조사 없음)·
+        `lines`(요약 줄)·`verdicts`(테마 → 수급 판정) 키의 dict.
     """
     from datetime import date as _date
 
@@ -1416,6 +1687,13 @@ def _risk_block(digest: dict[str, Any]) -> dict[str, Any]:
     """구획 I-A·I-B 에 대한 집중 경고와 PM 슬롯 (P4, 설계 §9.3).
 
     **점수는 손대지 않는다** — `triage.rows` 를 읽기만 하고 되쓰지 않는다.
+
+    Args:
+        digest: `triage.rows` 가 있는 다이제스트.
+
+    Returns:
+        `note`·`declared`·`partitions`(구획 I-A·I-B → `risk.review` 결과) 키의 dict.
+        상관 군집을 읽지 못하면 `partitions` 가 비고 `note` 가 사유를 적는다.
     """
     from msa.l4 import risk as risk_mod
     from msa.themes import load_themes
@@ -1446,6 +1724,14 @@ def build_triage_block(
 
     `resolutions_root` 가 주어지면 증거 처리 대장을 읽어 J 에 반영한다 (P1b). 대장이
     비어 있으면 아무것도 안 바뀐다 — 사람이 아직 아무 문서도 안 열었다는 뜻이다.
+
+    Args:
+        digest: `judged` 등 앞 단계 블록이 붙은 다이제스트 (`triage.score_digest` 입력).
+        resolutions_root: 증거 처리 대장 루트. None 이면 대장을 읽지 않는다.
+
+    Returns:
+        `declared`·`claim_note`·`resolutions`·`rows` 키의 dict. `resolutions` 는
+        테마별 대장 요약이고, 대장을 읽지 않았으면 None.
     """
     from msa.ops import resolutions as res_mod
 
@@ -1479,6 +1765,13 @@ def render_triage_csv(
 
     참고 열이 뒤에 오는 것은 표시가 아니라 **사실의 반영**이다 — 점수는 앞 열만으로
     만들어진다. 계산 불가는 빈 칸이다: 0 으로 쓰면 "가장 낮은 점수" 로 오해된다.
+
+    Args:
+        rows: 트리아지 행 dict 목록 (`build_triage_block` 의 `rows`).
+        picks_by_ticker: 티커 → 종목 dict — 행에 없는 참고 열을 여기서 채운다.
+
+    Returns:
+        헤더 포함 CSV 문자열 (줄바꿈으로 끝난다). 값 안의 쉼표는 공백으로 바꾼다.
     """
     header = [*TRIAGE_LEAD_COLUMNS, *TRIAGE_REFERENCE_COLUMNS]
     out = [",".join(header)]
@@ -1512,6 +1805,11 @@ def _update_readme(report: RunReport, digest: dict[str, Any], *, readme: Path | 
     저장소를 열었을 때 가장 먼저 보이는 곳에 오늘 상태가 있어야 한다 — `state/` 를 뒤져야
     알 수 있으면 아무도 안 본다. **실패는 다이제스트를 죽이지 않는다.** 다만 조용히 넘기지도
     않는다: 단계 결과에 사유가 남는다 (`CLAUDE.md` §2). 커밋은 하지 않는다 — 사람이 한다.
+
+    Args:
+        report: 단계 장부. `readme` 단계 결과를 여기에 더한다.
+        digest: 블록을 렌더링할 다이제스트.
+        readme: 고칠 문서 경로. None 이면 `LATEST_BLOCK_PATH`(`docs/guide.md`).
     """
     from msa.ops.readme_block import MarkerMissing, render_block, update_readme
 
@@ -1544,7 +1842,30 @@ def run_daily(
     update_readme: bool = True,
     readme: Path | None = None,
 ) -> DailyResult:
-    """일간 후보 다이제스트 한 번 (모듈 머리말 참조). 스캔 실패만 exit 1 — 나머지는 격리·보고."""
+    """일간 후보 다이제스트 한 번 (모듈 머리말 참조). 스캔 실패만 exit 1 — 나머지는 격리·보고.
+
+    Args:
+        asof: 기준일 (ISO 문자열 또는 `date`). None 이면 오늘(로컬 날짜).
+        top_k: 스코어보드 상위 K 테마 수 (0 이상).
+        extra_themes: 순위와 무관하게 넣을 지정 테마. 편입 가능 테마는 따로 더해진다.
+        picks_per_theme: diff 의 "상위 N 신규" 가 보는 종목 수 (1 이상).
+            명단 자체를 자르지는 않는다.
+        write: 거짓이면 `state/` 에 아무것도 쓰지 않는다. 판별·실사·README 갱신·
+            다이제스트 발신도 건너뛴다.
+        send: 참이면 보유 점검 알림을 내보내고, `write` 도 참이면 다이제스트 요약을
+            텔레그램으로 보낸다.
+        audit: 편입 가능 테마의 근거 실사를 돌릴지.
+        research: 미판별 테마의 L3 판별을 돌릴지.
+        update_readme: "오늘의 결론" 블록을 다시 쓸지.
+        readme: 블록을 쓸 문서 경로. None 이면 `LATEST_BLOCK_PATH`.
+            테스트는 반드시 넘긴다.
+
+    Returns:
+        단계 장부·다이제스트·산출 경로를 담은 `DailyResult`. 스캔이 실패하면 장부만 채운다.
+
+    Raises:
+        RunError: `top_k` 가 음수이거나 `picks_per_theme` 가 1 미만일 때.
+    """
     if top_k < 0:
         raise RunError(f"top_k 는 0 이상: {top_k}")
     if picks_per_theme < 1:
@@ -1872,6 +2193,10 @@ def _write_daily_run(report: RunReport, *, write: bool) -> None:
     건너뛰어졌는지, 실사가 실패했는지를 나중에 기계가 읽을 수 없었다. `state/daily/` 가 아니라
     `state/runs/` 에 쓰는 이유: 스캔 중단 때도 남겨야 하는데, `state/daily/<asof>/` 는 다이제스트의
     자리라 거기에 파일이 생기면 다음 날 diff 의 기준이 흔들린다.
+
+    Args:
+        report: 기록할 단계 장부. 쓰기에 실패하면 사유를 `notes` 에 더한다.
+        write: 거짓이면 아무것도 하지 않는다.
     """
     if not write:
         return

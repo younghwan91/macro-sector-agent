@@ -105,7 +105,15 @@ SCHEMA: dict[str, Any] = {
 
 def build_request(week: str, asof: str) -> CompletionRequest:
     """주간 판정 요청 하나. 8칸을 한 번에 묻는다 — 칸마다 부르면 8배 비싸고, 칸 사이의
-    일관성(같은 금리 전망이 두 칸에서 다르게 쓰이는 것)을 아무도 못 본다."""
+    일관성(같은 금리 전망이 두 칸에서 다르게 쓰이는 것)을 아무도 못 본다.
+
+    Args:
+        week: ISO 주 문자열 (예: `2026-W35`). 프롬프트에 그대로 싣는다.
+        asof: 기준일 문자열. 프롬프트에 그대로 싣는다.
+
+    Returns:
+        `macro_strategist` 역할, `SYSTEM` 프롬프트, `SCHEMA` 출력 스키마를 단 요청.
+    """
     rows = "\n".join(f"- **{k}** — {v}" for k, v in sorted(CLASS_MEANING.items()))
     user = (
         f"## 기준\n주 {week} · 기준일 {asof}. 판정 지평은 **향후 3~6개월** 이다.\n\n"
@@ -138,7 +146,20 @@ REQUIRED_PROHIBITIONS: tuple[str, ...] = (
 
 def run(provider: LLMProvider, *, week: str, asof: str) -> dict[str, Any]:
     """분석가를 한 번 부르고 레짐 문서 모양으로 돌려준다. **검증은 호출자가** 한다
-    (`regime.write` 가 저장 전에 부른다) — 여기서 삼키면 실패가 조용해진다."""
+    (`regime.write` 가 저장 전에 부른다) — 여기서 삼키면 실패가 조용해진다.
+
+    Args:
+        provider: L3 프로바이더 (`mock`·`fixture`·`anthropic`·`claude_code`).
+        week: ISO 주 문자열.
+        asof: 기준일 문자열.
+
+    Returns:
+        `asof`·`week`·`classes` 키를 가진 레짐 문서. 응답에 `classes` 가 없으면 빈 매핑,
+        응답이 합성이면 `synthetic: True` 가 붙는다.
+
+    Raises:
+        ProviderError: 프로바이더 호출이나 JSON 해석이 실패할 때 (잡지 않고 그대로 올린다).
+    """
     result = provider.complete(build_request(week, asof))
     obj = result.json()
     out: dict[str, Any] = {"asof": asof, "week": week, "classes": obj.get("classes") or {}}
@@ -152,12 +173,26 @@ def theme_classes(themes: Iterable[Any]) -> dict[str, str]:
     """테마 → `cycle_class`. `msa.themes.load_themes()` 의 `ThemeSet` 을 그대로 받는다.
 
     `ThemeSet` 은 `__iter__` 만 있고 `Sequence` 가 아니다 — 그래서 `Iterable` 로 받는다.
+
+    Args:
+        themes: `id` 와 `cycle_class` 속성을 가진 테마들.
+
+    Returns:
+        테마 id → `cycle_class` 매핑.
     """
     return {t.id: t.cycle_class for t in themes}
 
 
 def summarize(doc: Mapping[str, Any] | None) -> str:
-    """리포트 한 줄. 문서가 없으면 그렇다고 적는다 — 없는 것을 중립이라 말하지 않는다."""
+    """리포트 한 줄. 문서가 없으면 그렇다고 적는다 — 없는 것을 중립이라 말하지 않는다.
+
+    Args:
+        doc: 레짐 문서. None 이거나 비면 "레짐 없음" 문장을 돌려준다.
+
+    Returns:
+        주와 판정별 칸 수(`tailwind`·`neutral`·`headwind`)를 담은 한 줄. `VERDICTS` 밖의
+        판정은 세지 않는다.
+    """
     if not doc:
         return "매크로 레짐 없음 — R 계수 전부 1.0 (판정을 안 돌렸다는 뜻이지 중립이 아니다)"
     classes = doc.get("classes") or {}

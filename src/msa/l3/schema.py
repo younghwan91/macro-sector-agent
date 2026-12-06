@@ -161,17 +161,37 @@ JUDGED = JUDGED_VERDICTS
 
 @dataclass
 class ValidationResult:
+    """thesis 검증 결과. 항목은 `"<코드>: <메시지>"` 문자열이다.
+
+    Attributes:
+        errors: 저장을 막는 위반(`R_*`).
+        warnings: 저장은 하되 리포트에 싣는 경고(`W_*`).
+    """
+
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
+        """오류가 하나도 없는지."""
         return not self.errors
 
     def error(self, code: str, msg: str) -> None:
+        """오류 하나를 더한다.
+
+        Args:
+            code: 규칙 코드(`R_*`).
+            msg: 설명.
+        """
         self.errors.append(f"{code}: {msg}")
 
     def warn(self, code: str, msg: str) -> None:
+        """경고 하나를 더한다.
+
+        Args:
+            code: 규칙 코드(`W_*`).
+            msg: 설명.
+        """
         self.warnings.append(f"{code}: {msg}")
 
 
@@ -179,17 +199,38 @@ class ThesisRejected(Rejected, ValueError):
     """스키마 미달 — 산출물이 불완전하다. 저장하지 않는다 (게이트 기각과 다르다, `docs/05` §4)."""
 
     def __init__(self, result: ValidationResult) -> None:
+        """검증 결과를 붙들고 오류 목록을 메시지로 만든다.
+
+        Args:
+            result: 실패한 검증 결과. `self.result` 로 남는다.
+        """
         self.result = result
         super().__init__("thesis 스키마 검증 실패:\n  - " + "\n  - ".join(result.errors))
 
 
 def _evidence_date(v: Any) -> date | None:
     """`date` 또는 문자열(일·월·연)만 날짜로 읽는다 — 숫자(YAML 의 따옴표 없는 `2024`)는
-    거부한다."""
+    거부한다.
+
+    Args:
+        v: 날짜 후보.
+
+    Returns:
+        `EVIDENCE_DATE_FORMATS` 로 읽은 날짜. 읽을 수 없거나 형이 다르면 `None`.
+    """
     return opt_date(v, EVIDENCE_DATE_FORMATS) if isinstance(v, str | date) else None
 
 
 def _contains_any(text: str, phrases: tuple[str, ...]) -> str | None:
+    """금지 어구 중 `text` 에 든 첫 것(대소문자 무시, 부분문자열).
+
+    Args:
+        text: 검사할 본문.
+        phrases: 어구 목록.
+
+    Returns:
+        처음 걸린 어구, 없으면 `None`.
+    """
     low = text.lower()
     for p in phrases:
         if p.lower() in low:
@@ -203,6 +244,14 @@ def _stock_mention(text: str, tickers: tuple[str, ...], names: tuple[str, ...]) 
     한글 별칭("홈디포")은 잡지 못한다 — 별칭 사전을 만드는 것은 선언되지 않은 값을 발명하는
     것이라 하지 않는다 (`CLAUDE.md` §1). 대신 티커 검사를 서술 필드 전체로 넓혀 `HD`·`LOW` 같은
     표기는 어느 필드에 있든 잡히게 했다.
+
+    Args:
+        text: 검사할 본문.
+        tickers: 구성원 티커. 2글자 미만은 보지 않는다.
+        names: 구성원 영문명. 4글자 미만은 보지 않는다(대소문자 무시).
+
+    Returns:
+        걸린 티커·이름(중복 가능).
     """
     hits: list[str] = []
     for t in tickers:
@@ -218,7 +267,14 @@ def _stock_mention(text: str, tickers: tuple[str, ...], names: tuple[str, ...]) 
 
 def _field_text(value: Any) -> str:
     """서술 필드를 검사용 평문으로. 문자열은 그대로, 목록/매핑은 값을 이어 붙인다
-    (`triggers[].observable` 처럼 중첩된 곳의 종목명도 보이게)."""
+    (`triggers[].observable` 처럼 중첩된 곳의 종목명도 보이게).
+
+    Args:
+        value: 서술 필드 값.
+
+    Returns:
+        공백으로 이은 평문. 문자열·dict·list·tuple 이 아닌 값은 빈 문자열.
+    """
     if isinstance(value, str):
         return value
     if isinstance(value, dict):
@@ -232,7 +288,13 @@ def _field_text(value: Any) -> str:
 
 
 def _check_required(r: ValidationResult, thesis: dict[str, Any], spec: dict[str, Any]) -> None:
-    """required 는 스키마 파일에서 읽는다. 하나라도 빠지면 호출자가 거기서 끝낸다."""
+    """required 는 스키마 파일에서 읽는다. 하나라도 빠지면 호출자가 거기서 끝낸다.
+
+    Args:
+        r: 결과를 쌓을 검증 결과.
+        thesis: thesis.
+        spec: 스키마 명세(`required` 목록).
+    """
     for k in spec.get("required", []):
         if k not in thesis or thesis[k] is None:
             r.error("R_REQUIRED", f"필수 필드 없음: {k}")
@@ -244,6 +306,16 @@ def _check_claim(
     member_tickers: tuple[str, ...],
     member_names: tuple[str, ...],
 ) -> None:
+    """`horizon_months`·`claim`·`mechanism` 과 서술 필드의 종목 언급을 검사한다.
+
+    종목 언급은 경고(`W_CLAIM_NAMES_STOCK`)이고, 나머지 위반은 오류다.
+
+    Args:
+        r: 결과를 쌓을 검증 결과.
+        thesis: thesis(필수 키가 있다고 본다).
+        member_tickers: 구성원 티커.
+        member_names: 구성원 영문명.
+    """
     h = thesis["horizon_months"]
     if not (
         isinstance(h, list) and len(h) == 2 and all(isinstance(x, int) for x in h) and h[0] <= h[1]
@@ -277,11 +349,28 @@ def _check_claim(
 #: 자리표시자로 보이는 날짜 — 월 1일. 발행일을 모를 때 반올림해 적는 자리다.
 #: 진짜 월초 발행 문서(월간 통계 릴리스 등)도 여기 걸리므로 **경고이지 거부가 아니다.**
 def _is_placeholder_date(raw: str) -> bool:
+    """`YYYY-MM-01` 꼴인지.
+
+    Args:
+        raw: 날짜 문자열.
+
+    Returns:
+        월 1일 형식이면 `True`.
+    """
     return bool(re.match(r"^\d{4}-\d{2}-01$", raw.strip()))
 
 
 def _check_evidence(r: ValidationResult, ev: Any, today: date) -> tuple[set[int], dict[int, str]]:
-    """증거 배열 검사. 반환: (유효 id 집합, id → reliability) — 축·ruling 참조 검사에 쓴다."""
+    """증거 배열 검사. 반환: (유효 id 집합, id → reliability) — 축·ruling 참조 검사에 쓴다.
+
+    Args:
+        r: 결과를 쌓을 검증 결과.
+        ev: thesis 의 `evidence`.
+        today: 판정일. 이후 날짜의 증거는 미래 정보로 거부한다.
+
+    Returns:
+        (정수 id 집합, id → reliability). 배열이 비거나 아니면 둘 다 비어 있다.
+    """
     ev_ids: set[int] = set()
     rel_of: dict[int, str] = {}
     if not isinstance(ev, list) or len(ev) == 0:
@@ -366,6 +455,17 @@ def _check_observables(
 
     `label` 은 `"triggers"`·`"invalidations"` 이고 오류 코드는 거기서 만든다
     (`R_TRIGGERS_EMPTY`·`R_TRIGGER_FIELD`). 관측 불가 어구 코드는 둘 다 `R_TRIGGER_NOT_OBSERVABLE`.
+
+    Args:
+        r: 결과를 쌓을 검증 결과.
+        items: 검사할 배열.
+        label: `"triggers"` 또는 `"invalidations"`.
+        keys: 항목마다 비면 안 되는 키.
+        empty_msg: 배열이 비었을 때의 메시지.
+        enum_key: enum 으로 검사할 키.
+        enum: 허용 값.
+        enum_code: enum 위반 오류 코드.
+        enum_default: `enum_key` 가 없을 때 쓸 값.
     """
     singular = label[:-1].upper()
     if not isinstance(items, list) or len(items) == 0:
@@ -394,6 +494,17 @@ def _check_axes(
     ev_ids: set[int],
     rel_of: dict[int, str],
 ) -> None:
+    """5축 블록을 검사한다 — 존재·verdict enum·참조 실재·판정의 증거 요건, 그리고 축 1.
+
+    판정(`JUDGED_VERDICTS`)을 낸 축은 증거가 있어야 하고 그중 medium 이상이 하나는 있어야
+    한다.
+
+    Args:
+        r: 결과를 쌓을 검증 결과.
+        thesis: thesis.
+        ev_ids: 유효 증거 id.
+        rel_of: 증거 id → reliability.
+    """
     axes = thesis["value_trap_axes"]
     if not isinstance(axes, dict):
         r.error("R_AXES", "value_trap_axes 가 객체가 아니다")
@@ -433,7 +544,13 @@ def _check_axes(
 
 def _check_unit_demand(r: ValidationResult, thesis: dict[str, Any], ud: dict[str, Any]) -> None:
     """축 1 의 일관성 — `axis1_available` · `unit_series_source` · `axis1_contested` (04 축1 적용
-    범위 · §3.1)."""
+    범위 · §3.1).
+
+    Args:
+        r: 결과를 쌓을 검증 결과.
+        thesis: thesis(`key_uncertainties` 를 본다).
+        ud: `value_trap_axes.unit_demand` 블록.
+    """
     avail = ud.get("axis1_available")
     src = ud.get("unit_series_source")
     if not isinstance(avail, bool):
@@ -480,6 +597,16 @@ def _check_unit_demand(r: ValidationResult, thesis: dict[str, Any], ud: dict[str
 
 
 def _check_gate(r: ValidationResult, g: Any, ev_ids: set[int]) -> None:
+    """`gate_result` 의 형식과 상태별 요건을 검사한다.
+
+    contested·rejected 는 편입 불가여야 하고, contested 는 referee 판정과 실재하는 근거를,
+    rejected 는 대장 enum 경로를 요구한다. 5축 스냅샷도 있어야 한다.
+
+    Args:
+        r: 결과를 쌓을 검증 결과.
+        g: thesis 의 `gate_result`.
+        ev_ids: 유효 증거 id.
+    """
     if not isinstance(g, dict):
         r.error("R_GATE_MISSING", "gate_result 없음")
         return
@@ -515,7 +642,14 @@ def _check_gate(r: ValidationResult, g: Any, ev_ids: set[int]) -> None:
 
 def _axis_verdicts(axes: Any) -> AxisVerdicts | None:
     """저장된 5축 verdict → `AxisVerdicts`. 하나라도 enum 밖이면 None (그건 이미 다른 규칙이
-    거부했다 — 여기서 두 번 말하지 않는다)."""
+    거부했다 — 여기서 두 번 말하지 않는다).
+
+    Args:
+        axes: thesis 의 `value_trap_axes`.
+
+    Returns:
+        5축 판정, 또는 `None`.
+    """
     if not isinstance(axes, dict):
         return None
     vals: dict[str, str] = {}
@@ -531,7 +665,14 @@ def _axis_verdicts(axes: Any) -> AxisVerdicts | None:
 def _axis1_inputs(ud: dict[str, Any]) -> Axis1Inputs:
     """저장된 축1 블록 → `Axis1Inputs`. 게이트 재도출이 실제로 읽는 것은 `contested` 뿐이고
     나머지는 reason 문자열에만 쓰인다. `axis1_status` 는 `Axis1Inputs.unit_series_source` 가
-    선언한 대응(`ok_external`↔`physical_series` · `ok_fallback`↔`revenue_proxy`)의 역이다."""
+    선언한 대응(`ok_external`↔`physical_series` · `ok_fallback`↔`revenue_proxy`)의 역이다.
+
+    Args:
+        ud: 저장된 `value_trap_axes.unit_demand` 블록.
+
+    Returns:
+        재구성한 축 1 입력. thesis 에 없는 `ss_n`·`ss_coverage`·`exit_count` 는 `None`.
+    """
     src = ud.get("unit_series_source")
     if ud.get("axis1_available") is False:
         status = str(ud.get("axis1_status") or Axis1Status.DATA_MISSING)
@@ -558,10 +699,26 @@ def _axis1_inputs(ud: dict[str, Any]) -> Axis1Inputs:
 
 
 def opt_str_or_none(v: Any) -> str | None:
+    """비지 않은 문자열만 남긴다.
+
+    Args:
+        v: 값.
+
+    Returns:
+        공백뿐이 아닌 문자열이면 그대로, 아니면 `None`.
+    """
     return str(v) if isinstance(v, str) and v.strip() else None
 
 
 def _opt_num(v: Any) -> float | None:
+    """수(bool 제외)만 float 로 남긴다.
+
+    Args:
+        v: 값.
+
+    Returns:
+        int·float 면 float, 아니면 `None`.
+    """
     return float(v) if isinstance(v, int | float) and not isinstance(v, bool) else None
 
 
@@ -572,6 +729,13 @@ def _confidence_candidates(
 
     thesis 에 없는 L1 입력(축2 분기수 · 소표본/짧은이력)은 `cycle_confidence_terms`(기계 산출물이
     적는 적용 항 목록)로 확정하고, 그것도 없으면 **두 경우를 다 돌려** 후보로 남긴다.
+
+    Args:
+        thesis: thesis.
+        v: 저장된 5축 판정.
+
+    Returns:
+        (정렬한 확신도 후보, 확정하지 못한 입력 설명).
     """
     axes = thesis["value_trap_axes"]
     cc = axes.get("cost_curve") if isinstance(axes, dict) else None
@@ -617,7 +781,20 @@ def _gate_candidates(
     ev_ids: set[int],
     confidence: float,
 ) -> tuple[list[tuple[str, bool, str | None]], list[str]]:
-    """저장된 입력으로 `apply_gates()` 를 다시 돌린 (status, portfolio_eligible, path) 후보들."""
+    """저장된 입력으로 `apply_gates()` 를 다시 돌린 (status, portfolio_eligible, path) 후보들.
+
+    `inputs.cycle_class` 가 없으면 secular_risk 여부를 두 경우 다 돌린다.
+
+    Args:
+        thesis: thesis.
+        v: 저장된 5축 판정.
+        g: 저장된 `gate_result`.
+        ev_ids: 유효 증거 id.
+        confidence: 게이트에 넣을 확신도(저장값).
+
+    Returns:
+        (후보 목록, 확정하지 못한 입력 설명).
+    """
     axes = thesis["value_trap_axes"]
     ud = axes.get("unit_demand") if isinstance(axes, dict) else None
     tr = axes.get("terminal_risk") if isinstance(axes, dict) else None
@@ -649,7 +826,16 @@ def _gate_candidates(
 
 
 def _check_recompute(r: ValidationResult, thesis: dict[str, Any], ev_ids: set[int]) -> None:
-    """저장된 `cycle_confidence` · `gate_result` 를 코드로 다시 도출해 대조 (모듈 docstring)."""
+    """저장된 `cycle_confidence` · `gate_result` 를 코드로 다시 도출해 대조 (모듈 docstring).
+
+    축 판정이 깨졌으면 건너뛴다(다른 규칙이 이미 거부했다). 재도출 입력이 thesis 에 없으면
+    경고를 남기고 가능한 후보를 전부 허용한다.
+
+    Args:
+        r: 결과를 쌓을 검증 결과.
+        thesis: thesis.
+        ev_ids: 유효 증거 id.
+    """
     v = _axis_verdicts(thesis.get("value_trap_axes"))
     if v is None:
         return  # 축 판정 자체가 깨졌다 — `_check_axes` 가 이미 거부했다
@@ -719,7 +905,22 @@ def validate_thesis(
     bear_case_original: str | None = None,
     spec: dict[str, Any] | None = None,
 ) -> ValidationResult:
-    """스키마 + §4 규약 검증. `bear_case_original` 을 주면 원문 보존을 대조한다."""
+    """스키마 + §4 규약 검증. `bear_case_original` 을 주면 원문 보존을 대조한다.
+
+    필수 필드가 빠지면 그 오류만 담아 곧바로 돌려준다. 예외를 던지지 않는다 — 거부는
+    호출자가 `ThesisRejected` 로 한다.
+
+    Args:
+        thesis: 검증할 thesis.
+        asof: 판정일(ISO). 증거의 미래 여부를 이것으로 잰다. 읽을 수 없거나 `None` 이면 오늘.
+        member_tickers: 구성원 티커(종목 언급 경고).
+        member_names: 구성원 영문명(종목 언급 경고).
+        bear_case_original: bear 원문. 주면 `bear_case` 와 같아야 한다.
+        spec: 스키마 명세. `None` 이면 `load_spec()`.
+
+    Returns:
+        오류·경고를 담은 검증 결과.
+    """
     r = ValidationResult()
     spec = spec or load_spec()
     today = _evidence_date(asof) or date.today()

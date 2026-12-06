@@ -134,7 +134,15 @@ VCP_DEFECT_NOTE = (
 #: 편입 불가 테마의 명단 머리에 붙는 배너. 없으면 탈락 테마의 명단이 "선정 · ELIGIBLE ·
 #: 동일가중" 이라는 말을 달고 확정 포트폴리오처럼 읽힌다 (2026-08-25 검토에서 지적).
 def ineligible_banner(head: ThesisHead) -> list[str]:
-    """`portfolio_eligible=False` 일 때 명단 위에 붙는 경고. 통과면 빈 목록."""
+    """`portfolio_eligible=False` 일 때 명단 위에 붙는 경고. 통과면 빈 목록.
+
+    Args:
+        head: 테마 논지 요약.
+
+    Returns:
+        리포트 줄 목록 (끝에 빈 줄 하나). 산출 주체 표기 없음 · 논지 없음 · 편입 불가
+        판정의 세 경우에 문구가 다르다.
+    """
     if head.eligible:
         return []
     if head.found and not head.trusted:
@@ -161,7 +169,14 @@ def ineligible_banner(head: ThesisHead) -> list[str]:
 
 
 def order_ranking_columns(ranking: pd.DataFrame) -> pd.DataFrame:
-    """명단 열 순서 — 선정 라벨 · 관찰 순위 · **판단 재료** · 나머지. 열은 하나도 버리지 않는다."""
+    """명단 열 순서 — 선정 라벨 · 관찰 순위 · **판단 재료** · 나머지. 열은 하나도 버리지 않는다.
+
+    Args:
+        ranking: 명단 표.
+
+    Returns:
+        열 순서만 바꾼 표. 비어 있으면 그대로 돌려준다.
+    """
     if ranking.empty:
         return ranking
     lead = [c for c in ("group", "barbell_obs", "rank") if c in ranking.columns]
@@ -172,7 +187,18 @@ def order_ranking_columns(ranking: pd.DataFrame) -> pd.DataFrame:
 
 def read_ranking(path: Path | str) -> pd.DataFrame:
     """저장된 `ranking.csv` → index ticker 프레임 (`write_snapshot` 의 역). 필수 열이 빠지면 예외 —
-    다른 스냅샷 형식을 조용히 읽지 않는다 (`CLAUDE.md` §2)."""
+    다른 스냅샷 형식을 조용히 읽지 않는다 (`CLAUDE.md` §2).
+
+    Args:
+        path: `ranking.csv` 경로.
+
+    Returns:
+        index 를 문자열 티커로 바꾼 프레임.
+
+    Raises:
+        FileNotFoundError: 파일이 없을 때.
+        ValueError: `group`·`rank`·`composite` 열 중 하나라도 없을 때.
+    """
     p = Path(path)
     if not p.exists():
         raise FileNotFoundError(f"ranking.csv 가 없다: {p}")
@@ -186,6 +212,20 @@ def read_ranking(path: Path | str) -> pd.DataFrame:
 
 @dataclass(frozen=True)
 class PicksResult:
+    """`run_picks` 의 산출 묶음 — 테마 하나의 L4 명단과 그 근거.
+
+    Attributes:
+        theme: 테마 id.
+        asof: 데이터 기준일 (스토어 최종일로 잘린 값).
+        ranking: 적격 종목 명단 (index ticker, `rank` 순). 전원이 선정이다.
+        excluded: 제외 종목 (index ticker · `stage`·`reason`).
+        barbell: 관찰용 바벨 라벨.
+        features: 명단을 만든 특성 묶음.
+        meta: `meta.json` 에 쓰는 사전.
+        report: 사람용 리포트 텍스트.
+        out_dir: 저장 디렉터리. 저장하지 않았으면 `None`.
+    """
+
     theme: str
     asof: pd.Timestamp
     ranking: pd.DataFrame  # index ticker — 적격 종목, rank 순
@@ -207,6 +247,15 @@ def rank_theme(
 
     `top` 은 **관찰용 바벨 라벨(`barbell_obs`)의 개수**일 뿐 선정 개수가 아니다. 반환되는
     `ranking` 의 행 수는 `top` 과 무관하다.
+
+    Args:
+        fs: 테마 특성 묶음.
+        top: 관찰용 바벨 라벨 개수.
+
+    Returns:
+        `(ranking, excluded, barbell)`. `excluded` 는 비상장(`listing`)과 하드 필터
+        (`hard_filter`) 제외를 사유와 함께 담는다. 적격 종목이 없으면 `ranking` 은 빈 표이고
+        바벨도 비어 있다.
     """
     uni = fs.universe
     ex_rows: list[dict[str, Any]] = []
@@ -258,6 +307,23 @@ def run_picks(
 
     `top` 은 관찰용 바벨 라벨의 개수일 뿐 선정 개수가 아니다 — 무엇이 산출물에 남는지를 바꾸지
     않는다.
+
+    Args:
+        theme_id: 테마 id.
+        asof: 기준일 `YYYY-MM-DD`. `None` 이면 스토어 최종일. 논지 조회는 이 요청 기준일로 한다.
+        top: 관찰용 바벨 라벨 개수.
+        write: True 면 `<root>/<asof>/<theme_id>/` 에 ranking·excluded·report·meta 를 쓴다.
+        themes_path: 테마 YAML 경로. `None` 이면 기본 경로.
+        out_root: 저장 루트. `None` 이면 `paths().picks`.
+        allow_fetch: 참조 상품가를 원천에서 내려받아도 되는가.
+        with_physical: 상품가 탄력성을 계산할지.
+
+    Returns:
+        명단·제외·바벨·특성·meta·리포트를 담은 `PicksResult`.
+
+    Raises:
+        KeyError: 모르는 테마 id 일 때.
+        StoreError: 배정된 구성원이 0개이거나 특성 표를 만들 스토어 데이터가 부족할 때.
     """
     p = paths()
     themes = load_themes(themes_path)
@@ -375,7 +441,15 @@ def run_picks(
 
 
 def _txt(r: pd.Series, key: str) -> str:
-    """행의 문자열 셀 — 없음·None·NaN·빈 문자열은 전부 `""`."""
+    """행의 문자열 셀 — 없음·None·NaN·빈 문자열은 전부 `""`.
+
+    Args:
+        r: 명단의 한 행.
+        key: 열 이름.
+
+    Returns:
+        셀 값의 문자열.
+    """
     return str(r.get(key, "") or "")
 
 
@@ -386,6 +460,14 @@ def _unapplied_filters(fs: FeatureSet, ranking: pd.DataFrame) -> dict[str, dict[
     없어 그 필터를 걸지 못한 수, `n_unapplied_eligible` 는 그러고도 적격으로 남은 수다.
     셋째가 이 저장소가 실제로 신경 쓰는 수다 — 리포트에 나오는 종목 중 그 필터를 통과한 것이
     아니라 **평가받지 않은** 것이 몇인가.
+
+    Args:
+        fs: 테마 특성 묶음.
+        ranking: 적격 종목 명단.
+
+    Returns:
+        코드 → `filter`·`column`·`n_evaluated`·`n_unapplied`·`n_unapplied_eligible`·`note`.
+        특성 표가 비면 빈 사전.
     """
     out: dict[str, dict[str, Any]] = {}
     if not len(fs.frame):
@@ -410,6 +492,12 @@ def _nd_basis_counts(ranking: pd.DataFrame) -> dict[str, int]:
     """`nd_basis` 분포 — `ebitda` · `mcap_nonpos`(EBITDA≤0) · `mcap_missing`(EBITDA 결측) · `n/a`.
 
     적자와 결측을 나눠 센다: 결측은 **흑자일 수도 있다** (2026-08-25 실측: GSL·CMRE).
+
+    Args:
+        ranking: 적격 종목 명단.
+
+    Returns:
+        `nd_basis` 값 → 종목 수. 명단이 비거나 열이 없으면 빈 사전.
     """
     if ranking.empty or "nd_basis" not in ranking.columns:
         return {}
@@ -417,6 +505,14 @@ def _nd_basis_counts(ranking: pd.DataFrame) -> dict[str, int]:
 
 
 def _inputs_missing(ranking: pd.DataFrame) -> dict[str, dict[str, str]]:
+    """종목별로 S·T·M 축의 결측 구성 요소를 모은다.
+
+    Args:
+        ranking: 적격 종목 명단 (`s_/t_/m_inputs_missing` 열).
+
+    Returns:
+        티커 → 축 → 결측 구성 요소 문자열. 결측이 없는 종목·축은 빠진다.
+    """
     out: dict[str, dict[str, str]] = {}
     if ranking.empty:
         return out
@@ -439,30 +535,69 @@ def _inputs_missing(ranking: pd.DataFrame) -> dict[str, dict[str, str]]:
 
 
 def _yn(v: Any) -> str:
+    """불리언 셀 → 리포트 문구.
+
+    Args:
+        v: 불리언 또는 결측(`None`·NaN·`pd.NA`).
+
+    Returns:
+        `"예"`·`"아니오"`, 결측이면 `"n/a"`.
+    """
     if v is None or (isinstance(v, float) and pd.isna(v)) or v is pd.NA:
         return "n/a"
     return "예" if bool(v) else "아니오"
 
 
 def _signed_pct(x: Any, unit: str = "%") -> str:
-    """비율 → 부호 있는 정수 백분율 (`+12%`·`-3pp`·`+20%/y`). 결측은 `n/a`."""
+    """비율 → 부호 있는 정수 백분율 (`+12%`·`-3pp`·`+20%/y`). 결측은 `n/a`.
+
+    Args:
+        x: 소수 비율 (0.12 = 12%).
+        unit: 숫자 뒤에 붙일 단위 문자열.
+
+    Returns:
+        표시 문자열.
+    """
     return "n/a" if x is None or pd.isna(x) else f"{float(x) * 100:+.0f}{unit}"
 
 
 def _dw(s: str) -> int:
     """터미널 표시 폭 — 한글·전각 기호는 2칸이다. `len` 으로 맞추면 표가 어긋나고, 어긋난 표는
-    숫자를 잘못 읽게 한다 (열이 밀리면 시총 칸의 값을 런웨이로 읽는다)."""
+    숫자를 잘못 읽게 한다 (열이 밀리면 시총 칸의 값을 런웨이로 읽는다).
+
+    Args:
+        s: 문자열.
+
+    Returns:
+        East Asian Width 가 W·F 인 문자를 2칸, 나머지를 1칸으로 센 폭.
+    """
     return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in s)
 
 
 def _pad(s: str, width: int) -> str:
+    """표시 폭 기준으로 오른쪽에 공백을 채운다.
+
+    Args:
+        s: 문자열.
+        width: 목표 표시 폭. `s` 가 이미 더 넓으면 자르지 않는다.
+
+    Returns:
+        공백을 덧붙인 문자열.
+    """
     return s + " " * max(0, width - _dw(s))
 
 
 def _is_true(v: Any) -> bool:
     """엄격한 참 — `None`·`pd.NA`·NaN 은 전부 거짓. 결측을 "아니오" 가 아니라 **표시 안 함**으로
     두기 위한 것이다 (표에 `Stage2` 가 없으면 아니거나 모르거나 둘 중 하나이고, 어느 쪽인지는
-    아래 상세 블록의 `n/a` 가 답한다)."""
+    아래 상세 블록의 `n/a` 가 답한다).
+
+    Args:
+        v: 판정할 값.
+
+    Returns:
+        결측이 아니고 참으로 평가되면 True.
+    """
     if v is None or v is pd.NA:
         return False
     if isinstance(v, float) and pd.isna(v):
@@ -471,7 +606,14 @@ def _is_true(v: Any) -> bool:
 
 
 def _usd_compact(x: Any) -> str:
-    """$1.2B · $340M · $0.9M. 결측은 `n/a` — 시총·거래대금이 같은 꼴로 보인다."""
+    """$1.2B · $340M · $0.9M. 결측은 `n/a` — 시총·거래대금이 같은 꼴로 보인다.
+
+    Args:
+        x: 달러 금액 (숫자로 못 바꾸면 결측).
+
+    Returns:
+        B·M·K 접미사를 붙인 소수 한 자리 금액. 1,000 미만이면 정수 달러.
+    """
     v = _numv(x)
     if pd.isna(v):
         return "n/a"
@@ -482,18 +624,39 @@ def _usd_compact(x: Any) -> str:
 
 
 def _numv(x: Any) -> float:
-    """단일 값 → float (NaN 은 NaN). `pd.to_numeric` 은 스칼라 오버로드가 좁아 Series 로 감싼다."""
+    """단일 값 → float (NaN 은 NaN). `pd.to_numeric` 은 스칼라 오버로드가 좁아 Series 로 감싼다.
+
+    Args:
+        x: 임의의 스칼라.
+
+    Returns:
+        float. 숫자로 못 바꾸면 NaN.
+    """
     return float(pd.to_numeric(pd.Series([x]), errors="coerce").iloc[0])
 
 
 def _price(x: Any) -> str:
-    """기준가 — 센트까지 (`$15.05`). 시총과 달리 반올림하지 않는다: 저가주에서 1센트가 자릿수다."""
+    """기준가 — 센트까지 (`$15.05`). 시총과 달리 반올림하지 않는다: 저가주에서 1센트가 자릿수다.
+
+    Args:
+        x: 가격 (달러).
+
+    Returns:
+        `$` 와 소수 둘째 자리까지의 문자열. 결측이면 `n/a`.
+    """
     v = _numv(x)
     return "n/a" if pd.isna(v) else f"${v:,.2f}"
 
 
 def _q(x: Any) -> str:
-    """런웨이 분기 — `8.0Q` · FCF ≥ 0 이면 `∞`."""
+    """런웨이 분기 — `8.0Q` · FCF ≥ 0 이면 `∞`.
+
+    Args:
+        x: 런웨이 (분기 수, 무한대 가능).
+
+    Returns:
+        표시 문자열. 결측이면 `n/a`.
+    """
     v = _numv(x)
     if pd.isna(v):
         return "n/a"
@@ -502,7 +665,15 @@ def _q(x: Any) -> str:
 
 def _nd_cell(r: pd.Series) -> str:
     """ND 배수 — **basis 를 셀 안에 적는다.** EBITDA≤0 이면 시총 공간이고 6× 임계가 사실상
-    발동하지 않는다 (`docs/06` §8.2). basis 없이 숫자만 보이면 다른 종목과 같은 축으로 읽힌다."""
+    발동하지 않는다 (`docs/06` §8.2). basis 없이 숫자만 보이면 다른 종목과 같은 축으로 읽힌다.
+
+    Args:
+        r: 명단의 한 행 (`net_debt_ebitda`·`nd_basis`).
+
+    Returns:
+        basis 가 `ebitda` 면 `<값>x`, `mcap` 이면 `<값>x(시총)`, 그 밖이면 `<값>x(?)`.
+        값이 없으면 `n/a`.
+    """
     v = ratio(_numv(r.get("net_debt_ebitda")))
     basis = str(r.get("nd_basis", "") or "")
     if v == "n/a":
@@ -511,7 +682,14 @@ def _nd_cell(r: pd.Series) -> str:
 
 
 def _table_flags(r: pd.Series) -> str:
-    """비고 칸 — 감점·레드플래그·부분 축·모멘텀 불리언. 사실만 잇는다."""
+    """비고 칸 — 감점·레드플래그·부분 축·모멘텀 불리언. 사실만 잇는다.
+
+    Args:
+        r: 명단의 한 행.
+
+    Returns:
+        공백으로 이은 비고 문자열. 해당 사항이 없으면 빈 문자열.
+    """
     bits: list[str] = []
     if _txt(r, "penalties"):
         bits.append(f"감점[{_txt(r, 'penalties')}]")
@@ -553,7 +731,15 @@ TABLE_HEADERS: tuple[str, ...] = tuple(h for h, _w, _f in _TABLE_COLS)
 def judgment_cells(ticker: str, row: Any) -> list[str]:
     """한 종목의 표 칸 — `TABLE_HEADERS` 순서. `row` 는 `.get` 이 되는 것이면 된다
     (`pd.Series` · `dict`). 다이제스트가 `digest.json` 의 dict 로 같은 칸을 그린다 —
-    포맷이 두 벌이면 같은 종목이 리포트와 다이제스트에서 다른 숫자로 보인다."""
+    포맷이 두 벌이면 같은 종목이 리포트와 다이제스트에서 다른 숫자로 보인다.
+
+    Args:
+        ticker: 티커 (첫 칸).
+        row: 그 종목의 값 (`.get` 을 지원하는 매핑).
+
+    Returns:
+        `TABLE_HEADERS` 순서의 셀 문자열 목록.
+    """
     return [f(ticker, row) for _h, _w, f in _TABLE_COLS]
 
 
@@ -562,6 +748,12 @@ def judgment_table(ranking: pd.DataFrame) -> list[str]:
 
     **선정은 이 표의 모든 행이다** (동일가중). 열의 어느 것도 순서를 정하지 않는다 — 정렬은
     관찰 순위(`rank`)이고, 그 순위는 선정에 쓰이지 않는다 (`axes.score` docstring).
+
+    Args:
+        ranking: 적격 종목 명단 (행 순서 그대로 그린다).
+
+    Returns:
+        머리줄 · 구분선 · 종목별 줄의 목록 (각 줄은 두 칸 들여쓰기). 명단이 비면 안내 한 줄.
     """
     if ranking.empty:
         return ["  적격 종목 없음"]
@@ -581,7 +773,14 @@ def judgment_table(ranking: pd.DataFrame) -> list[str]:
 
 def excluded_lines(excluded: pd.DataFrame) -> list[str]:
     """제외 종목과 사유 — 명단 **아래**에 붙는다. "왜 이 종목이 없나" 를 사람이 확인할 수 있어야
-    한다 (`CLAUDE.md` §2 — 수와 사유). 한 행도 접지 않는다."""
+    한다 (`CLAUDE.md` §2 — 수와 사유). 한 행도 접지 않는다.
+
+    Args:
+        excluded: 제외 표 (index ticker · `stage`·`reason`).
+
+    Returns:
+        단계별 수를 담은 머리줄과 종목별 사유 줄. 제외가 없으면 `제외 0` 한 줄.
+    """
     if not len(excluded):
         return ["  제외 0"]
     by_stage = excluded["stage"].astype(str).value_counts().to_dict() if "stage" in excluded else {}
@@ -600,7 +799,17 @@ def excluded_lines(excluded: pd.DataFrame) -> list[str]:
 
 
 def _stock_block(tk: str, r: pd.Series, theme: str, group: str) -> list[str]:
-    """종목 한 블록. `group` 은 선정 라벨(전원 동일), 머리의 등수·종합·바벨은 관찰 지표다."""
+    """종목 한 블록. `group` 은 선정 라벨(전원 동일), 머리의 등수·종합·바벨은 관찰 지표다.
+
+    Args:
+        tk: 티커.
+        r: 명단의 한 행 (`axes.score` 열과 특성 열).
+        theme: 테마 id.
+        group: 선정 라벨.
+
+    Returns:
+        머리 · S 줄 · 감점 줄 · T 줄 · M 줄 · 하드필터 줄, 결측 입력이 있으면 주의 줄.
+    """
     f = ratio
     bb_obs = _txt(r, "barbell_obs")
     head = (
@@ -682,6 +891,20 @@ def render_report(
     theme_name: str = "",
     thesis: ThesisHead | None = None,
 ) -> str:
+    """테마 하나의 사람용 L4 리포트를 만든다.
+
+    Args:
+        fs: 테마 특성 묶음 (없는 입력 · 테마 통계).
+        ranking: 적격 종목 명단.
+        excluded: 제외 표.
+        bb: 관찰용 바벨 라벨.
+        meta: `run_picks` 가 만든 meta (`universe`·`asof`·`store_end`·`filters_unapplied` 등).
+        theme_name: 머리에 쓸 테마 한글 이름.
+        thesis: 논지 요약. `None` 이면 논지 없음으로 본다.
+
+    Returns:
+        줄바꿈으로 이은 리포트 텍스트. 편입 불가 테마면 명단 위에 경고 배너가 붙는다.
+    """
     u = meta["universe"]
     anchor_share_txt = ratio(bb.anchor_share * 100 if bb.n else float("nan"), "%", 0)
     obs = meta.get("barbell_observation", {})

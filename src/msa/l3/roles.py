@@ -65,6 +65,14 @@ _COMMON_RULES = """\
 
 
 def _fmt_members(inputs: ResearchInputs | BearInputs) -> str:
+    """구성원 재무 요약을 마크다운 표로.
+
+    Args:
+        inputs: 리서치 입력 또는 bear 입력.
+
+    Returns:
+        시총·매출은 USD bn 으로 바꾼 표. 없는 값은 `—`. 구성원이 없으면 "요약 없음" 문장.
+    """
     if not inputs.members:
         return "(구성원 재무 요약 없음 — 스토어 미연결 또는 생략. 리포트에 표시됨)"
     rows = [
@@ -74,6 +82,7 @@ def _fmt_members(inputs: ResearchInputs | BearInputs) -> str:
     ]
 
     def n(v: float | None, d: int = 2, scale: float = 1.0) -> str:
+        """값을 `scale` 로 나눠 소수 `d` 자리로. 없으면 `—`."""
         return "—" if v is None else f"{v / scale:.{d}f}"
 
     for m in inputs.members:
@@ -86,6 +95,14 @@ def _fmt_members(inputs: ResearchInputs | BearInputs) -> str:
 
 
 def _fmt_cases(cases: tuple[CaseStudy, ...]) -> str:
+    """케이스 스터디 few-shot 블록.
+
+    Args:
+        cases: 케이스 스터디.
+
+    Returns:
+        케이스별 소제목과 본문을 이은 블록. 비면 "few-shot 없음" 블록.
+    """
     if not cases:
         return (
             "## 케이스 스터디 few-shot\n(few-shot 없음 — `docs/cases/` 가 비어 있다. "
@@ -98,6 +115,15 @@ def _fmt_cases(cases: tuple[CaseStudy, ...]) -> str:
 
 
 def _fmt_prior(inputs: ResearchInputs) -> str:
+    """이전 thesis 블록 — 재실행이면 바뀐 것과 이유를 적으라고 지시한다.
+
+    Args:
+        inputs: 리서치 입력.
+
+    Returns:
+        이전 thesis 의 핵심 필드(claim·mechanism·triggers·invalidations·확신도·게이트)를
+        JSON 으로 실은 블록. 이전 thesis 가 없으면 "첫 실행" 블록.
+    """
     if inputs.prior_thesis is None:
         return "## 이전 thesis\n(없음 — 이 테마의 첫 실행)"
     keep = {
@@ -122,6 +148,14 @@ def _fmt_prior(inputs: ResearchInputs) -> str:
 
 
 def _fmt_scorecard(inputs: ResearchInputs) -> str:
+    """L1 스코어카드 블록(JSON). bear 에게는 주지 않는다.
+
+    Args:
+        inputs: 리서치 입력.
+
+    Returns:
+        `summary_for_prompt()` 를 JSON 코드펜스로 실은 블록.
+    """
     return (
         "## L1 테마 스코어카드 (결정론 계층 산출 — 참고용이며 다시 계산하지 않는다)\n```json\n"
         + json.dumps(
@@ -132,6 +166,14 @@ def _fmt_scorecard(inputs: ResearchInputs) -> str:
 
 
 def _header(inputs: ResearchInputs | BearInputs) -> str:
+    """프롬프트 머리 — 테마 이름·id·기준일·산업 라벨.
+
+    Args:
+        inputs: 리서치 입력 또는 bear 입력.
+
+    Returns:
+        두 줄짜리 머리.
+    """
     return (
         f"# 테마: {inputs.theme_name} (`{inputs.theme_id}`) · 기준일 {inputs.asof}\n"
         f"Sharadar industry 라벨: {', '.join(inputs.industries)}\n"
@@ -145,7 +187,16 @@ def _context_blocks(
     prior: str | None = None,
 ) -> list[str]:
     """네 역할이 공통으로 받는 사실 자료 — 구성원 재무 (· 이전 thesis) · 케이스 few-shot.
-    거시 상태 블록은 없다 — L2 는 2026-08-23 에 제거됐다 (`docs/13` §9)."""
+    거시 상태 블록은 없다 — L2 는 2026-08-23 에 제거됐다 (`docs/13` §9).
+
+    Args:
+        inputs: 리서치 입력 또는 bear 입력.
+        members_title: 구성원 표의 제목 줄.
+        prior: 이전 thesis 블록. `None` 이면 싣지 않는다.
+
+    Returns:
+        구성원 표, (이전 thesis), few-shot 순서의 블록 목록.
+    """
     blocks = [members_title + "\n" + _fmt_members(inputs)]
     if prior is not None:
         blocks.append(prior)
@@ -162,7 +213,19 @@ def _analyst_request(
     schema: dict[str, Any],
     ids_note: str,
 ) -> CompletionRequest:
-    """supply · catalyst 공통 조립 — 스코어카드 포함 컨텍스트 + 고정 질문 목록."""
+    """supply · catalyst 공통 조립 — 스코어카드 포함 컨텍스트 + 고정 질문 목록.
+
+    Args:
+        inputs: 리서치 입력.
+        role: 역할 이름.
+        system: 시스템 프롬프트.
+        questions: (키, 설명) 고정 질문 목록. 번호를 매겨 싣는다.
+        schema: 응답 JSON Schema.
+        ids_note: 증거 번호 규칙 안내.
+
+    Returns:
+        완성 요청.
+    """
     q = "\n".join(f"{i + 1}. **{k}** — {desc}" for i, (k, desc) in enumerate(questions))
     user = "\n\n".join(
         [
@@ -386,7 +449,17 @@ BEAR_SCHEMA: dict[str, Any] = {
 
 
 def bear_request(inputs: BearInputs) -> CompletionRequest:
-    """bear 는 `BearInputs` 만 받는다 — `ResearchInputs` 를 넘기면 타입 오류다."""
+    """bear 는 `BearInputs` 만 받는다 — `ResearchInputs` 를 넘기면 타입 오류다.
+
+    스코어카드·축 1 입력·이전 thesis 는 싣지 않는다. 사이클 분류는 "점수 아님" 이라고
+    밝혀 싣는다.
+
+    Args:
+        inputs: bear 전용 입력.
+
+    Returns:
+        `bear` 역할 요청(`BEAR_SCHEMA`).
+    """
     user = "\n\n".join(
         [
             _header(inputs),
@@ -466,6 +539,14 @@ _AXIS_OUT = {
 
 
 def _axis_out(extra: dict[str, Any]) -> dict[str, Any]:
+    """referee 축 판정 스키마에 축별 추가 필드를 붙인 사본.
+
+    Args:
+        extra: 추가할 `properties`.
+
+    Returns:
+        `_AXIS_OUT` 의 깊은 사본. 모든 필드를 `required` 로 둔다(구조화 출력 요구).
+    """
     o: dict[str, Any] = copy.deepcopy(_AXIS_OUT)
     o["properties"].update(extra)
     o["required"] = list(o["properties"].keys())
@@ -576,6 +657,22 @@ def referee_request(
     evidence: list[dict[str, Any]],
     next_evidence_id: int,
 ) -> CompletionRequest:
+    """referee 요청 — 세 역할 산출과 통합 증거를 받아 축 2~5 판정과 논지를 쓰게 한다.
+
+    축 1 은 L1 값을 그대로 보여 주고 다시 판정하지 말라고 지시한다. `axis1_contested` 면
+    증거를 붙인 서술 판정(`referee_ruling`)을 요구한다.
+
+    Args:
+        inputs: 리서치 입력(스코어카드·축 1·이전 thesis·few-shot).
+        supply: 전역 번호로 바꾼 supply_analyst 산출. `evidence` 는 빼고 싣는다.
+        catalyst: 전역 번호로 바꾼 catalyst_analyst 산출. `evidence` 는 빼고 싣는다.
+        bear: 전역 번호로 바꾼 bear 산출. `evidence` 는 빼고 싣는다.
+        evidence: 통합 증거 목록(전역 번호).
+        next_evidence_id: referee 가 새 증거에 매길 첫 번호.
+
+    Returns:
+        `referee` 역할 요청(`REFEREE_SCHEMA`).
+    """
     a1 = inputs.scorecard.axis1
     axis1_block = {
         "axis1_status": a1.axis1_status,
@@ -653,8 +750,18 @@ class RoleOutputError(ValueError):
 
 
 def check_role_output(role: str, obj: dict[str, Any]) -> None:
-    """얕은 검사 — required 키 존재 + evidence 항목 필드. 깊은 검증은 thesis 단계(`schema.py`)가 "
-    "한다."""
+    """얕은 검사 — required 키 존재 + evidence 항목 필드. 깊은 검증은 thesis 단계(`schema.py`)가
+    한다.
+
+    Args:
+        role: 역할 이름. `ROLE_SCHEMAS` 의 키여야 한다.
+        obj: 역할 산출.
+
+    Raises:
+        RoleOutputError: 필수 키가 없거나, `evidence` 가 배열이 아니거나, 증거 항목이 객체가
+            아니거나 필수 필드가 빠졌을 때.
+        KeyError: `ROLE_SCHEMAS` 에 없는 역할일 때.
+    """
     schema = ROLE_SCHEMAS[role]
     missing = [k for k in schema["required"] if k not in obj]
     if missing:
@@ -680,6 +787,17 @@ def check_role_output(role: str, obj: dict[str, Any]) -> None:
 
 
 def _mock_ev(role: str, i: int, claim: str, rel: str = "medium") -> dict[str, Any]:
+    """합성 증거 항목 하나(URL 은 example.org, 날짜는 `{asof}` 자리표시자).
+
+    Args:
+        role: 역할 이름(URL 경로에 쓴다).
+        i: 증거 번호.
+        claim: 주장 문장.
+        rel: 신뢰도 등급.
+
+    Returns:
+        증거 항목 dict.
+    """
     return {
         "id": i,
         "claim": claim,
@@ -904,7 +1022,15 @@ MOCK_OUTPUTS: dict[str, dict[str, Any]] = {
 
 
 def _fill(obj: Any, vars_: dict[str, str]) -> Any:
-    """문자열 안의 `{theme}` 류 자리표시자를 채운다 (재귀). 다른 중괄호는 건드리지 않는다."""
+    """문자열 안의 `{theme}` 류 자리표시자를 채운다 (재귀). 다른 중괄호는 건드리지 않는다.
+
+    Args:
+        obj: 채울 객체(문자열·dict·list 를 따라 내려간다).
+        vars_: 자리표시자(중괄호 포함) → 값.
+
+    Returns:
+        자리표시자를 바꾼 새 객체. dict 키는 바꾸지 않는다.
+    """
     if isinstance(obj, str):
         for k, v in vars_.items():
             obj = obj.replace(k, v)
@@ -917,6 +1043,15 @@ def _fill(obj: Any, vars_: dict[str, str]) -> Any:
 
 
 def _extract(text: str, pattern: str) -> str | None:
+    """정규식의 첫 그룹을 뽑는다.
+
+    Args:
+        text: 검색할 본문.
+        pattern: 그룹 하나를 가진 정규식.
+
+    Returns:
+        첫 일치의 그룹 1. 없으면 `None`.
+    """
     m = re.search(pattern, text)
     return m.group(1) if m else None
 
@@ -927,6 +1062,13 @@ def register_mock_output(role: str, output: dict[str, Any]) -> None:
     `MockProvider` 를 `--dry-run` 으로 돌릴 때 쓰인다. **L3 가 L2·L4 를 임포트하지 않게**
     하려고 등록 방향을 뒤집었다 — 계층 간 결합은 파일 스키마로만 한다는 `docs/08` 의
     정신과 같다.
+
+    Args:
+        role: 역할 이름.
+        output: 그 역할의 결정론 응답(자리표시자 `{theme}`·`{asof}`·`{year}` 를 쓸 수 있다).
+
+    Raises:
+        ValueError: 이미 등록된 역할일 때.
     """
     if role in MOCK_OUTPUTS:
         raise ValueError(f"이미 등록된 역할: {role}")
@@ -934,7 +1076,18 @@ def register_mock_output(role: str, output: dict[str, Any]) -> None:
 
 
 def default_mock_output(request: CompletionRequest) -> dict[str, Any]:
-    """`MOCK_OUTPUTS[role]` 의 사본에 테마 이름·기준일을 채운다 — 프롬프트에서 읽는다."""
+    """`MOCK_OUTPUTS[role]` 의 사본에 테마 이름·기준일을 채운다 — 프롬프트에서 읽는다.
+
+    Args:
+        request: 완성 요청. 프롬프트의 `기준일 YYYY-MM-DD`·`# 테마: ...` 를 읽는다.
+
+    Returns:
+        자리표시자를 채운 응답 사본. 기준일을 못 읽으면 `2026-01-01`, 테마를 못 읽으면
+        `테마` 로 채운다.
+
+    Raises:
+        ValueError: 등록되지 않은 역할일 때.
+    """
     if request.role not in MOCK_OUTPUTS:
         raise ValueError(
             f"알 수 없는 역할: {request.role} — L3 밖의 역할이면 "

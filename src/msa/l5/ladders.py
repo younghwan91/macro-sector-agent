@@ -52,11 +52,21 @@ RUNNER_MA_WEEKS = 10
 
 
 class LadderError(RefusedInput, ValueError):
-    pass
+    """사다리를 만들 수 없다 — 확신도가 C6 최소치 미만이다."""
 
 
 def ladder_fractions(c: float) -> tuple[float, float, float]:
-    """확신도 → 사다리 3단 비율. c < 0.5 는 편입 불가이므로 예외."""
+    """확신도 → 사다리 3단 비율. c < 0.5 는 편입 불가이므로 예외.
+
+    Args:
+        c: 사이클 확신도 [0,1].
+
+    Returns:
+        (1단, 2단, 3단) 비율 — 합은 1.
+
+    Raises:
+        LadderError: `c < LADDER_C_MIN` 일 때.
+    """
     if c >= LADDER_C_HIGH:
         return LADDER_HIGH
     if c >= LADDER_C_MID:
@@ -68,7 +78,17 @@ def ladder_fractions(c: float) -> tuple[float, float, float]:
 
 @dataclass(frozen=True)
 class LadderMath:
-    """초기 진입가 = 1.0 으로 정규화한 사다리 산술 (docs/07 §4 표)."""
+    """초기 진입가 = 1.0 으로 정규화한 사다리 산술 (docs/07 §4 표).
+
+    Attributes:
+        fractions: 사다리 3단 비율.
+        leg_prices: 각 단의 발동가 (초기가 배수).
+        avg_cost: 완납 평단 (초기가 배수).
+        avg_vs_initial: 평단 / 초기가 − 1 (음수).
+        tier2_price: 평단 −35% 가격 (초기가 배수).
+        tier2_vs_initial: Tier-2 가격 / 초기가 − 1.
+        loss_contribution_at_theme_cap: 테마 상한 × Tier-2 손실률 (총자본 대비).
+    """
 
     fractions: tuple[float, float, float]
     leg_prices: tuple[float, float, float]  # 1.0 · 1−ADD2 · 1−ADD3
@@ -79,10 +99,26 @@ class LadderMath:
     loss_contribution_at_theme_cap: float  # 0.35 × 0.35
 
     def as_dict(self) -> dict[str, object]:
+        """필드 전부를 dict 로 (`dataclasses.asdict`).
+
+        Returns:
+            진단 JSON 용 dict.
+        """
         return asdict(self)
 
 
 def ladder_math(c: float) -> LadderMath:
+    """확신도 → 초기가 1.0 기준 사다리 산술 (발동가·평단·Tier-2·손실 기여).
+
+    Args:
+        c: 사이클 확신도.
+
+    Returns:
+        정규화한 사다리 산술.
+
+    Raises:
+        LadderError: `c < LADDER_C_MIN` 일 때.
+    """
     f = ladder_fractions(c)
     legs = (1.0, 1.0 - ADD2_DRAWDOWN, 1.0 - ADD3_DRAWDOWN)
     avg = sum(fi * pi for fi, pi in zip(f, legs, strict=True))
@@ -112,6 +148,12 @@ class Tier2Rules:
     | `ops/check.py` (현재 체결 상태) | 실제 평단 | 목표비중 × 체결된 단 비율 |
 
     비중이 `TIER2_CAPITAL_LOSS` 이하면 자본 규칙은 −100% 보다 멀어 **없다** (`None`).
+
+    Attributes:
+        avg_rule: 평단 −35% 규칙의 수준 (기준가 배수).
+        capital_rule: 자본 8% 규칙의 수준. 비중이 8% 이하면 None.
+        effective: 둘 중 높은(먼저 오는) 쪽.
+        rule: 이긴 규칙 이름 (`TIER2_RULE_AVG`·`TIER2_RULE_CAPITAL`).
     """
 
     avg_rule: float  # 평단 × (1 − 0.35)
@@ -124,6 +166,13 @@ def tier2_rules(avg_basis: float, weight: float) -> Tier2Rules:
     """평단(배수 또는 가격)과 그 시점 포지션 비중 → Tier-2 두 규칙과 유효 스탑.
 
     **선언된 두 값만 쓴다** — `TIER2_FROM_AVG` 0.35 · `TIER2_CAPITAL_LOSS` 0.08 (`docs/07` §4).
+
+    Args:
+        avg_basis: 기준 평단 (배수 또는 가격).
+        weight: 그 시점 포지션 비중 (총자본 대비). 0 이하면 자본 규칙은 없다.
+
+    Returns:
+        두 규칙과 유효 스탑. 같으면 평단 규칙을 유효로 본다.
     """
     avg_rule = avg_basis * (1.0 - TIER2_FROM_AVG)
     cap_rule: float | None = None
@@ -137,13 +186,51 @@ def tier2_rules(avg_basis: float, weight: float) -> Tier2Rules:
 
 
 def add_months(d: date, months: int) -> date:
+    """달력 개월을 더한다 (`pd.DateOffset` — 달 끝은 그 달의 마지막 날로 맞춘다).
+
+    Args:
+        d: 기준일.
+        months: 더할 개월 수.
+
+    Returns:
+        더한 날짜.
+    """
     ts = pd.Timestamp(d) + pd.DateOffset(months=months)
     return ts.date()
 
 
 @dataclass(frozen=True)
 class PositionPlan:
-    """종목 하나의 매매계획 — 비중·사다리·스탑·TP. 가격은 `entry_price` 가 있을 때만 채워진다."""
+    """종목 하나의 매매계획 — 비중·사다리·스탑·TP. 가격은 `entry_price` 가 있을 때만 채워진다.
+
+    Attributes:
+        ticker: 티커.
+        theme: 테마 id.
+        role: `picks.csv` 의 role.
+        target_weight: 목표 비중 (총자본 대비).
+        c: 사이클 확신도.
+        ladder: 정규화한 사다리 산술.
+        leg_weights: 단별 비중 (목표비중 × 비율).
+        split_first_leg: 1단을 나누는가.
+        entry_price: 기준가. 없으면 가격 필드는 전부 None.
+        leg_prices: 단별 발동가 (달러).
+        tier1_invalidations: Tier-1 스탑 — 논지 무효화 조건.
+        tier2_price: 평단 −35% 규칙의 가격.
+        tier2_capital_rule_price: 자본 8% 규칙의 가격.
+        tier2_effective_price: 유효 Tier-2 가격.
+        tier2_rule: 이긴 규칙 이름.
+        tier2_effective_vs_initial: 유효 스탑의 초기가 대비 하락률.
+        tier2_capital_rule_vs_initial: 자본 규칙의 초기가 대비 하락률.
+        time_stop: 시간 스탑 날짜 (기준일 + 지평 상한).
+        horizon_months: 지평 `(lo, hi)` 개월.
+        r_unit: R = 초기가 − 유효 Tier-2 가격.
+        tp1_price: +2R 가격.
+        tp1_p50_price: 밸류 P50 회복가.
+        tp2_r_price: 직전 고점 50% 회복가.
+        tp2_p75_price: 밸류 P75 회복가.
+        triggers: 논지 트리거.
+        notes: L4 표기용 메모.
+    """
 
     ticker: str
     theme: str
@@ -187,10 +274,15 @@ class PositionPlan:
 
     @property
     def runner_trail(self) -> float:
+        """러너 트레일 폭 (`RUNNER_TRAIL`, 고점 대비 하락률)."""
         return RUNNER_TRAIL
 
     def as_dict(self) -> dict[str, object]:
-        """진단 JSON 키 — 순서 포함 그대로 (파생 속성 둘도 같은 자리에 넣는다)."""
+        """진단 JSON 키 — 순서 포함 그대로 (파생 속성 둘도 같은 자리에 넣는다).
+
+        Returns:
+            JSON 직렬화용 dict (날짜는 문자열, 튜플은 목록).
+        """
         return {
             "ticker": self.ticker,
             "theme": self.theme,
@@ -226,7 +318,20 @@ class PositionPlan:
 def build_position_plan(
     pick: Pick, thesis: ThesisInput, *, target_weight: float, asof: date
 ) -> PositionPlan:
-    """비중 하나와 논지 하나로 그 종목의 사다리·스탑·TP 를 만든다."""
+    """비중 하나와 논지 하나로 그 종목의 사다리·스탑·TP 를 만든다.
+
+    Args:
+        pick: 종목 후보.
+        thesis: 그 테마의 논지.
+        target_weight: 목표 비중 (총자본 대비).
+        asof: 기준일 — 시간 스탑의 시작점.
+
+    Returns:
+        종목 매매계획. `entry_price` 가 없거나 0 이하면 가격 필드는 None 이다.
+
+    Raises:
+        LadderError: 확신도가 `LADDER_C_MIN` 미만일 때.
+    """
     c = thesis.cycle_confidence
     lm = ladder_math(c)
     f = lm.fractions

@@ -86,7 +86,17 @@ NO_NUMBERS = "no_numbers"
 
 @dataclass(frozen=True)
 class EvidenceCheck:
-    """증거 한 건의 실사 결과."""
+    """증거 한 건의 실사 결과.
+
+    Attributes:
+        evidence_id: 논지 안의 증거 번호.
+        status: `verified`·`partial`·`unreachable`·`unsupported`·`no_numbers` 중 하나.
+        url: 증거의 `source_url`.
+        wanted: claim 에서 뽑아 검사한 숫자(claim 표기 그대로).
+        missing: 그중 본문에서 못 찾은 숫자.
+        truncated: `MAX_NUMBERS` 를 넘어 검사하지 않은 숫자 수.
+        note: 판정 사유 메모.
+    """
 
     evidence_id: int
     status: str
@@ -98,9 +108,16 @@ class EvidenceCheck:
 
     @property
     def ok(self) -> bool:
+        """숫자를 전부 찾았는지(`verified`)."""
         return self.status == VERIFIED
 
     def as_dict(self) -> dict[str, Any]:
+        """저장·리포트용 dict.
+
+        Returns:
+            `id`·`status`·`url` 과, 비지 않은 경우에만 `checked_numbers`·`missing_numbers`·
+            `numbers_not_checked`·`note`.
+        """
         d: dict[str, Any] = {"id": self.evidence_id, "status": self.status, "url": self.url}
         if self.wanted:
             d["checked_numbers"] = list(self.wanted)
@@ -115,22 +132,43 @@ class EvidenceCheck:
 
 @dataclass
 class AuditResult:
-    """한 논지의 실사 — **판정을 만든 증거만** 본다."""
+    """한 논지의 실사 — **판정을 만든 증거만** 본다.
+
+    Attributes:
+        checks: 증거별 실사 결과.
+        axis_refs: 축 이름 → 그 축 판정이 인용한 증거 번호.
+    """
 
     checks: tuple[EvidenceCheck, ...] = ()
     axis_refs: Mapping[str, tuple[int, ...]] = field(default_factory=dict)
 
     def by_id(self) -> dict[int, EvidenceCheck]:
+        """증거 번호 → 실사 결과.
+
+        Returns:
+            번호로 찾는 dict. 같은 번호가 둘이면 뒤의 것이 남는다.
+        """
         return {c.evidence_id: c for c in self.checks}
 
     def counts(self) -> dict[str, int]:
+        """상태별 건수.
+
+        Returns:
+            나타난 상태만 담은 `{status: 건수}`.
+        """
         out: dict[str, int] = {}
         for c in self.checks:
             out[c.status] = out.get(c.status, 0) + 1
         return out
 
     def unverified_axes(self) -> list[str]:
-        """근거 중 **확인된 것이 하나도 없는** 축. 그 판정은 확인되지 않은 것 위에 서 있다."""
+        """근거 중 **확인된 것이 하나도 없는** 축. 그 판정은 확인되지 않은 것 위에 서 있다.
+
+        실사한 근거가 하나도 없는 축은 넣지 않는다.
+
+        Returns:
+            축 이름(정렬).
+        """
         by = self.by_id()
         out = []
         for axis, refs in self.axis_refs.items():
@@ -145,6 +183,13 @@ def numbers_in(text: str, *, limit: int = MAX_NUMBERS) -> tuple[tuple[str, ...],
 
     빼는 것: 날짜와 그 조각 · 연도 · 한 자리 수. 전부 "어느 문서에나 있거나, claim 의
     측정값이 아닌" 것들이라 남겨 두면 결과가 잡음으로 덮인다.
+
+    Args:
+        text: claim 본문. `None`·빈 값이면 숫자가 없다.
+        limit: 돌려줄 최대 숫자 수.
+
+    Returns:
+        (처음 나온 순서의 중복 없는 숫자 표기, `limit` 을 넘어 버린 개수).
     """
     seen: list[str] = []
     for m in _NUM.finditer(_DATE_LIKE.sub(" ", text or "")):
@@ -162,12 +207,25 @@ def _norm(s: str) -> str:
 
     **경계가 사라진다.** `4` 를 찾으면 `1,400` 안에서도 걸린다. 그래서 claim 에 적힌 표기를
     그대로 찾을 때만 쓰고, 자리수를 바꿔 만든 후보는 `_has_number` 로 경계까지 본다.
+
+    Args:
+        s: 숫자 표기.
+
+    Returns:
+        쉼표와 공백을 지운 문자열.
     """
     return re.sub(r"[,\s ]", "", s)
 
 
 def _loose(s: str) -> str:
-    """숫자 경계를 남긴 본문 — 자릿점만 지우고 나머지 공백은 하나로 접는다."""
+    """숫자 경계를 남긴 본문 — 자릿점만 지우고 나머지 공백은 하나로 접는다.
+
+    Args:
+        s: 태그를 걷어낸 본문.
+
+    Returns:
+        세 자리 묶음 앞의 쉼표·공백을 지우고 연속 공백을 하나로 접은 본문.
+    """
     s = re.sub(r"(?<=\d)[,\u00a0\s](?=\d\d\d(?!\d))", "", s)
     return re.sub(r"\s+", " ", s)
 
@@ -177,6 +235,13 @@ def _has_number(body: str, token: str) -> bool:
 
     앞뒤에 다른 숫자가 붙으면 아니다 — `4` 는 `1400`·`4.7`·`04` 에서 걸리면 안 된다.
     이것이 있어야 한 자리 후보(`400만` → 원문 `4 million` 의 `4`)를 안전하게 쓸 수 있다.
+
+    Args:
+        body: `_loose` 로 정리한 본문.
+        token: 찾을 숫자 표기.
+
+    Returns:
+        숫자 경계를 지킨 일치가 있으면 `True`.
     """
     pat = r"(?<![\d.,])" + re.escape(token) + r"(?![\d.,]*\d)"
     return re.search(pat, body) is not None
@@ -191,7 +256,14 @@ _EN_SCALE: tuple[float, ...] = (1e3, 1e6, 1e9)
 
 
 def _fmt_num(x: float) -> str:
-    """정수면 정수로, 아니면 꼬리 0 을 뗀다."""
+    """정수면 정수로, 아니면 꼬리 0 을 뗀다.
+
+    Args:
+        x: 값.
+
+    Returns:
+        정수 표기, 또는 소수점 10자리에서 꼬리 0 을 뗀 표기.
+    """
     if abs(x - round(x)) < 1e-9:
         return str(round(x))
     return f"{x:.10f}".rstrip("0").rstrip(".")
@@ -202,6 +274,14 @@ def _alternates(raw: str, unit: str) -> list[str]:
 
     **찾는 쪽만 넓힌다** — claim 이 틀렸는데 맞다고 하지는 않는다. 후보 중 하나라도 본문에
     있으면 그 숫자는 원문에 있는 것으로 본다.
+
+    Args:
+        raw: claim 의 숫자 표기.
+        unit: 숫자 뒤의 한글 수 단위(`만`·`억`·`조`). 그 밖이면 후보가 없다.
+
+    Returns:
+        원 단위와 천·백만·십억 단위로 옮긴 후보(그대로와 소수 한 자리 반올림). 1 미만은
+        뺀다. 단위가 없거나 숫자로 못 읽으면 빈 목록.
     """
     scale = _KO_SCALE.get(unit)
     if scale is None:
@@ -226,6 +306,12 @@ def _plain(raw: str) -> str:
     """꼬리 0 을 뗀 표기 — claim 의 `6.0` 은 원문에 `6 percent` 로 있다 (2026-08-26 실측).
 
     자리수를 바꾸지 않으므로 `_has_number` 의 경계 검사만으로 안전하다.
+
+    Args:
+        raw: claim 의 숫자 표기.
+
+    Returns:
+        쉼표를 지우고 꼬리 0 을 뗀 표기. 숫자로 못 읽으면 `raw` 그대로.
     """
     try:
         return _fmt_num(float(raw.replace(",", "")))
@@ -274,7 +360,14 @@ _WORD_NUM: dict[str, tuple[str, ...]] = {
 
 
 def _word_forms(token: str) -> tuple[str, ...]:
-    """`12` → `("twelve",)`. 표에 없으면 빈 튜플 — 복합 수사(`twenty-one`)는 다루지 않는다."""
+    """`12` → `("twelve",)`. 표에 없으면 빈 튜플 — 복합 수사(`twenty-one`)는 다루지 않는다.
+
+    Args:
+        token: 쉼표 없는 숫자 표기.
+
+    Returns:
+        `_WORD_NUM` 의 영문 낱말 표기.
+    """
     return _WORD_NUM.get(token, ())
 
 
@@ -284,6 +377,13 @@ def _has_word(body: str, word: str) -> bool:
     단어 경계를 강제한다 — `one` 이 `money`·`phone`, `ten` 이 `tenant` 안에서 걸리면
     검사가 꺼진다. `one hundred` 처럼 사이에 공백이 있는 것도 그대로 본다 (`_loose` 가
     본문 공백을 하나로 접어 둔다).
+
+    Args:
+        body: `_loose` 로 정리한 본문.
+        word: 찾을 영문 낱말(공백 포함 가능).
+
+    Returns:
+        대소문자 무시, 영문자 경계를 지킨 일치가 있으면 `True`.
     """
     pat = r"(?<![A-Za-z])" + word.replace(" ", r"\s+") + r"(?![A-Za-z])"
     return re.search(pat, body, re.I) is not None
@@ -316,6 +416,12 @@ def _expanded_units(body: str) -> str:
 
     확장한 값은 공백으로 갈라 뒤에 붙인다 — `_has_number` 의 경계 검사가 그대로 산다.
     자리수를 바꾸지 않고 **적힌 그대로의 값**만 만든다.
+
+    Args:
+        body: `_loose` 로 정리한 본문.
+
+    Returns:
+        편 값(중복 없음)을 공백으로 이은 문자열. 없으면 빈 문자열.
     """
     out: list[str] = []
     for pat in (_ABBREV_UNIT, _WORD_UNIT):
@@ -334,7 +440,15 @@ def _expanded_units(body: str) -> str:
 
 
 def _units_for(text: str, wanted: Sequence[str]) -> dict[str, str]:
-    """숫자 바로 뒤에 붙은 한글 수 단위 (`2,220만` → `{"2,220": "만"}`). 없으면 빈 문자열."""
+    """숫자 바로 뒤에 붙은 한글 수 단위 (`2,220만` → `{"2,220": "만"}`). 없으면 빈 문자열.
+
+    Args:
+        text: claim 본문.
+        wanted: `numbers_in` 이 뽑은 숫자 표기.
+
+    Returns:
+        숫자 표기 → 첫 출현 뒤의 단위(공백 허용). 단위가 없으면 `""`.
+    """
     out: dict[str, str] = {}
     for w in wanted:
         m = re.search(re.escape(w) + r"\s*([만억조])", text or "")
@@ -347,6 +461,14 @@ def _found(loose: str, w: str, unit: str) -> bool:
 
     후보는 세 갈래다: claim 에 적힌 표기 그대로 · 자리수를 옮긴 것(`_alternates`) ·
     영문 낱말(`twelve`). 어느 갈래든 **경계를 본다** — 숫자는 숫자 경계, 낱말은 단어 경계.
+
+    Args:
+        loose: 정리한 본문 + 편 단위 값.
+        w: claim 의 숫자 표기.
+        unit: `w` 뒤의 한글 수 단위. 없으면 `""`.
+
+    Returns:
+        후보 중 하나라도 본문에 있으면 `True`.
     """
     cands = [_norm(w), _plain(w), *_alternates(w, unit)]
     if any(_has_number(loose, c) for c in cands):
@@ -355,7 +477,14 @@ def _found(loose: str, w: str, unit: str) -> bool:
 
 
 def strip_html(raw: str) -> str:
-    """태그를 걷어낸 본문. 외부 의존을 쓰지 않는다 — 숫자만 찾으면 되므로 충분하다."""
+    """태그를 걷어낸 본문. 외부 의존을 쓰지 않는다 — 숫자만 찾으면 되므로 충분하다.
+
+    Args:
+        raw: HTML 원문.
+
+    Returns:
+        script·style·noscript 블록과 태그를 공백으로 바꾸고 HTML 엔티티를 푼 본문.
+    """
     body = re.sub(r"(?is)<(script|style|noscript)[^>]*>.*?</\1>", " ", raw)
     body = re.sub(r"(?s)<[^>]+>", " ", body)
     return html.unescape(body)
@@ -366,6 +495,16 @@ def _early_verdict(eid: int, url: str, wanted: tuple[str, ...], cut: int) -> Evi
 
     `check_one` 과 `fetch_urls` 가 같은 규칙을 봐야 한다 — 규칙이 두 벌이면 미리 받는 목록과
     실제로 받는 목록이 어긋난다.
+
+    Args:
+        eid: 증거 번호.
+        url: 증거 URL.
+        wanted: claim 에서 뽑은 숫자.
+        cut: 잘린 숫자 수.
+
+    Returns:
+        HTTP URL 이 아니거나 이진 형식이면 `unsupported`, 숫자가 없으면 `no_numbers`.
+        그 밖에는 `None`.
     """
     if not url.startswith("http"):
         return EvidenceCheck(
@@ -383,7 +522,14 @@ def _early_verdict(eid: int, url: str, wanted: tuple[str, ...], cut: int) -> Evi
 
 
 def fetch_urls(items: Iterable[Mapping[str, Any]]) -> set[str]:
-    """실제로 받아야 하는 URL 집합 — 중복은 하나다 (같은 KFF 페이지를 두 근거가 인용한다)."""
+    """실제로 받아야 하는 URL 집합 — 중복은 하나다 (같은 KFF 페이지를 두 근거가 인용한다).
+
+    Args:
+        items: 증거 항목(`id`·`source_url`·`claim`).
+
+    Returns:
+        `_early_verdict` 로 판정이 나지 않는 증거의 URL.
+    """
     out: set[str] = set()
     for item in items:
         url = str(item.get("source_url", ""))
@@ -394,7 +540,16 @@ def fetch_urls(items: Iterable[Mapping[str, Any]]) -> set[str]:
 
 
 def check_one(item: Mapping[str, Any], fetch: Callable[[str], str | None]) -> EvidenceCheck:
-    """증거 한 건 — claim 의 숫자가 문서에 있는가."""
+    """증거 한 건 — claim 의 숫자가 문서에 있는가.
+
+    Args:
+        item: 증거 항목(`id`·`source_url`·`claim`).
+        fetch: URL → 본문. 못 읽으면 `None` 을 돌려줘야 한다.
+
+    Returns:
+        실사 결과. 문서를 못 읽으면 `unreachable`, 숫자를 전부 찾으면 `verified`,
+        하나라도 못 찾으면 `partial`.
+    """
     eid = int(item.get("id", -1))
     url = str(item.get("source_url", ""))
     claim = str(item.get("claim", ""))
@@ -429,7 +584,16 @@ def audit_thesis(
     *,
     only_axis_refs: bool = True,
 ) -> AuditResult:
-    """논지 하나를 실사한다. 기본은 **판정을 만든 증거만** — 나머지는 서술 재료다."""
+    """논지 하나를 실사한다. 기본은 **판정을 만든 증거만** — 나머지는 서술 재료다.
+
+    Args:
+        thesis: thesis 문서. `value_trap_axes.<축>.evidence_refs` 와 `evidence` 를 읽는다.
+        fetch: URL → 본문. 못 읽으면 `None`. 문서는 `prefetch` 로 동시에 받는다.
+        only_axis_refs: 거짓이면 모든 증거를 실사한다.
+
+    Returns:
+        증거별 결과와 축별 인용 번호.
+    """
     axes = thesis.get("value_trap_axes") or {}
     axis_refs: dict[str, tuple[int, ...]] = {}
     for name, block in axes.items():
@@ -457,6 +621,13 @@ def prefetch(
 
     실패는 그대로 `None` 으로 남긴다. **여기서 삼켜 빈 문자열로 만들지 않는다** — 그러면
     "본문에 그 숫자가 없다" 와 "문서를 못 읽었다" 가 같아진다 (`CLAUDE.md` §2).
+
+    Args:
+        items: 증거 항목.
+        fetch: URL → 본문. 못 읽으면 `None`.
+
+    Returns:
+        받아야 할 URL → 본문(또는 `None`). 받을 것이 없으면 빈 dict.
     """
     urls = sorted(fetch_urls(items))
     if not urls:
@@ -497,6 +668,15 @@ def http_fetch(url: str, *, timeout_s: int = FETCH_TIMEOUT_S) -> str | None:
 
     빈 문자열을 돌려주면 "본문에 그 숫자가 없다" 와 "문서를 못 읽었다" 가 같아진다.
     전자는 증거가 틀렸다는 뜻이고 후자는 아무 말도 못 한 것이다 (`CLAUDE.md` §2).
+
+    `RETRY_STATUSES` 와 네트워크 예외는 `RETRY_ATTEMPTS` 번까지 점점 길게 쉬며 다시 시도한다.
+
+    Args:
+        url: 받을 URL. 리다이렉트를 따라간다.
+        timeout_s: 요청 한 번의 제한 시간(초).
+
+    Returns:
+        HTTP 200 본문 앞 `MAX_BYTES` 글자. 실패하면 `None`.
     """
     import time
 
@@ -526,7 +706,16 @@ def http_fetch(url: str, *, timeout_s: int = FETCH_TIMEOUT_S) -> str | None:
 
 
 def render_audit(theme: str, res: AuditResult) -> str:
-    """사람이 읽는 실사 보고. **먼저 무엇을 열어야 하는지**가 위에 온다."""
+    """사람이 읽는 실사 보고. **먼저 무엇을 열어야 하는지**가 위에 온다.
+
+    Args:
+        theme: 테마 id.
+        res: 실사 결과.
+
+    Returns:
+        `partial`(못 찾은 숫자가 많은 순) → 읽지 못한 문서 → 확인된 근거가 없는 축 →
+        검사의 한계 순서의 텍스트.
+    """
     counts = res.counts()
     n = len(res.checks)
     lines = [

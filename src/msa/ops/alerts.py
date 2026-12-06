@@ -89,6 +89,14 @@ def assert_wording_ok(text: str, *, passthrough: Sequence[str] = ()) -> None:
     "업계 추천 관행" 같은 서술로 `추천` 을 담고 있다고 해서 알림 전체가 죽으면, 검사는
     사실 전달을 막는 쪽으로 일한다. 원문은 그대로 싣되 검사 대상에서만 제외한다 —
     조용히 지우지 않는다 (`CLAUDE.md` §2).
+
+    Args:
+        text: 검사할 알림 문구.
+        passthrough: 검사 전에 `text` 에서 공백으로 바꿔 뺄 원문 조각들. 빈 조각은 무시한다.
+
+    Raises:
+        WordingViolation: 남은 문구가 `FORBIDDEN_WORDING` 의 패턴 하나라도 맞을 때
+            (대소문자 무시).
     """
     scanned = text
     for s in passthrough:
@@ -101,6 +109,17 @@ def assert_wording_ok(text: str, *, passthrough: Sequence[str] = ()) -> None:
 
 @dataclass
 class Alert:
+    """알림 한 건 — 측정값(`facts`)과 그것으로 만든 문구(`text`).
+
+    Attributes:
+        kind: 알림 종류.
+        date: 알림 기준일.
+        theme: 테마 키.
+        ticker: 종목 티커. 테마 단위 알림이면 None.
+        facts: 종류별 템플릿이 읽는 측정값.
+        text: 배달할 문구. 비어 있으면 `deliver` 가 `format_alert` 로 채운다.
+    """
+
     kind: AlertKind
     date: date
     theme: str
@@ -109,6 +128,11 @@ class Alert:
     text: str = ""  # format_alert 가 채운다
 
     def to_json(self) -> AlertJson:
+        """`alerts.json` 에 쓸 dict.
+
+        Returns:
+            필드 dict. `kind` 는 문자열, `date` 는 ISO 문자열로 바꾼다.
+        """
         # `asdict` 는 `facts` 를 깊은 복사한다(안의 데이터클래스는 dict 로) — 그 동작을 지킨다.
         facts: dict[str, Any] = asdict(self)["facts"]
         return {
@@ -126,6 +150,15 @@ def agent_prose(a: Alert) -> list[str]:
 
     기계가 쓴 템플릿과 통과시킨 원문을 가르는 유일한 지점이다. 여기 없는 것은 전부
     코드가 쓴 문구로 취급하고 `FORBIDDEN_WORDING` 을 그대로 들이댄다.
+
+    일간 다이제스트는 테마별 `thesis`·`invalidation`, 무효화 발동은 `observable`·`detail` 을
+    원문으로 본다. 다른 종류는 원문이 없다.
+
+    Args:
+        a: 알림.
+
+    Returns:
+        비어 있지 않은 원문 조각 목록.
     """
     f = a.facts
     out: list[str] = []
@@ -138,11 +171,33 @@ def agent_prose(a: Alert) -> list[str]:
 
 
 def _esc(s: str) -> str:
+    """텔레그램 HTML 파스 모드용으로 `&`·`<`·`>` 를 이스케이프한다.
+
+    Args:
+        s: 원문.
+
+    Returns:
+        이스케이프한 문자열.
+    """
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def format_alert(a: Alert) -> str:
-    """사실만. 종류별 템플릿은 측정값의 나열이다 — 동사가 없다."""
+    """사실만. 종류별 템플릿은 측정값의 나열이다 — 동사가 없다.
+
+    문구 끝에 `FOOTER` 를 붙이고, 돌려주기 전에 `assert_wording_ok` 로 검사한다
+    (`agent_prose` 의 원문은 검사에서 뺀다).
+
+    Args:
+        a: 알림. `facts` 에서 종류별 키를 읽는다 (없는 키는 `None` 으로 찍힌다).
+
+    Returns:
+        머리줄 · 본문 · 꼬리말로 된 알림 문구.
+
+    Raises:
+        WordingViolation: 만든 문구에 권유 표현이 걸릴 때.
+        ValueError: 알 수 없는 `kind` 일 때 (enum 이 막으므로 도달하지 않는다).
+    """
     f = a.facts
     who = f"{a.ticker} ({a.theme})" if a.ticker else a.theme
     if a.kind is AlertKind.INVALIDATION_FIRED:
@@ -283,11 +338,31 @@ def format_alert(a: Alert) -> str:
 class SyncNotifier(Protocol):
     """`deliver` 가 요구하는 배달 채널의 모양 — 한 묶음을 차례로 보내고 건별 성공 여부."""
 
-    def send_many_sync(self, chat_id: str, texts: Sequence[str]) -> list[bool]: ...
+    def send_many_sync(self, chat_id: str, texts: Sequence[str]) -> list[bool]:
+        """`texts` 를 차례로 보내고 건별 성공 여부를 같은 순서로 돌려준다.
+
+        Args:
+            chat_id: 받을 채팅 ID.
+            texts: 보낼 문구들.
+
+        Returns:
+            `texts` 와 같은 길이의 성공 여부 목록.
+        """
+        ...
 
 
 @dataclass(frozen=True)
 class DeliveryResult:
+    """`deliver` 의 결과.
+
+    Attributes:
+        json_path: 쓴 `alerts.json` 경로.
+        status: 배달 상태 (`sent`·`partial`·`failed`·`not_configured`·`suppressed`·
+            `nothing_to_send` 등).
+        sent: 전송에 성공한 건수.
+        failed: 전송에 실패한 건수.
+    """
+
     json_path: Path
     status: DeliveryStatus  # `msa.status.DeliveryStatus` — 문자열 비교(`== "sent"`)가 그대로 된다
     sent: int
@@ -308,6 +383,24 @@ def deliver(
     `send=False` 면 **어떤 채널로도 보내지 않는다** (`--no-send` · `--send` 없는 실행). 설정이
     있었는지 없었는지와 무관하므로 `not_configured` 가 아니라 `suppressed` 로 보고한다 — 안 보낸
     이유를 뭉개지 않는다 (`CLAUDE.md` §2). 파일(`alerts.json`)은 어느 경우든 쓴다.
+
+    `text` 가 빈 알림은 `format_alert` 로 채운다 (`alerts` 의 항목을 제자리에서 바꾼다).
+    텔레그램으로는 HTML 이스케이프한 문구를 보낸다.
+
+    Args:
+        alerts: 배달할 알림들.
+        out_dir: `alerts.json` 을 쓸 디렉터리. 없으면 만든다.
+        cfg: 텔레그램 설정. None 이고 `use_env` 면 환경변수에서 읽는다.
+        use_env: `cfg` 가 None 일 때 환경변수를 볼지.
+        notifier: 배달 채널. None 이면 `TelegramNotifier` 를 만든다 (테스트용 주입 지점).
+        send: False 면 어떤 채널로도 보내지 않는다.
+
+    Returns:
+        파일 경로 · 배달 상태 · 성공/실패 건수.
+
+    Raises:
+        WordingViolation: 어떤 알림 문구에 권유 표현이 걸릴 때. `text` 가 빈 알림에서 걸리면
+            `alerts.json` 을 쓰기 전에, 미리 채워진 문구에서 걸리면 쓴 뒤에 나간다.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     for a in alerts:

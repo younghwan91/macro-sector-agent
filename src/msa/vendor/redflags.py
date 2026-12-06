@@ -56,7 +56,16 @@ STREAK_YEARS = 3
 
 @dataclass(frozen=True)
 class AnnualRow:
-    """연간(직전 12개월) 단위 입력. `None` 은 "없음" 이며 0 으로 채우지 않는다 (원본 규약)."""
+    """연간(직전 12개월) 단위 입력. `None` 은 "없음" 이며 0 으로 채우지 않는다 (원본 규약).
+
+    Attributes:
+        year: 연도 라벨 (TTM 종료 `calendardate` 의 연도).
+        total_equity: 자기자본 (TTM 종료 분기의 스냅샷, SF1 `equity`).
+        operating_income: 영업이익 TTM (SF1 `opinc`).
+        net_income: 당기순이익 TTM (SF1 `netinc`).
+        operating_cash_flow: 영업활동현금흐름 TTM (SF1 `ncfo`).
+        interest_expense: 이자비용 TTM (SF1 `intexp`).
+    """
 
     year: int
     total_equity: float | None = None
@@ -68,6 +77,14 @@ class AnnualRow:
 
 @dataclass(frozen=True)
 class RedFlag:
+    """관측된 위험 신호 하나.
+
+    Attributes:
+        key: 플래그 키 (`COMPUTABLE` 의 값 중 하나).
+        label: 사람이 읽는 짧은 이름.
+        detail: 관측된 사실. 해석이나 권유를 담지 않는다.
+    """
+
     key: str
     label: str
     #: 관측된 사실. 해석이나 권유를 담지 않는다.
@@ -79,6 +96,15 @@ def detect_red_flags(history: list[AnnualRow], *, financial: bool = False) -> li
 
     `financial=True` 면 이자보상배율 기반 판정을 적용하지 않는다 — 이자비용이 차입 원가가
     아니라 영업의 원가여서 1 미만이 정상이다.
+
+    입력 순서와 무관하게 `year` 로 정렬한 뒤 마지막 해를 최신으로 본다.
+
+    Args:
+        history: 연간 재무 행 목록. 비면 빈 리스트를 돌려준다.
+        financial: 금융업이면 True — 이자보상배율 연속 미달(`zombie_streak`) 판정을 건너뛴다.
+
+    Returns:
+        걸린 플래그 목록. `COMPUTABLE` 에 선언한 순서로 정렬돼 있다.
     """
     if not history:
         return []
@@ -142,6 +168,16 @@ def detect_red_flags(history: list[AnnualRow], *, financial: bool = False) -> li
 
 
 def _trailing_loss_streak(ordered: list[AnnualRow]) -> int:
+    """최신 해부터 거꾸로 세어 영업이익이 연속 음수인 햇수.
+
+    영업이익이 `None` 이거나 0 이상인 해에서 멈춘다.
+
+    Args:
+        ordered: 연도 오름차순 재무 행.
+
+    Returns:
+        끝에서부터 연속된 영업손실 햇수. 최신 해가 손실이 아니면 0.
+    """
     streak = 0
     for fin in reversed(ordered):
         if fin.operating_income is not None and fin.operating_income < 0:
@@ -152,6 +188,17 @@ def _trailing_loss_streak(ordered: list[AnnualRow]) -> int:
 
 
 def _trailing_zombie_streak(ordered: list[AnnualRow]) -> int:
+    """최신 해부터 거꾸로 세어 이자보상배율(영업이익/이자비용)이 1 미만인 햇수.
+
+    영업이익이나 이자비용이 `None` 이거나 이자비용이 0 인 해, 또는 배율이 1 이상인 해에서
+    멈춘다.
+
+    Args:
+        ordered: 연도 오름차순 재무 행.
+
+    Returns:
+        끝에서부터 연속된 이자보상배율 1 미만 햇수.
+    """
     streak = 0
     for fin in reversed(ordered):
         op, interest = fin.operating_income, fin.interest_expense

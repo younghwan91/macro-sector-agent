@@ -71,6 +71,12 @@ def anthropic_key_present(environ: Mapping[str, str] | None = None) -> bool:
 
     공백을 걷지 않는다 — SDK 가 값을 그대로 읽으므로, 기존 `cli research` 경고·`doctor` 의
     판정(빈 문자열만 없음)과 같게 둔다.
+
+    Args:
+        environ: 읽을 매핑. None 이면 `os.environ`.
+
+    Returns:
+        두 이름 중 하나라도 빈 문자열이 아닌 값이 있으면 True.
     """
     env: Mapping[str, str] = os.environ if environ is None else environ
     return any(env.get(k) for k in ANTHROPIC_KEY_ENVS)
@@ -78,7 +84,18 @@ def anthropic_key_present(environ: Mapping[str, str] | None = None) -> bool:
 
 @dataclass(frozen=True)
 class Settings:
-    """한 시점의 환경 스냅샷. 오래 들고 있지 말고 필요할 때 `load_settings()` 로 다시 읽는다."""
+    """한 시점의 환경 스냅샷. 오래 들고 있지 말고 필요할 때 `load_settings()` 로 다시 읽는다.
+
+    Attributes:
+        paths: `MSA_DUCKDB`·`MSA_SHARADAR_RAW`·`MSA_STATE` 를 반영한 경로 묶음.
+        fred_api_key: FRED 키. 없으면 None. repr 에 나오지 않는다.
+        anthropic_key_present: Anthropic 키(둘 중 하나)가 있는지. 값은 담지 않는다.
+        l3_model_top: `MSA_L3_MODEL_TOP` 덮어쓰기. 없으면 None.
+        l3_model_standard: `MSA_L3_MODEL_STANDARD` 덮어쓰기. 없으면 None.
+        telegram_token: 텔레그램 봇 토큰. 없으면 None. repr 에 나오지 않는다.
+        telegram_chat_id: 텔레그램 채팅 ID. 없으면 None.
+        sec_user_agent: SEC User-Agent(연락처). 없으면 None. repr 에 나오지 않는다.
+    """
 
     paths: Paths
     fred_api_key: str | None = field(repr=False)
@@ -91,7 +108,14 @@ class Settings:
 
 
 def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
-    """환경변수를 **지금** 읽어 `Settings` 를 만든다. `environ` 을 주면 그 매핑만 본다."""
+    """환경변수를 **지금** 읽어 `Settings` 를 만든다. `environ` 을 주면 그 매핑만 본다.
+
+    Args:
+        environ: 읽을 매핑. None 이면 `os.environ`.
+
+    Returns:
+        호출 시점의 환경을 담은 `Settings`. 비었거나 공백뿐인 값은 None 이다.
+    """
     env: Mapping[str, str] = os.environ if environ is None else environ
     return Settings(
         paths=paths(environ=env),

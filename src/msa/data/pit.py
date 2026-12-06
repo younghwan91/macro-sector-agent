@@ -35,6 +35,12 @@ class TtmField(NamedTuple):
 
     `col` 은 `count()` 대상(결측 판정), `expr` 은 `sum()` 대상(`abs(capex)` 처럼 변환이 붙는다),
     `out`/`n` 은 결과 컬럼 이름이다 — L1 이 쓰는 이름(`da_ttm`·`n_rev4`)을 그대로 둔다.
+
+    Attributes:
+        col: `count()` 로 4분기 결측을 판정할 원천 열 이름.
+        expr: `sum()` 에 넣을 SQL 식 (예: `abs(capex)`).
+        out: TTM 합 결과 열 이름 (예: `revenue_ttm`).
+        n: 4분기 창 안의 비결측 개수 결과 열 이름 (예: `n_rev4`).
     """
 
     col: str
@@ -72,6 +78,14 @@ def first_reported_quarterly_sql(
 
     `select_list` 는 `f.` 접두어가 붙은 컬럼 목록(`"f.ticker, f.calendardate, f.datekey, …"`),
     `where_extra` 는 `" and f.datekey <= '…'"` 처럼 `and` 로 시작하는 추가 조건이다.
+
+    Args:
+        select_list: `q0` 에서 고를 컬럼 목록 SQL 조각 (`f.` 접두어).
+        from_clause: `from` 뒤에 올 테이블과 별칭. 기본은 `fundamentals f`.
+        where_extra: ARQ·결측 키 제외 조건 뒤에 그대로 붙는 추가 조건. 비면 붙이지 않는다.
+
+    Returns:
+        `q0 as (…), q as (…)` 형태의 CTE 두 개 SQL 텍스트 (`with` 키워드는 없다).
     """
     return f"""q0 as (
     select {select_list},
@@ -87,6 +101,13 @@ def ttm_window_sql(fields: Sequence[TtmField] = L1_TTM_FIELDS) -> str:
 
     `w4` 는 호출자가 `window w4 as (partition by ticker order by calendardate rows between
     3 preceding and current row)` 로 선언한다.
+
+    Args:
+        fields: 합·개수 열을 만들 TTM 항목. 기본은 L1 의 8개 항목.
+
+    Returns:
+        항목마다 `sum(expr) over w4 as out, count(col) over w4 as n` 한 줄을 쉼표·줄바꿈으로
+        이은 SQL 텍스트. `fields` 가 비면 빈 문자열.
     """
     return ",\n".join(
         f"        sum({f.expr}) over w4 as {f.out}, count({f.col}) over w4 as {f.n}" for f in fields
@@ -94,7 +115,15 @@ def ttm_window_sql(fields: Sequence[TtmField] = L1_TTM_FIELDS) -> str:
 
 
 def ttm_valid_case_sql(field: TtmField, span_days: int) -> str:
-    """한 항목의 유효성 조건 — 4분기 전부 있고 4번째가 `span_days` 이내."""
+    """한 항목의 유효성 조건 — 4분기 전부 있고 4번째가 `span_days` 이내.
+
+    Args:
+        field: 대상 TTM 항목.
+        span_days: `cd_3back` 이 현재 `calendardate` 로부터 허용되는 최대 일수.
+
+    Returns:
+        조건을 만족하면 `field.out` 값, 아니면 NULL 인 `case … end as <out>` SQL 조각.
+    """
     return (
         f"case when {field.n} = 4 and cd_3back >= calendardate - interval {span_days} day\n"
         f"             then {field.out} end as {field.out}"
@@ -102,7 +131,15 @@ def ttm_valid_case_sql(field: TtmField, span_days: int) -> str:
 
 
 def ttm_valid_replace_sql(fields: Sequence[TtmField], span_days: int) -> str:
-    """`select * replace (<여기>) from ttm` 의 괄호 안 — 항목별 유효성 case 목록."""
+    """`select * replace (<여기>) from ttm` 의 괄호 안 — 항목별 유효성 case 목록.
+
+    Args:
+        fields: 유효성 조건을 걸 TTM 항목.
+        span_days: `ttm_valid_case_sql` 에 그대로 넘기는 허용 일수.
+
+    Returns:
+        항목별 `case` 조각을 쉼표·줄바꿈으로 이은 SQL 텍스트. `fields` 가 비면 빈 문자열.
+    """
     return ",\n        ".join(ttm_valid_case_sql(f, span_days) for f in fields)
 
 
@@ -114,6 +151,19 @@ def pit_quarterly(fund: pd.DataFrame, asof: pd.Timestamp | str | None) -> pd.Dat
 
     입력 열: ticker, calendardate, datekey, [dimension], + 재무 필드. 순수 함수.
     `asof=None` 이면 `datekey` 상한을 두지 않는다 (백테스트용 전체 이력 — 최초 보고분 규칙만 적용).
+
+    Args:
+        fund: 분기 재무 원천 표. `dimension` 열이 있으면 ARQ 행만 남긴다.
+        asof: 기준일. 이 날짜 이후에 보고된(`datekey > asof`) 행은 버린다.
+            `None` 이면 상한 없음.
+
+    Returns:
+        `calendardate`·`datekey` 를 datetime 으로 바꾸고 키 결측 행을 뺀 뒤, 같은
+        `(ticker, calendardate)` 의 가장 이른 `datekey` 행만 남긴 표.
+        인덱스는 0부터 다시 매긴다.
+
+    Raises:
+        KeyError: `ticker`·`calendardate`·`datekey` 중 빠진 열이 있을 때.
     """
     need = {"ticker", "calendardate", "datekey"}
     if missing := need - set(fund.columns):
@@ -137,6 +187,14 @@ def add_ttm(q: pd.DataFrame, fields: Sequence[str], *, span_days: int) -> pd.Dat
     4개 분기 전부 있고(`count == 4`) 4번째가 `span_days` 이내일 때만 값, 아니면 NaN.
     `fields` 중 표에 없는 열은 전부 NaN 인 `<field>_ttm` 으로 남긴다 — 열 자체를 빼면 하류가
     KeyError 대신 조용히 건너뛴다.
+
+    Args:
+        q: `pit_quarterly` 출력처럼 ticker·calendardate 오름차순으로 정렬된 분기 표.
+        fields: TTM 을 만들 재무 열 이름.
+        span_days: 4번째 분기(`calendardate` 3칸 전)가 현재 분기로부터 허용되는 최대 일수.
+
+    Returns:
+        `q` 의 복사본에 `<field>_ttm` 열을 더한 표. 원본 `q` 는 바꾸지 않는다.
     """
     out = q.copy()
     g = out.groupby("ticker", sort=False)
@@ -155,7 +213,17 @@ def add_ttm(q: pd.DataFrame, fields: Sequence[str], *, span_days: int) -> pd.Dat
 def latest_fresh_rows(
     qt: pd.DataFrame, asof: pd.Timestamp | str, *, stale_months: int
 ) -> pd.DataFrame:
-    """ticker 별 최신 분기 중 `calendardate ≥ asof − stale_months` 인 것. index ticker."""
+    """ticker 별 최신 분기 중 `calendardate ≥ asof − stale_months` 인 것. index ticker.
+
+    Args:
+        qt: ticker 안에서 `calendardate` 오름차순으로 정렬된 분기 표
+            (마지막 행을 최신으로 본다).
+        asof: 기준일.
+        stale_months: 이 개월 수보다 오래된 최신 분기를 가진 ticker 는 결과에서 뺀다.
+
+    Returns:
+        신선한 ticker 마다 최신 분기 한 행, `ticker` 인덱스. 오래된 ticker 는 빠진다.
+    """
     last = qt.groupby("ticker", sort=False).tail(1).set_index("ticker")
     fresh = last["calendardate"] >= pd.Timestamp(asof) - pd.DateOffset(months=stale_months)
     return last.loc[fresh]

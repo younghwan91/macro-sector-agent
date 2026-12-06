@@ -108,6 +108,15 @@ _TP_PRICE_COLS: tuple[str, ...] = ("tp_p50_price", "tp_p75_price")
 
 
 def _check_tp_above_entry(floats: Mapping[str, float | None], *, where: str) -> None:
+    """익절가(TP1·TP2 가격)가 진입가 이하면 거부한다. 진입가가 없거나 0 이하면 보지 않는다.
+
+    Args:
+        floats: 한 행의 실수 열 (`entry_price`·`tp_p50_price`·`tp_p75_price`).
+        where: 오류 문구의 위치 (`파일:행`).
+
+    Raises:
+        InputError: 익절가가 진입가 이하일 때.
+    """
     entry = floats.get("entry_price")
     if entry is None or entry <= 0:
         return
@@ -129,7 +138,23 @@ class InputError(RefusedInput, ValueError):
 
 @dataclass(frozen=True)
 class Pick:
-    """L4 가 넘기는 종목 후보 하나. `picks.csv` 의 한 행."""
+    """L4 가 넘기는 종목 후보 하나. `picks.csv` 의 한 행.
+
+    Attributes:
+        theme: 테마 id.
+        ticker: 티커 (대문자).
+        role: 행 역할 (`PICK_ROLES`).
+        entry_price: 계획 기준가 (달러). 없으면 None.
+        adv20_usd: 20일 평균 달러 거래대금. 없으면 None.
+        rank_score: L4 종합 점수 — 표기용.
+        idio_vol_ann: 종목 고유 연 변동성.
+        min_weight: 하한 비중 [0,1].
+        split_first_leg: 1단을 25%+25% 로 나누는가.
+        tp_p50_price: 밸류 P50 회복가 (TP1).
+        tp_p75_price: 밸류 P75 회복가 (TP2).
+        prev_cycle_peak_price: 직전 사이클 고점가.
+        notes: 표기용 메모.
+    """
 
     theme: str
     ticker: str
@@ -166,7 +191,19 @@ class Pick:
 
 
 def _opt_float(raw: str | None, *, field_name: str, where: str) -> float | None:
-    """빈 값·NA 토큰은 None, 숫자가 아니면 예외 (`msa.coerce` 는 "모르면 None" — 여기서 거른다)."""
+    """빈 값·NA 토큰은 None, 숫자가 아니면 예외 (`msa.coerce` 는 "모르면 None" — 여기서 거른다).
+
+    Args:
+        raw: CSV 셀 문자열.
+        field_name: 오류 문구에 쓸 열 이름.
+        where: 오류 문구의 위치 (`파일:행`).
+
+    Returns:
+        실수 값, 비었으면 None.
+
+    Raises:
+        InputError: 값이 있는데 숫자가 아닐 때.
+    """
     if coerce.opt_str(raw) is None or str(raw).strip().lower() in coerce.NA_TOKENS:
         return None
     v = coerce.opt_float(raw)
@@ -176,7 +213,19 @@ def _opt_float(raw: str | None, *, field_name: str, where: str) -> float | None:
 
 
 def _opt_bool(raw: str | None, *, field_name: str, where: str) -> bool:
-    """빈 값은 False, true/false 꼴이 아니면 예외."""
+    """빈 값은 False, true/false 꼴이 아니면 예외.
+
+    Args:
+        raw: CSV 셀 문자열. None 이면 False.
+        field_name: 오류 문구에 쓸 열 이름.
+        where: 오류 문구의 위치 (`파일:행`).
+
+    Returns:
+        불리언 값. 빈 문자열은 False.
+
+    Raises:
+        InputError: true/false 꼴이 아닐 때.
+    """
     v = coerce.opt_bool(raw)
     if v is None:
         if raw is None:
@@ -186,7 +235,21 @@ def _opt_bool(raw: str | None, *, field_name: str, where: str) -> bool:
 
 
 def load_picks(path: Path | str) -> list[Pick]:
-    """`picks.csv` 를 읽고 계약을 검증한다. 중복 티커·모르는 role 은 예외."""
+    """`picks.csv` 를 읽고 계약을 검증한다. 중복 티커·모르는 role 은 예외.
+
+    티커는 대문자, role 은 소문자로 맞춘다.
+
+    Args:
+        path: `picks.csv` 경로.
+
+    Returns:
+        파일 순서의 후보 목록.
+
+    Raises:
+        InputError: 파일이 없거나, 필수 열이 없거나 계약 밖의 열이 있거나, theme·ticker 가
+            비었거나, role 이 허용값 밖이거나, 티커가 중복되거나, `min_weight` 가 [0,1] 밖이거나,
+            숫자·불리언 열이 틀렸거나, 익절가가 진입가 이하거나, 후보가 0개일 때.
+    """
     p = Path(path)
     if not p.exists():
         raise InputError(f"picks 파일이 없다: {p}")
@@ -241,7 +304,20 @@ def load_picks(path: Path | str) -> list[Pick]:
 
 @dataclass(frozen=True)
 class ThesisInput:
-    """L5 가 논지 객체에서 쓰는 부분. 전문은 저널에 있다 (`docs/09` §2)."""
+    """L5 가 논지 객체에서 쓰는 부분. 전문은 저널에 있다 (`docs/09` §2).
+
+    Attributes:
+        theme: 테마 id.
+        cycle_confidence: 사이클 확신도 [0,1].
+        confidence_source: 확신도 산출 주체 (`human`·`referee`).
+        horizon_months: 지평 `(lo, hi)` 개월.
+        invalidations: 무효화 조건 — 조치 라벨을 앞에 붙인 문장.
+        triggers: 트리거 관측 문장.
+        portfolio_eligible: 편입 가능 여부. 게이트가 `contested`·`rejected` 면 False.
+        gate_status: `gate_result.status`.
+        axis1_available: 축 1 데이터가 있었는가. 기록이 없으면 None.
+        source_path: 읽은 파일 경로 (또는 호출자가 준 위치).
+    """
 
     theme: str
     cycle_confidence: float
@@ -272,6 +348,19 @@ def _observables(
 
     조치가 빠지면 `freeze_ladder`(물타기만 중단)와 `exit`(전량 청산)이 같은 줄로 보인다.
     계획서를 그대로 집행하면 보유해야 할 것을 파는 일이 생긴다.
+
+    Args:
+        raw: `invalidations`·`triggers` 목록. 항목은 dict(`observable`·`source`·`action`)
+            또는 문자열.
+        field_name: 오류 문구에 쓸 필드 이름.
+        where: 오류 문구의 위치.
+        with_action: True 면 `[조치] ` 를 앞에 붙인다.
+
+    Returns:
+        관측 조건 문자열 튜플. `raw` 가 None 이면 빈 튜플.
+
+    Raises:
+        InputError: 목록이 아니거나 dict 항목에 `observable` 이 없을 때.
     """
     if raw is None:
         return ()
@@ -297,7 +386,20 @@ def _observables(
 
 
 def parse_thesis(raw: Mapping[str, Any], *, where: str = "<thesis>") -> ThesisInput:
-    """thesis 객체(dict)에서 L5 가 쓰는 필드를 꺼내고 검증한다."""
+    """thesis 객체(dict)에서 L5 가 쓰는 필드를 꺼내고 검증한다.
+
+    Args:
+        raw: thesis dict. `theme_id`(또는 `theme`) 가 테마 id.
+        where: 오류 문구의 위치이자 `source_path`.
+
+    Returns:
+        L5 용 논지 입력.
+
+    Raises:
+        InputError: 테마 id 가 없거나, `cycle_confidence` 가 [0,1] 숫자가 아니거나,
+            `cycle_confidence_source` 가 허용값 밖이거나, `invalidations` 가 비었거나,
+            `horizon_months` 가 `[lo, hi]` (0 < lo ≤ hi) 정수가 아닐 때.
+    """
     theme = raw.get("theme_id") or raw.get("theme")
     if not theme or not isinstance(theme, str):
         raise InputError(f"{where}: theme_id 가 없다")
@@ -362,7 +464,18 @@ def parse_thesis(raw: Mapping[str, Any], *, where: str = "<thesis>") -> ThesisIn
 
 
 def load_theses(dir_path: Path | str) -> dict[str, ThesisInput]:
-    """`theses/*.yaml` 전부를 읽는다. 같은 테마가 둘이면 예외."""
+    """`theses/*.yaml` 전부를 읽는다. 같은 테마가 둘이면 예외.
+
+    Args:
+        dir_path: `theses/` 디렉터리 (`*.yaml`·`*.yml`).
+
+    Returns:
+        테마 id → 논지 입력.
+
+    Raises:
+        InputError: 디렉터리가 없거나, 파일이 0개거나, 최상위가 매핑이 아니거나, 논지가
+            계약을 어기거나, 같은 테마가 둘일 때.
+    """
     d = Path(dir_path)
     if not d.is_dir():
         raise InputError(f"theses 디렉터리가 없다: {d}")
@@ -389,6 +502,14 @@ def load_theses(dir_path: Path | str) -> dict[str, ThesisInput]:
 
 @dataclass(frozen=True)
 class CaseSource:
+    """케이스 스터디의 출처 하나.
+
+    Attributes:
+        url: 출처 URL.
+        title: 제목.
+        date: 날짜 문자열.
+    """
+
     url: str
     title: str = ""
     date: str = ""
@@ -396,7 +517,21 @@ class CaseSource:
 
 @dataclass(frozen=True)
 class Case:
-    """케이스 스터디 한 건 (`docs/04` §5). `L_i` 의 사망 사례 낙폭이 여기서 나온다."""
+    """케이스 스터디 한 건 (`docs/04` §5). `L_i` 의 사망 사례 낙폭이 여기서 나온다.
+
+    Attributes:
+        id: 케이스 id.
+        name_ko: 한국어 이름.
+        type: `cycle` 또는 `death`.
+        theme_ids: 적용 테마 id.
+        clusters: 적용 상관 군집.
+        drawdown_peak_to_trough: 고점→저점 낙폭 (양수 비율). 모르면 None.
+        peak_date: 고점 시기 (`YYYY-MM` 또는 `YYYY-MM-DD`).
+        trough_date: 저점 시기.
+        verified: 사람이 검증했는가.
+        sources: 출처.
+        notes: 메모.
+    """
 
     id: str
     name_ko: str
@@ -416,6 +551,13 @@ class Case:
         return self.unusable_reason() is None
 
     def unusable_reason(self) -> str | None:
+        """`L_i` 에 쓸 수 없는 이유. 쓸 수 있으면 None.
+
+        사망 사례인지 · 낙폭이 있는지 · 출처가 있는지 · 검증됐는지 순서로 본다.
+
+        Returns:
+            첫 번째로 걸린 사유 문자열, 또는 None.
+        """
         if self.type != "death":
             return f"{self.id}: type={self.type} (사망 사례만 L_i 에 쓴다)"
         if self.drawdown_peak_to_trough is None:
@@ -427,6 +569,15 @@ class Case:
         return None
 
     def matches(self, theme_id: str, cluster: str | None) -> bool:
+        """이 사례가 테마에 적용되는가 — `theme_ids` 에 있거나 `clusters` 에 군집이 있으면.
+
+        Args:
+            theme_id: 테마 id.
+            cluster: 테마의 `correlation_cluster`. None 이면 군집으로 넓히지 않는다.
+
+        Returns:
+            적용되면 True.
+        """
         if theme_id in self.theme_ids:
             return True
         return cluster is not None and cluster in self.clusters
@@ -434,18 +585,49 @@ class Case:
 
 @dataclass(frozen=True)
 class CaseTable:
+    """케이스 스터디 표 전체.
+
+    Attributes:
+        cases: 케이스들 (파일 순서).
+        path: 읽은 파일 경로. 경로를 안 받았으면 빈 문자열.
+        exists: 파일이 있었는가. False 면 `L_i` 를 만들 수 없다는 사실을 진단에 찍는다.
+    """
+
     cases: tuple[Case, ...]
     path: str
     exists: bool = True
 
     def __len__(self) -> int:
+        """케이스 수."""
         return len(self.cases)
 
     def for_theme(self, theme_id: str, cluster: str | None) -> list[Case]:
+        """테마에 적용되는 케이스 (`Case.matches`).
+
+        Args:
+            theme_id: 테마 id.
+            cluster: 테마의 `correlation_cluster`.
+
+        Returns:
+            적용되는 케이스 목록 (사용 가능 여부와 무관).
+        """
         return [c for c in self.cases if c.matches(theme_id, cluster)]
 
 
 def _parse_case(raw: Mapping[str, Any], where: str) -> Case:
+    """`cases.yaml` 의 행 하나를 검증해 `Case` 로 만든다.
+
+    Args:
+        raw: 케이스 행 매핑.
+        where: 오류 문구의 위치 (파일 경로).
+
+    Returns:
+        검증한 케이스.
+
+    Raises:
+        InputError: id 가 없거나, type 이 허용값 밖이거나, 낙폭이 (0,1] 숫자·null 이 아니거나,
+            sources 가 목록이 아니거나 url 이 없거나, verified 인데 출처가 없을 때.
+    """
     cid = raw.get("id")
     if not cid or not isinstance(cid, str):
         raise InputError(f"{where}: id 없는 케이스 행: {raw!r}")
@@ -496,7 +678,17 @@ def _parse_case(raw: Mapping[str, Any], where: str) -> Case:
 
 def load_cases(path: Path | str | None) -> CaseTable:
     """`cases.yaml` 을 읽는다. **파일이 없으면 빈 표**를 돌려주되 `exists=False` 로 표시한다 —
-    그 사실은 진단·계획서에 찍힌다 (케이스 없음 → `L_i` 형성 불가, `docs/11` M6)."""
+    그 사실은 진단·계획서에 찍힌다 (케이스 없음 → `L_i` 형성 불가, `docs/11` M6).
+
+    Args:
+        path: `cases.yaml` 경로. None 이면 빈 표 (`exists=False`).
+
+    Returns:
+        케이스 표. 파일이 없으면 경고 로그를 남기고 빈 표.
+
+    Raises:
+        InputError: 최상위 `cases` 키가 없거나, 행이 계약을 어기거나, id 가 중복될 때.
+    """
     if path is None:
         return CaseTable(cases=(), path="", exists=False)
     p = Path(path)
@@ -518,7 +710,15 @@ def load_cases(path: Path | str | None) -> CaseTable:
 
 @dataclass(frozen=True)
 class PortfolioInputs:
-    """L5 한 번 실행에 들어가는 입력 묶음."""
+    """L5 한 번 실행에 들어가는 입력 묶음.
+
+    Attributes:
+        picks: 종목 후보.
+        theses: 테마 id → 논지 입력.
+        cases: 케이스 스터디 표.
+        capital_usd: 운용 자본 (달러). 없으면 계획서에 금액이 없다.
+        cluster_caps: 상관 군집 → 비중 상한.
+    """
 
     picks: tuple[Pick, ...]
     theses: Mapping[str, ThesisInput]
@@ -527,6 +727,11 @@ class PortfolioInputs:
     cluster_caps: Mapping[str, float] = field(default_factory=dict)
 
     def themes(self) -> list[str]:
+        """후보가 있는 테마 id (정렬).
+
+        Returns:
+            테마 id 목록.
+        """
         return sorted({p.theme for p in self.picks})
 
 
@@ -538,7 +743,20 @@ def load_inputs(
     cluster_caps: Mapping[str, float] | None = None,
 ) -> PortfolioInputs:
     """`<inputs>/picks.csv` + `<inputs>/theses/` + 케이스 표. thesis 없는 테마의 후보는 예외다 —
-    `c` 없이는 목적함수도 C6 도 사다리도 없다 (`docs/11` M6)."""
+    `c` 없이는 목적함수도 C6 도 사다리도 없다 (`docs/11` M6).
+
+    Args:
+        inputs_dir: `picks.csv` 와 `theses/` 가 있는 디렉터리.
+        cases_path: `cases.yaml` 경로. None 이면 케이스 없음.
+        capital_usd: 운용 자본 (달러).
+        cluster_caps: 상관 군집 → 비중 상한.
+
+    Returns:
+        입력 묶음.
+
+    Raises:
+        InputError: 어느 입력 파일이 계약을 어기거나, 논지가 없는 테마의 후보가 있을 때.
+    """
     d = Path(inputs_dir)
     picks = load_picks(d / "picks.csv")
     theses = load_theses(d / "theses")

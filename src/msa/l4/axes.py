@@ -168,7 +168,11 @@ _DISABLED_LABELS: dict[str, str] = {
 
 
 def disabled_penalty_note() -> str:
-    """ "무엇을 껐고 왜인가" 한 줄. 켜진 것만 있으면 빈 문자열 (조용히 끄지 않는다)."""
+    """ "무엇을 껐고 왜인가" 한 줄. 켜진 것만 있으면 빈 문자열 (조용히 끄지 않는다).
+
+    Returns:
+        꺼진 감점(`DISABLED_PENALTIES`)의 사람 문장과 그 사유. 꺼진 것이 없으면 빈 문자열.
+    """
     if not DISABLED_PENALTIES:
         return ""
     who = " · ".join(_DISABLED_LABELS.get(k, k) for k in DISABLED_PENALTIES)
@@ -265,27 +269,64 @@ FILTER_UNAPPLIED_LABELS: dict[str, str] = {
 
 
 def _num(s: pd.Series) -> pd.Series:
+    """숫자로 바꾼다. 바꿀 수 없는 값은 NaN.
+
+    Args:
+        s: 임의 dtype 의 열.
+
+    Returns:
+        float 계열 Series (같은 index).
+    """
     return pd.to_numeric(s, errors="coerce")
 
 
 def _pct(s: pd.Series) -> pd.Series:
-    """테마 내 횡단면 백분위 (0,1]. NaN 은 NaN 으로 남는다 (`l1.scoreboard.xs_pct` 와 같은 규칙)."""
+    """테마 내 횡단면 백분위 (0,1]. NaN 은 NaN 으로 남는다 (`l1.scoreboard.xs_pct` 와 같은 규칙).
+
+    Args:
+        s: 한 테마 구성원의 값 (index ticker). 숫자가 아닌 값은 NaN 으로 본다.
+
+    Returns:
+        높을수록 1 에 가까운 백분위 (동률은 평균 순위).
+    """
     return xs_pct(_num(s), +1)
 
 
 def _bool01(s: pd.Series) -> pd.Series:
-    """True/False/NA(None·NaN·pd.NA) → 1.0/0.0/NaN."""
+    """True/False/NA(None·NaN·pd.NA) → 1.0/0.0/NaN.
+
+    Args:
+        s: 불리언 또는 결측을 담은 열.
+
+    Returns:
+        float Series (같은 index).
+    """
     return s.astype("boolean").astype("float")
 
 
 def _check_columns(frame: pd.DataFrame) -> None:
-    """입력은 `features.FEATURE_COLUMNS` 전부를 가진 특성 표다 — 없는 열을 메우지 않는다."""
+    """입력은 `features.FEATURE_COLUMNS` 전부를 가진 특성 표다 — 없는 열을 메우지 않는다.
+
+    Args:
+        frame: 검사할 특성 표.
+
+    Raises:
+        AssertionError: `FEATURE_COLUMNS` 중 빠진 열이 있을 때.
+    """
     missing = set(FEATURE_COLUMNS) - set(frame.columns)
     assert not missing, f"특성 표에 없는 열: {sorted(missing)}"
 
 
 def _join_nonempty(parts: list[pd.Series], sep: str) -> pd.Series:
-    """행마다 빈 문자열이 아닌 조각을 `sep` 로 잇는다 (벡터화된 `sep.join(x for x in row if x)`)."""
+    """행마다 빈 문자열이 아닌 조각을 `sep` 로 잇는다 (벡터화된 `sep.join(x for x in row if x)`).
+
+    Args:
+        parts: 같은 index 의 문자열 Series 들 (최소 1개). 순서대로 잇는다.
+        sep: 구분자.
+
+    Returns:
+        행별로 이은 문자열 Series. 모든 조각이 비면 빈 문자열.
+    """
     out = parts[0].copy()
     for part in parts[1:]:
         out = out + np.where((out != "") & (part != ""), sep, "") + part
@@ -293,12 +334,28 @@ def _join_nonempty(parts: list[pd.Series], sep: str) -> pd.Series:
 
 
 def _tagged(mask: pd.Series, text: Any) -> pd.Series:
-    """`mask` 인 행만 `text`, 나머지는 빈 문자열."""
+    """`mask` 인 행만 `text`, 나머지는 빈 문자열.
+
+    Args:
+        mask: 불리언 Series. 결측은 False 로 본다.
+        text: 붙일 문자열 또는 같은 index 의 문자열 Series.
+
+    Returns:
+        `mask` 와 같은 index 의 문자열 Series.
+    """
     return pd.Series(np.where(mask.fillna(False).astype(bool), text, ""), index=mask.index)
 
 
 def _sector_mask(frame: pd.DataFrame, code: str) -> pd.Series:
-    """그 사유가 **적용되지 않는 업종**인가. `sector` 열이 없으면 전부 False (예전 산출물 호환)."""
+    """그 사유가 **적용되지 않는 업종**인가. `sector` 열이 없으면 전부 False (예전 산출물 호환).
+
+    Args:
+        frame: 특성 표 (`sector` 열을 읽는다).
+        code: 하드 사유 코드 (`FILTER_UNAPPLIED_SECTORS` 의 키).
+
+    Returns:
+        업종이 그 코드의 미적용 업종이면 True 인 Series. 코드가 등록되지 않았으면 전부 False.
+    """
     sectors = FILTER_UNAPPLIED_SECTORS.get(code)
     if not sectors or "sector" not in frame.columns:
         return pd.Series(False, index=frame.index)
@@ -310,6 +367,16 @@ def hard_filter_flags(frame: pd.DataFrame) -> pd.DataFrame:
 
     `hard_filters` 의 문구가 붙는 마스크와 **같은 마스크**다 (그 함수가 이것을 쓴다). 백테스트가
     사유별로 제외군을 나눠 재기 위해 필요하다 (`docs/14` §1 Q3 · §2.5). 판정값은 바뀌지 않는다.
+
+    Args:
+        frame: `features.FEATURE_COLUMNS` 를 전부 가진 특성 표 (index ticker).
+
+    Returns:
+        E1~E6 불리언 표. 2026-08-26 이후 E3~E6 은 전부 False 이고 실제로 자르는 것은
+        E1(런웨이 < 4분기)·E2(금융업 밖 순부채/EBITDA > 6×)뿐이다. 재무가 없으면 E1·E2 도 False.
+
+    Raises:
+        AssertionError: 특성 표에 열이 빠졌을 때 (`_check_columns`).
     """
     _check_columns(frame)
     has_fund = frame["fund_calendardate"].notna()
@@ -355,6 +422,15 @@ def unapplied_filter_flags(frame: pd.DataFrame) -> pd.DataFrame:
     "그 종목에는 그 필터가 적용되지 않았다" 를 산출물이 말할 수 있어야 하기 때문이다
     (`CLAUDE.md` §2). 재무 자체가 없는 종목(E5)은 이미 제외되므로 세지 않는다 — 미적용을
     말하려면 먼저 평가 대상이어야 한다.
+
+    Args:
+        frame: `features.FEATURE_COLUMNS` 를 전부 가진 특성 표 (index ticker).
+
+    Returns:
+        E2·E3 불리언 표. 재무가 있고 그 필터의 입력 열이 결측이거나 업종이 미적용 업종이면 True.
+
+    Raises:
+        AssertionError: 특성 표에 열이 빠졌을 때 (`_check_columns`).
     """
     _check_columns(frame)
     has_fund = frame["fund_calendardate"].notna()
@@ -372,6 +448,16 @@ def survival_unjudged_flags(frame: pd.DataFrame) -> pd.DataFrame:
     2026-08-26 이전에는 이 셋이 하드 제외였다(E4·E5·E6). 실측에서 **재무 위험이 아니라 데이터
     커버리지**를 재고 있었다는 것이 확인돼 제외를 멈췄다 (`docs/20` §2). 대신 여기서 세어
     명단에 열로 싣는다 — **평가하지 못했다는 사실이 사라지면 안 된다.**
+
+    Args:
+        frame: `features.FEATURE_COLUMNS` 를 전부 가진 특성 표 (index ticker).
+
+    Returns:
+        E4(재무는 있으나 런웨이 결측) · E5(재무 없음) · E6(금융업 밖, 재무는 있으나
+        순부채/EBITDA 결측) 불리언 표.
+
+    Raises:
+        AssertionError: 특성 표에 열이 빠졌을 때 (`_check_columns`).
     """
     _check_columns(frame)
     has_fund = frame["fund_calendardate"].notna()
@@ -384,7 +470,17 @@ def survival_unjudged_flags(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def survival_unjudged_reason(frame: pd.DataFrame) -> pd.Series:
-    """종목별 미판정 사유 문자열 (없으면 빈 문자열). 명단의 `survival_unjudged` 열이 된다."""
+    """종목별 미판정 사유 문자열 (없으면 빈 문자열). 명단의 `survival_unjudged` 열이 된다.
+
+    Args:
+        frame: `features.FEATURE_COLUMNS` 를 전부 가진 특성 표 (index ticker).
+
+    Returns:
+        `SURVIVAL_UNJUDGED_LABELS` 문구를 ' · ' 로 이은 문자열 Series.
+
+    Raises:
+        AssertionError: 특성 표에 열이 빠졌을 때 (`_check_columns`).
+    """
     flags = survival_unjudged_flags(frame)
     parts = [
         _tagged(flags[c], pd.Series(SURVIVAL_UNJUDGED_LABELS[c], index=frame.index))
@@ -402,6 +498,16 @@ def hard_filters(frame: pd.DataFrame) -> pd.DataFrame:
     못한다. **만기벽도 같은 부류다** — 선언된 `maturity_wall_24m` 은 이 스토어에서 아무에게도
     계산되지 않고, 대용치 `maturity_wall_12m` 이 없다고 제외하지 않는다 (2026-08-24 재개정 ·
     모듈 docstring). 미적용 수는 `unapplied_filter_flags` 가 센다.
+
+    Args:
+        frame: `features.FEATURE_COLUMNS` 를 전부 가진 특성 표 (index ticker).
+
+    Returns:
+        `reason`·`excluded` 열의 표. 사유 문구는 `hard_filter_flags` 의 E1·E2 마스크에서만
+        만든다 — 그 마스크가 False 인 종목은 사유가 빈 문자열이고 `excluded` 가 False.
+
+    Raises:
+        AssertionError: 특성 표에 열이 빠졌을 때 (`_check_columns`).
     """
     _check_columns(frame)
     flags = hard_filter_flags(frame)
@@ -443,6 +549,13 @@ def survival(frame: pd.DataFrame) -> pd.DataFrame:
     **재정규화 규칙 자체는 바꾸지 않았다** — 그것은 이 모듈 docstring 이 선언한 값이고,
     "모름을 어떤 점수로 둘 것인가" 는 새 선언이 필요하다 (`CLAUDE.md` §1). 열린 질문으로
     남긴다 (`docs/06` §8.4).
+
+    Args:
+        frame: 특성 표 (index ticker). 런웨이·순부채/EBITDA·감점 입력·`red_flags` 열을 읽는다.
+
+    Returns:
+        위 열을 담은 표 (같은 index). 꺼진 감점(`PENALTY_ENABLED`)은 평가 수에도 발동 수에도
+        들어가지 않는다. 평가 가능한 감점이 0개면 `penalty_score` 는 NaN.
     """
     idx = frame.index
     runway = _num(frame["cash_runway_q"])
@@ -507,7 +620,14 @@ def survival(frame: pd.DataFrame) -> pd.DataFrame:
 def torque(frame: pd.DataFrame) -> pd.DataFrame:
     """T 원점수 = 가용 구성 요소 백분위(불리언 0/1) 평균.
 
-    열: t_raw, t_n_inputs, t_inputs_missing, tp_<comp>."""
+    열: t_raw, t_n_inputs, t_inputs_missing, tp_<comp>.
+
+    Args:
+        frame: 특성 표 (index ticker). `T_COMPONENTS` 열을 읽는다.
+
+    Returns:
+        위 열을 담은 표. 가용 구성 요소가 `T_MIN_INPUTS` 미만이면 `t_raw` 는 NaN.
+    """
     idx = frame.index
     comps = pd.DataFrame(index=idx)
     for c in T_COMPONENTS:
@@ -528,6 +648,12 @@ def timing_components(frame: pd.DataFrame) -> pd.DataFrame:
 
     `torque` 가 `tp_<comp>` 로 이미 내놓는 것의 M 판이다 — 백테스트의 지표 단독 IC(`docs/14` §1 Q4)
     가 축이 실제로 먹는 값을 읽어야 하기 때문에 함수로 뺐다. `timing` 이 이것을 그대로 평균한다.
+
+    Args:
+        frame: 특성 표 (index ticker). `M_COMPONENTS` 의 원재료 열을 읽는다.
+
+    Returns:
+        불리언 3개는 0/1, `rs_rating` 은 /100, 나머지 2개는 테마 내 백분위로 바꾼 표.
     """
     comps = pd.DataFrame(index=frame.index)
     for c in M_BOOLEAN:
@@ -545,6 +671,12 @@ def timing(frame: pd.DataFrame) -> pd.DataFrame:
     **같은 형식**이다 (쉼표로 이은 결측 구성 요소 이름). 2026-08-24 에 추가했다 — M 만 없어서
     "왜 이 종목의 M 이 NaN 인가" 를 산출물에서 답할 수 없었다. `m_n_inputs` 는 그 전부터
     계산되고 있었으나 아무 로직도 읽지 않는 **관찰용**이고, 그 지위는 그대로다.
+
+    Args:
+        frame: 특성 표 (index ticker).
+
+    Returns:
+        위 열을 담은 표. 가용 구성 요소가 `M_MIN_INPUTS` 미만이면 `m_raw` 는 NaN.
     """
     comps = timing_components(frame)
     n = comps.notna().sum(axis=1)
@@ -562,6 +694,17 @@ def score(frame: pd.DataFrame) -> pd.DataFrame:
     모듈 docstring). 선정은 이 함수가 불리기 전에 `hard_filters` 가 끝냈고, 남은 종목은
     전부 동일가중이다. `rank` 는 리포트·다이제스트의 표시 순서이고, 그 순서를 사람이 잘라
     쓰기로 한다면 그것은 새 사전 등록이 필요한 별개 결정이다 (`docs/06` §6.2).
+
+    Args:
+        frame: 하드 필터를 통과한 종목의 특성 표 (index ticker). 백분위는 이 표 안에서 잰다.
+
+    Returns:
+        `survival`·`torque`·`timing` 열에 `s_pct`·`t_pct`·`m_pct`·`composite`·
+        `composite_partial`·`rank` 를 더한 표. 행은 `rank` 순서(종합 ↓ → S̃ ↓ → 티커 ↑)로
+        정렬된다.
+
+    Raises:
+        AssertionError: 특성 표에 열이 빠졌을 때 (`_check_columns`).
     """
     _check_columns(frame)
     s = survival(frame)
@@ -592,7 +735,11 @@ def score(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def declared_constants() -> dict[str, Any]:
-    """meta.json 에 싣는 선언값 — 무엇을 어떤 값으로 돌렸는지 산출물에 남긴다."""
+    """meta.json 에 싣는 선언값 — 무엇을 어떤 값으로 돌렸는지 산출물에 남긴다.
+
+    Returns:
+        하드 제외 · 감점(켜짐/꺼짐 포함) · S 가중 · T/M 구성 · 축 가중과 그 역할 · 선정 규칙 사전.
+    """
     return {
         "hard": {
             "runway_min_q": RUNWAY_MIN_Q,
