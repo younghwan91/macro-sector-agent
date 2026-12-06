@@ -37,6 +37,16 @@ STORE_LAG_WARN_DAYS = 4
 
 Status = Literal["ok", "warn", "missing", "fail"]
 
+#: 안내 문구를 어느 셸 문법으로 쓸지. Windows 의 빠른 시작은 PowerShell 이다(README) —
+#: `export` 를 그대로 붙여 넣으면 PowerShell 은 명령을 못 찾는다.
+_WINDOWS = os.name == "nt"
+
+
+def _set_env_hint(name: str) -> str:
+    """지금 셸에서 환경변수 하나를 거는 한 줄."""
+    return f'$env:{name} = "..."' if _WINDOWS else f"export {name}=..."
+
+
 #: 스토어가 없을 때 다음 행동. 무료 데이터 적재는 아직 없다 — 있는 척하지 않는다.
 _NO_STORE_HINT = (
     "스토어는 지금 Sharadar(유료) 벌크로만 만들 수 있다 — docs/08-data-contract.md §6. "
@@ -193,7 +203,8 @@ def _check_fred() -> Check:
         label,
         "missing",
         "없음 — L1 축 1 의 FRED 실물 참조·CPI 가 data_missing 으로 남는다",
-        "무료 키: https://fred.stlouisfed.org/docs/api/api_key.html → export FRED_API_KEY=...",
+        "무료 키: https://fred.stlouisfed.org/docs/api/api_key.html → "
+        + _set_env_hint("FRED_API_KEY"),
     )
 
 
