@@ -162,7 +162,7 @@ OS 오류가 그 밖으로 샌다(A-M8·A-M9·F27·A-L8·A-L9). 외부 경계(LL
 코드의 적용 집합·상수에서 생성하고 둘이 어긋나면 실패하는 테스트를 둔다. 가중치·임계값은 건드리지 않는다(§1).
 
 **설정은 한 객체로.** 환경 변수(`MSA_STATE`·`MSA_DUCKDB`·`MSA_TELEGRAM_*`·`MSA_SEC_USER_AGENT` 등)를 모듈마다
-읽는 구조는 진행 중인 #44(`msa.settings`)가 한곳으로 모은다. 그 뒤로는 `msa doctor` 점검(C8.7)과
+읽는 구조는 #44(`msa.settings`)가 한곳으로 모았다. 그 뒤로는 `msa doctor` 점검(C8.7)과
 백테스트 워커의 환경 변경(A-L14)을 설정 객체를 넘기는 방식으로 바꾼다.
 
 **CI 는 사용자가 실제로 돌리는 것을 덮는다.** `scripts/` 는 `make demo` 와 Windows quickstart 잡이 돌리는데
@@ -180,5 +180,5 @@ fail-closed 로.
 | H4 | 공개 저장소 `.gitignore` 에 `.env.*`·`credentials.json`·`state/positions.yaml` 이 없던 것 (ARCH §8.11 의 보유 내역 부분) | #32 |
 | — | 핵심 소스 75개의 파일별 정밀 리뷰·데이터 흐름 명세 (`docs/code_reviews/`) | #33 |
 
-같은 라운드에서 진행 중이라 이 문서가 계획하지 않는 것: 설정
+같은 라운드에서 끝난 것: 설정
 일원화와 TypedDict 입출력 스키마(#44), 독스트링·타입 힌트 보강·데드 코드 정리(#45).
