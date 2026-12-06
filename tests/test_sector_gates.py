@@ -155,7 +155,41 @@ def test_evidence_gate_still_open_when_ledger_misses_the_specific_id(tmp_path, m
     assert "9" in r.why
 
 
-def test_evidence_gate_passes_when_ledger_covers_every_unresolved_id(tmp_path, monkeypatch) -> None:
+def test_evidence_gate_passes_when_ledger_confirms_every_open_id(tmp_path, monkeypatch) -> None:
+    """대장이 미처리 id 전부를 `confirmed` 로 덮으면 통과한다."""
+    from msa.config import paths
+    from msa.ops import resolutions as res
+
+    monkeypatch.setenv("MSA_STATE", str(tmp_path))
+    res.append(
+        paths().evidence_resolutions,
+        "t1",
+        res.Resolution(7, "human", "2026-09-01", "confirmed", "원문에 있다"),
+    )
+    res.append(
+        paths().evidence_resolutions,
+        "t1",
+        res.Resolution(9, "human", "2026-09-01", "confirmed", "보도자료 표 3"),
+    )
+    d = _digest(
+        evidence_audit={
+            "t1": {
+                "counts": {"verified": 18, "partial": 1, "unreachable": 1},
+                "checked": 20,
+                "unverified_axes": [],
+                "unresolved_ids": [7, 9],
+            }
+        }
+    )
+    assert sector.evaluate(d)[0].gate("evidence").passed
+
+
+def test_evidence_gate_keeps_unresolvable_ids_open(tmp_path, monkeypatch) -> None:
+    """`unresolvable` 은 처리가 아니다 (#37, 선택지 a).
+
+    사람이 원문을 열었으나 판단 못 했다(페이월)는 사실이 증거를 검증하지는 않는다
+    (`ops.resolutions` 머리말). id 9 는 열린 채로 남고, 사유가 "판단 불가" 건수를 따로 적는다.
+    """
     from msa.config import paths
     from msa.ops import resolutions as res
 
@@ -180,7 +214,64 @@ def test_evidence_gate_passes_when_ledger_covers_every_unresolved_id(tmp_path, m
             }
         }
     )
-    assert sector.evaluate(d)[0].gate("evidence").passed
+    row = sector.evaluate(d)[0]
+    r = row.gate("evidence")
+    assert not r.passed
+    assert "미처리 근거 1건" in r.why
+    assert "판단 불가 1건" in r.why
+    assert "[9]" in r.why
+    # 할 일 목록에서도 빠지지 않는다 — 다른 출처로 확인하거나 재판별을 받아야 한다.
+    assert sector.next_actions([row])[0].theme == "t1"
+
+
+def test_evidence_gate_legacy_digest_does_not_count_unresolvable_as_handled(
+    tmp_path, monkeypatch
+) -> None:
+    """구형 다이제스트(개별 id 없음)에서도 대장의 `unresolvable` 만으로는 통과하지 않는다."""
+    from msa.config import paths
+    from msa.ops import resolutions as res
+
+    monkeypatch.setenv("MSA_STATE", str(tmp_path))
+    res.append(
+        paths().evidence_resolutions,
+        "t1",
+        res.Resolution(9, "human", "2026-09-01", "unresolvable", "페이월"),
+    )
+    d = _digest(
+        evidence_audit={
+            "t1": {
+                "counts": {"verified": 19, "partial": 1},
+                "checked": 20,
+                "unverified_axes": [],
+            }
+        }
+    )
+    r = sector.evaluate(d)[0].gate("evidence")
+    assert not r.passed
+    assert "판단 불가 1건" in r.why
+
+
+def test_evidence_gate_fails_when_the_themes_own_ledger_is_unreadable(
+    tmp_path, monkeypatch
+) -> None:
+    """대장을 못 읽은 테마는 반박 0건이 아니라 미확인이다 (#37).
+
+    깨진 파일 안에 사람이 낸 `refuted` 가 있을 수 있다 — 못 읽었다는 사실이 통과로
+    바뀌면 그 반박이 조용히 사라진다 (`CLAUDE.md` §2).
+    """
+    from msa.config import paths
+
+    monkeypatch.setenv("MSA_STATE", str(tmp_path))
+    root = paths().evidence_resolutions
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "t1.yaml").write_text("not: [valid, yaml, - structure", encoding="utf-8")
+    row = sector.evaluate(_digest())[0]
+    r = row.gate("evidence")
+    assert not r.passed
+    assert "대장을 읽지 못했다" in r.why
+    assert "미확인" in r.why
+    # 반박이 아니다 — 재판별(`msa research`)로 보내지 않는다. 고칠 것은 대장 파일이다.
+    assert sector.next_actions([row]) == []
 
 
 def test_evidence_gate_fails_on_zero_checked_instead_of_auto_passing() -> None:
