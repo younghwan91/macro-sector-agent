@@ -70,10 +70,14 @@ class Report:
         """지금 상태로 돌릴 수 있는 명령과 이유. 순서는 처음 온 사람이 해 볼 순서다."""
         out: list[tuple[str, str]] = [
             (
-                "make demo",
-                "키·데이터 없이 L3 한 라운드 재생 (make 가 없으면 uv run python scripts/demo.py)",
+                "msa demo",
+                "키·데이터 없이 합성 스토어로 일일 파이프라인 전체 (스캔→명단→다이제스트)",
             ),
-            ("make check", "설치 확인 — 린트·타입·테스트"),
+            ("uv run python scripts/demo.py", "L3 판별 한 라운드 재생 (녹화 응답)"),
+            (
+                "make check",
+                "설치 확인 — 린트·타입·테스트 (make 가 없으면 CONTRIBUTING.md 의 네 줄)",
+            ),
         ]
         store = self._status("store") in ("ok", "warn")
         llm = self._status("llm")

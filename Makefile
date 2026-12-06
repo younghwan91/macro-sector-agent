@@ -3,7 +3,8 @@
 install:
 	uv sync
 
-demo:  ## L3 round on synthetic data, no keys
+demo:  ## synthetic store -> daily pipeline, then one replayed L3 round; no keys, no data
+	uv run msa demo
 	uv run python scripts/demo.py
 
 test:

@@ -72,6 +72,12 @@ KNOWN_TABLES = (
     "tickers",
 )
 
+#: `tickers` 메타를 읽을 때의 최소 행수 — 실측 43,919행(Sharadar). 이보다 적으면 스토어가
+#: 잘린 것이다.
+#: 규모가 다른 스토어(합성 데모·무료 적재)는 `store_meta.min_tickers` 로 자기 하한을 선언한다
+#: (`Store.tickers_min_rows`, `msa.data.schema`). 선언이 없으면 이 값이다.
+TICKERS_META_MIN_ROWS = 10_000
+
 #: 실측 결과 0행인 테이블. `table_stats()` 가 이것을 "비었음" 이 아니라 "미적재" 로 보고한다.
 EMPTY_TABLES = ("estimates",)
 
@@ -160,6 +166,35 @@ class Store:
 
     def _df(self, sql: str, params: Sequence[Any] | None = None) -> pd.DataFrame:
         return self._con.execute(sql, list(params or [])).fetch_df()
+
+    def meta(self) -> dict[str, str]:
+        """`store_meta` 자기 선언 (key → value). 테이블이 없으면(Sharadar 스토어) 빈 dict."""
+        from msa.data.schema import STORE_META_TABLE
+
+        present = self.scalar(
+            "select count(*) from information_schema.tables where table_name = ?",
+            [STORE_META_TABLE],
+        )
+        if not present:
+            return {}
+        rows = self._con.execute(f"select key, value from {STORE_META_TABLE}").fetchall()
+        return {str(k): str(v) for k, v in rows}
+
+    def tickers_min_rows(self) -> int:
+        """`tickers` 최소 행수 — 스토어가 선언했으면 그 값, 아니면 `TICKERS_META_MIN_ROWS`.
+
+        선언값은 양의 정수여야 한다. 0 을 받으면 절단 검사가 꺼지므로 `SchemaDrift` 로 거부한다.
+        """
+        raw = self.meta().get("min_tickers")
+        if raw is None:
+            return TICKERS_META_MIN_ROWS
+        try:
+            n = int(raw)
+        except ValueError:
+            n = 0
+        if n < 1:
+            raise SchemaDrift(f"store_meta.min_tickers 는 양의 정수여야 한다: {raw!r}")
+        return n
 
     def scalar(self, sql: str, params: Sequence[Any] | None = None) -> Any:
         """단일 값 조회 (`select max(date) …`·`select count(*) …`). 행이 없으면 None."""
@@ -604,7 +639,7 @@ def etf_prices(
     """
     want = {t.upper() for t in tickers}
     if not want:
-        raise ValueError("tickers 가 비었다.")
+        raise ValueError("tickers 가 비었다.")  # 빈 요청은 `etf_prices_or_empty` 가 먼저 받는다
     base = _expand(raw_dir or paths().sharadar_raw)
     zip_path = next(
         (p for p in (base / "raw" / "funds.csv.zip", base / "funds.csv.zip") if p.exists()), None
@@ -698,7 +733,11 @@ def etf_prices_or_empty(
     """`etf_prices(min_rows=0)` 이되 벌크를 못 읽으면(`StoreError`) **경고를 남기고** 빈 프레임.
 
     스캔·백테스트처럼 ETF 없이도 진행하는 경로용이다 — 조용히 비우지 않고 경고는 반드시 남긴다.
+    요청이 비었으면(ETF 프록시가 없는 테마 집합) 벌크를 열지 않고 빈 프레임이다 — 받은 것이
+    요청한 것과 같으니 절단이 아니다.
     """
+    if not tickers:
+        return empty_etf_frame()
     try:
         return etf_prices(
             tickers,

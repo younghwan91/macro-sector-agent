@@ -8,6 +8,9 @@
 ```bash
 make install          # uv sync
 make check            # ruff + mypy + pytest (data/net 마커 제외)
+msa demo [--out DIR]  # 합성 데모 — 가짜 스토어(테마 6·종목 48, msa.data.schema 계약 그대로)로 run daily 와
+                      #   같은 코드(스캔→상위 K→하드 제외→트리아지→다이제스트)를 돌린다. L3·실사는 끈다.
+                      #   키·네트워크 불필요. --out 이 없으면 임시 디렉터리에서 돌고 지운다
 msa doctor            # 환경 점검 — 스토어(경로·기준일)·L3 LLM(claude CLI / ANTHROPIC_API_KEY)·FRED 키·
                       #   state/ 쓰기 권한을 보고, 지금 돌릴 수 있는 명령 목록을 찍는다. 아무것도 쓰지 않는다.
                       #   종료코드: 없는 것(missing)은 0 · 있는데 망가진 것(fail: 스토어를 못 엶 · state 쓰기 불가)만 1

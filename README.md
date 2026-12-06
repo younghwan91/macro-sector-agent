@@ -35,16 +35,16 @@ Python 3.12 이상과 [uv](https://docs.astral.sh/uv/)가 필요합니다. 아�
 git clone https://github.com/younghwan91/macro-sector-agent && cd macro-sector-agent
 uv sync                          # 의존성 설치 (make install)
 uv run msa doctor                # 이 머신에서 무엇을 돌릴 수 있는지 점검
-uv run python scripts/demo.py    # 키·데이터 없이 L3 리서치 한 라운드 재생 (make demo)
+uv run msa demo                  # 키·데이터 없이 합성 스토어로 일일 파이프라인 전체 실행
 ```
 
-데모는 합성 스캔 입력과 손으로 쓴 녹화 응답으로 우라늄 테마의 판정 리포트(게이트·5축 판정·논지·무효화 조건·반대 논거·출처)를 출력합니다. **입력과 응답이 모두 가짜**이며 형식을 보여 주는 용도입니다.
+`msa demo`는 가짜 테마 6개와 종목 48개로 된 합성 스토어를 만들고, 실제 일일 실행과 같은 코드(스캔 → 상위 테마 → 하드 제외 → 트리아지 → 다이제스트)를 돌려 다이제스트를 출력합니다. LLM 판별과 네트워크 실사만 끕니다. `--out <dir>`을 주면 합성 스토어와 산출물을 남깁니다. LLM 판별 리포트의 형식은 `uv run python scripts/demo.py`가 녹화 응답으로 보여 줍니다. **두 데모 모두 데이터가 가짜**이며 형식을 보여 주는 용도입니다.
 
 ### 무엇이 있으면 무엇을 돌릴 수 있나
 
 | 가진 것 | 돌릴 수 있는 것 | 참고 |
 |---|---|---|
-| Python과 uv만 | `msa doctor` · 데모 · 테스트(`uv run pytest -m "not data and not net"`) · `msa journal` | 데모는 입력과 응답이 모두 가짜입니다 |
+| Python과 uv만 | `msa doctor` · `msa demo` · L3 재생 데모 · 테스트(`uv run pytest -m "not data and not net"`) · `msa journal` | 데모의 데이터는 모두 가짜입니다 |
 | + DuckDB 스토어 | `msa scan` · `msa picks` · `msa run daily` · `msa backtest` | 스토어는 지금 Sharadar(유료) 구독으로만 만들 수 있습니다. 적재는 [portfolio-research](https://github.com/younghwan91/portfolio-research)의 `opt-factor ingest`가 하고, 절차는 [데이터 계약 §6](docs/08-data-contract.md)에 있습니다. 무료 데이터 적재는 [준비 중](docs/superpowers/plans/2026-12-06-accessibility-roadmap.md)입니다 |
 | + `claude` CLI 또는 `ANTHROPIC_API_KEY` | `msa research` · `msa run monthly` | 스토어가 함께 있어야 합니다. 기본값은 로컬 `claude` CLI(API 크레딧을 쓰지 않음)입니다 |
 | + `FRED_API_KEY`(무료) | `msa data fred-fetch` | 없으면 L1 축 1의 FRED 실물 참조와 CPI가 `data_missing`으로 남습니다 |

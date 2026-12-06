@@ -97,7 +97,7 @@ from msa.io import code_fingerprint
 from msa.l1.physical import PhysicalSeries, load_ref
 from msa.l1.scoreboard import xs_pct
 from msa.status import FundStatus
-from msa.themes import MEMBER_META_MIN_ROWS, Membership, Theme
+from msa.themes import Membership, Theme
 from msa.vendor.redflags import FINANCIAL_SECTORS, AnnualRow, detect_red_flags
 from msa.vendor.vcp import build_contractions, compress_pivots, find_pivots
 
@@ -817,7 +817,7 @@ def build_features(
     meta_src = (
         membership.meta
         if len(membership.meta)
-        else store.tickers_meta(min_rows=MEMBER_META_MIN_ROWS)
+        else store.tickers_meta(min_rows=store.tickers_min_rows())
     )
     meta = meta_src.set_index("ticker")
     names = meta["name"].reindex(members)

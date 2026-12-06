@@ -125,6 +125,28 @@ def version() -> None:
 
 @app.command()
 @cli_guard
+def demo(
+    out: str = typer.Option(
+        "",
+        "--out",
+        help="산출물(합성 스토어·state/)을 남길 디렉터리. 없으면 임시 디렉터리에서 돌고 지운다",
+    ),
+) -> None:
+    """합성 데모 — 가짜 스토어로 실제 일일 파이프라인(스캔→명단→트리아지→다이제스트)을 돌린다.
+
+    키·네트워크·실제 스토어가 필요 없다. L3 판별(LLM)과 증거 실사만 끈다.
+    """
+    from msa import demo as _demo
+
+    res = _demo.run(Path(out).expanduser() if out else None)
+    typer.echo(res.digest_md)
+    if res.digest_path is not None:
+        typer.echo(f"\n저장: {res.digest_path}")
+    raise typer.Exit(code=res.exit_code)
+
+
+@app.command()
+@cli_guard
 def doctor() -> None:
     """환경 점검 — 스토어·LLM·FRED 키 중 무엇이 있고, 지금 무엇을 돌릴 수 있는지."""
     rep = _doctor.diagnose()
@@ -245,7 +267,7 @@ def data_audit(
 
     _setup_logging(verbose)
     with Store() as store:
-        meta = store.tickers_meta(min_rows=10_000)
+        meta = store.tickers_meta(min_rows=store.tickers_min_rows())
         uni = common_stock(meta)
         typer.echo("[1] category 필터 — 보통주만")
         typer.echo(f"  {uni.report()}")
