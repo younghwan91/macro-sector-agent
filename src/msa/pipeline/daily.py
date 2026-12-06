@@ -2013,7 +2013,6 @@ def _triage_step_reason(
     return "ok", reason
 
 
-
 #: "오늘의 결론" 블록(`<!-- MSA:LATEST -->`)이 있는 문서.
 #: decaa58(2026-11-24)의 README 재구성이 블록을 `docs/guide.md` 로 옮겼는데
 #: 여기는 `README.md` 를 가리켜, 그 뒤 매일 이 단계가 `skipped` 였다 (AUDIT_MASTER H3).
