@@ -37,6 +37,7 @@ check: {kind: drawdown_from_high, ticker: CCJ, pct: 0.30, lookback_days: 252}  #
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -50,7 +51,7 @@ from msa.doctor import STORE_LAG_WARN_DAYS
 from msa.fmt import pct
 from msa.io import dump_yaml, to_plain, write_snapshot
 from msa.l5.ladders import tier2_rules
-from msa.ops.alerts import Alert, AlertKind, format_alert
+from msa.ops.alerts import Alert, AlertKind, WordingViolation, format_alert
 from msa.ops.journal import load_entries, load_snapshot
 from msa.ops.state_files import Position, PositionsFile, load_positions
 
@@ -58,6 +59,11 @@ TIME_STOP_WARN_DAYS = 30
 #: 마지막 종가가 기준일보다 이만큼(달력일) 넘게 앞이면 문제로 적는다. `msa doctor` 의 스토어
 #: 최신도 경고와 같은 값이다 — 주말·연휴를 품고, 새 판정 기준이 아니다.
 PRICE_STALE_DAYS = STORE_LAG_WARN_DAYS
+#: 거래일 수를 읽어 올 달력일로 바꾸는 비율 (미국 시장 한 해 ≈ 252 거래일 / 365 달력일).
+#: 판정 기준이 아니라 **읽어 올 양**이다 — 모자라면 `_eval_check`·러너가 "평가 불가" 로 적는다.
+_CAL_PER_TRADING_DAY = 365 / 252
+#: 연휴가 몰린 구간을 덮는 여유 달력일 (역시 읽는 양만 늘린다).
+_WINDOW_SLACK_DAYS = 14
 # Tier-2 임계는 `l5.ladders.TIER2_FROM_AVG` 가 단일 출처다. 여기서 별칭을 두지 않는다 —
 # 별칭은 아무도 쓰지 않은 채 "여기도 정의가 있다" 는 인상만 준다 (2026-08-25 삭제).
 
@@ -122,12 +128,27 @@ class StorePriceSource:
 
         Args:
             store: `msa.data.store.Store` (또는 같은 `prices` 메서드를 가진 객체).
-            lookback_days: `end` 에서 거슬러 읽을 달력일 수.
+            lookback_days: `end` 에서 거슬러 읽을 달력일 수 (기본값). 포지션·DSL 이 더 긴
+                이력을 요구하면 `run_check` 가 `ensure_lookback` 으로 늘린다.
         """
         self.store = store
         self.lookback_days = lookback_days
         self._memo: dict[str, pd.Series] = {}
         self._memo_end: date | None = None
+
+    def ensure_lookback(self, days: int) -> None:
+        """조회 창을 `days` 달력일 이상으로 늘린다 (줄이지는 않는다).
+
+        창이 늘면 메모를 버린다 — 짧은 창으로 읽어 둔 시계열을 돌려주지 않게.
+        `run_check` 가 포지션 진입일·DSL `lookback_days` 에 맞춰 부른다 (#43).
+
+        Args:
+            days: 필요한 달력일 수.
+        """
+        if days > self.lookback_days:
+            self.lookback_days = days
+            self._memo = {}
+            self._memo_end = None
 
     def _query(self, tickers: list[str], end: date) -> pd.DataFrame:
         """없으면 빈 프레임 — 가격이 없는 것은 `check_position` 이 problems 로 적는다.
@@ -276,6 +297,8 @@ def _eval_check(check: dict[str, Any], prices: PriceSource, asof: date) -> tuple
         pct = float(check["pct"])
         lb = int(check.get("lookback_days", 252))
         w = s.tail(lb)
+        if len(w) < lb:  # 짧은 창의 고점은 선언한 "lb일 고점" 이 아니다 (#43, `CLAUDE.md` §2)
+            return None, f"{ticker} 이력 {len(w)}일 < {lb}일 — 평가 불가"
         hi = float(w.max())
         dd = float(w.iloc[-1]) / hi - 1.0 if hi > 0 else 0.0
         ok = dd <= -pct
@@ -414,6 +437,77 @@ def dsl_tickers(thesis: dict[str, Any]) -> set[str]:
     return out
 
 
+def dsl_history_days(thesis: dict[str, Any]) -> int:
+    """가격 DSL 이 요구하는 가장 긴 이력 (거래일) — 가격 창 크기용.
+
+    `price_below`·`price_above` 는 `days`(기본 1), `drawdown_from_high` 는 `lookback_days`
+    (기본 252)를 본다. 정수로 읽을 수 없는 값은 건너뛴다 — 평가(`_eval_check`)가 따로 다룬다.
+
+    Args:
+        thesis: thesis 스냅샷 dict.
+
+    Returns:
+        트리거·무효화 DSL 의 최대 요구 거래일. DSL 이 없으면 0.
+    """
+    need = 0
+    for key in ("triggers", "invalidations"):
+        for item in thesis.get(key) or []:
+            check = item.get("check")
+            if not isinstance(check, dict):
+                continue
+            kind = check.get("kind")
+            if kind in ("price_below", "price_above"):
+                raw = check.get("days", 1)
+            elif kind == "drawdown_from_high":
+                raw = check.get("lookback_days", 252)
+            else:
+                continue
+            try:
+                need = max(need, int(raw))
+            except (TypeError, ValueError):
+                continue
+    return need
+
+
+def _calendar_days(trading_days: int) -> int:
+    """거래일 수를 그만큼 담을 달력일로 넉넉히 바꾼다.
+
+    Args:
+        trading_days: 필요한 거래일 수.
+
+    Returns:
+        `ceil(거래일 × 365/252) + _WINDOW_SLACK_DAYS`. 0 이하면 0.
+    """
+    if trading_days <= 0:
+        return 0
+    return math.ceil(trading_days * _CAL_PER_TRADING_DAY) + _WINDOW_SLACK_DAYS
+
+
+def required_lookback_days(todo: Iterable[tuple[Position, dict[str, Any]]], asof: date) -> int:
+    """점검할 포지션들이 요구하는 가격 창 (달력일).
+
+    포지션마다 진입일부터(러너 트레일 고점), 러너 이동평균 창, 그 thesis 의 DSL 최대 이력 중
+    가장 긴 것을 잡는다. 400일 고정 창에서는 오래된 포지션의 고점과 2년 `drawdown_from_high`
+    가 잘렸다 (#43).
+
+    Args:
+        todo: (포지션, thesis 스냅샷) 목록.
+        asof: 기준일.
+
+    Returns:
+        필요한 달력일 수. 포지션이 없으면 0.
+    """
+    need = 0
+    for pos, thesis in todo:
+        need = max(
+            need,
+            (asof - pos.opened_at).days,
+            _calendar_days(pos.runner_ma_weeks * 5),
+            _calendar_days(dsl_history_days(thesis)),
+        )
+    return need
+
+
 # ---------------------------------------------------------------------------
 # 포지션 점검
 # ---------------------------------------------------------------------------
@@ -494,6 +588,8 @@ class PositionCheck:
         tp: 익절 단계별 결과.
         alerts: 이 포지션에서 나온 알림.
         problems: 데이터·정합성 문제 문구.
+        alerts_dropped: 문구 검사(`WordingViolation`)에 걸려 내보내지 못한 알림의 사유.
+            `run_check` 가 리포트 수준 문제로 올린다.
     """
 
     ticker: str
@@ -521,6 +617,7 @@ class PositionCheck:
     tp: list[TpStatus]
     alerts: list[Alert] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+    alerts_dropped: list[str] = field(default_factory=list)
 
 
 def _sma(s: pd.Series, n: int) -> float | None:
@@ -651,9 +748,26 @@ def check_position(
                     TpStatus(t.level, t.filled, True, False, "TP2 체결 전 — 러너 트레일 비활성")
                 )
                 continue
-            since = s.loc[pd.Timestamp(pos.opened_at) :] if not s.empty else s
+            # 고점은 진입일부터다. 이력이 진입일까지 닿지 않으면 (주말·연휴 여유
+            # `PRICE_STALE_DAYS` 밖) 고점이 잘린 것이니 계산하지 않는다 (#43, `CLAUDE.md` §2)
+            if s.empty:  # 가격 없음은 위에서 이미 문제로 적었다
+                tps.append(TpStatus(t.level, t.filled, False, False, "가격 없음 — 평가 불가"))
+                continue
+            first = pd.Timestamp(s.index[0]).date()
+            if (first - pos.opened_at).days > PRICE_STALE_DAYS:
+                why = f"종가 이력이 {first} 부터 — 진입일 {pos.opened_at} 이후 고점을 알 수 없다"
+                problems.append(f"{pos.ticker}: 러너 트레일 평가 불가 — {why}")
+                tps.append(TpStatus(t.level, t.filled, False, False, f"평가 불가 — {why}"))
+                continue
+            since = s.loc[pd.Timestamp(pos.opened_at) :]
             peak = float(since.max()) if not since.empty else None
-            ma = _sma(s, pos.runner_ma_weeks * 5)
+            ma_n = pos.runner_ma_weeks * 5
+            ma = _sma(s, ma_n)
+            if ma is None:
+                problems.append(
+                    f"{pos.ticker}: 러너 {pos.runner_ma_weeks}주선 — 이력 {len(s)}일 < {ma_n}일, "
+                    "이동평균 이탈은 평가 불가 (트레일만 판정)"
+                )
             trail_hit = (
                 close is not None
                 and peak is not None
@@ -713,20 +827,25 @@ def _alerts_for(pc: PositionCheck) -> list[Alert]:
     무효화 발동, 가격·논지 둘 다 충족된 미체결 사다리 단, 시간 스탑 예고·경과, 충족된
     미체결 TP, Tier-2 스탑 도달마다 하나씩.
 
+    문구 검사(`format_alert`)에 걸린 알림은 **그 알림만** 빼고 사유를 `pc.alerts_dropped` 에
+    적는다. 예전에는 예외가 `run_check` 까지 올라가 같은 날의 무효화·Tier-2 알림과
+    `alerts.json` 까지 사라졌다 (#42, `CLAUDE.md` §2).
+
     Args:
-        pc: 포지션 점검 결과.
+        pc: 포지션 점검 결과. `alerts_dropped` 를 제자리에서 채운다.
 
     Returns:
-        알림 목록.
-
-    Raises:
-        WordingViolation: 만든 문구에 권유 표현이 걸릴 때 (`format_alert`).
+        문구 검사를 통과한 알림 목록.
     """
     out: list[Alert] = []
 
     def mk(kind: AlertKind, **facts: Any) -> None:
         a = Alert(kind, pc.asof, pc.theme, pc.ticker, facts)
-        a.text = format_alert(a)
+        try:
+            a.text = format_alert(a)
+        except WordingViolation as e:
+            pc.alerts_dropped.append(f"{kind} 알림을 내보내지 않았다 — 문구 검사 위반: {e}")
+            return
         out.append(a)
 
     for c in pc.conditions:
@@ -938,9 +1057,11 @@ def run_check(
     """열린 포지션 전부를 점검하고, `out_root` 가 있으면 산출물을 쓴다.
 
     thesis 스냅샷이 비었거나 파일이 없는 포지션은 점검하지 않고 `problems` 에 적는다.
-    `proposed` 행은 `unchecked` 에 목록만 남긴다. 가격 소스에 `prefetch` 가 있으면 포지션·DSL
-    티커를 한 번에 선적재한다. 쓰는 파일: `<out_root>/<asof>/report.txt` · `positions.json` ·
-    테마별 `journal-draft-<theme>.yaml`. 알림 배달은 하지 않는다.
+    `proposed` 행은 `unchecked` 에 목록만 남긴다. 가격 소스에 `ensure_lookback` 이 있으면
+    창을 포지션이 요구하는 만큼(`required_lookback_days`) 늘리고, `prefetch` 가 있으면
+    포지션·DSL 티커를 한 번에 선적재한다. 문구 검사로 뺀 알림은 `problems` 에 적는다.
+    쓰는 파일: `<out_root>/<asof>/report.txt` · `positions.json` · 테마별
+    `journal-draft-<theme>.yaml`. 알림 배달은 하지 않는다.
 
     Args:
         asof: 점검 기준일.
@@ -976,19 +1097,26 @@ def run_check(
             )
             continue
         todo.append((pos, load_snapshot(snap)))
-    # 2) 가격 선적재 (소스가 지원하면) — 포지션 티커 + DSL 티커를 한 질의로
+    # 2) 가격 창을 포지션에 맞춘다 (소스가 지원하면) — 진입일·러너 이동평균·DSL 최대 이력.
+    #    고정 400일 창이 오래된 포지션의 고점과 긴 `drawdown_from_high` 를 잘랐다 (#43)
+    ensure = getattr(prices, "ensure_lookback", None)
+    if callable(ensure):
+        ensure(required_lookback_days(todo, asof))
+    # 3) 가격 선적재 (소스가 지원하면) — 포지션 티커 + DSL 티커를 한 질의로
     prefetch = getattr(prices, "prefetch", None)
     if callable(prefetch):
         prefetch(
             {pos.ticker for pos, _ in todo} | {t for _, th in todo for t in dsl_tickers(th)}, asof
         )
-    # 3) 점검 — 저널의 이전 상태는 한 번만 읽는다
+    # 4) 점검 — 저널의 이전 상태는 한 번만 읽는다
     prior_by_theme = prior_statuses_by_theme(journal_dir)
     checks = [
         check_position(pos, thesis, prior_by_theme.get(pos.theme, {}), prices, asof)
         for pos, thesis in todo
     ]
     alerts = [a for pc in checks for a in pc.alerts]
+    # 문구 위반으로 뺀 알림은 리포트 수준 문제다 — 종료 코드·"사람이 할 것" 에 닿게 (#42)
+    problems += [f"{pc.ticker}: {m}" for pc in checks for m in pc.alerts_dropped]
     report = CheckReport(
         asof=asof,
         mode=mode,
