@@ -5,6 +5,10 @@
 한 곳에 모았다. **직렬화 규약(들여쓰기 1·비ASCII 그대로·`default=str`)은 바꾸지 않았다** —
 `msa ops reproduce` 가 보관본과 재생성본을 바이트로 대조한다.
 
+파일 쓰기는 모두 `atomic_write_text`(같은 디렉터리의 임시 파일 + `os.replace`)를 거친다 — 쓰는
+도중 끊기면 잘린 파일 대신 이전 판이 남는다(#35). 잘린 대장은 행이 적은 채로 파싱되고, 그 판을
+"이전" 으로 삼는 append-only 검사는 사라진 행을 보지 못한다 (`CLAUDE.md` §2·§6).
+
 `dir_lock` 은 **프로세스 간** 잠금이다 — 같은 라운드 디렉터리에 여러 `msa` 프로세스가
 동시에 쓰는 경우(테마별 병렬 실행)를 위해 있다.
 """
@@ -12,7 +16,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
+import uuid
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, is_dataclass
@@ -125,10 +131,59 @@ def to_plain(obj: Any, *, drop: frozenset[str] = frozenset()) -> Any:
     return obj
 
 
+def atomic_write_text(
+    path: Path | str, text: str, *, exclusive: bool = False, newline: str | None = None
+) -> Path:
+    """`text` 를 UTF-8 로 **원자적으로** 쓴다 — 같은 디렉터리의 임시 파일에 다 쓰고 바꿔 끼운다.
+
+    쓰는 도중 프로세스가 끊기면(Ctrl-C·OOM·전원 차단) 대상 파일은 이전 판 그대로이거나 새 판
+    전체다. 잘린 판은 남지 않는다(#35). 임시 파일은 대상과 같은 디렉터리에 둔다 — 다른 파일
+    시스템이면 `os.replace` 가 원자적이지 않다. 실패하면 임시 파일을 지우고 예외를 올린다.
+
+    `exclusive=True` 는 **이미 있으면 쓰지 않는다**(append-only 저널·사람이 고치는 초안).
+    POSIX 는 `os.link`, Windows 는 `os.rename` 으로 바꿔 끼운다 — 둘 다 대상이 있으면
+    `FileExistsError` 를 내므로 "있는지 보고 쓰기" 사이의 경합이 없다.
+
+    Windows 에서도 `os.replace` 는 대상을 덮어쓴다. 다른 프로세스가 대상을 공유 삭제 없이 열고
+    있으면(백신 검사 등) `PermissionError` 가 날 수 있다 — 삼키지 않고 올린다.
+
+    Args:
+        path: 쓸 파일 경로. 부모 디렉터리가 없으면 만든다.
+        text: 쓸 내용.
+        exclusive: 참이면 대상이 이미 있을 때 쓰지 않고 `FileExistsError`.
+        newline: `open()` 의 `newline` — 기본 None 은 `Path.write_text` 와 같은 줄 끝 번역.
+
+    Returns:
+        쓴 파일 경로.
+
+    Raises:
+        FileExistsError: `exclusive` 인데 대상이 이미 있을 때.
+        OSError: 쓰기·바꿔 끼우기가 실패할 때 (대상은 이전 판 그대로다).
+    """
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    # pid 와 무작위 꼬리 — 같은 파일을 쓰는 다른 프로세스·스레드의 임시 파일과 겹치지 않는다
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        with tmp.open("x", encoding="utf-8", newline=newline) as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())  # 바꿔 끼운 뒤 전원이 나가도 빈 파일이 남지 않게
+        if not exclusive:
+            os.replace(tmp, p)
+        elif sys.platform == "win32":
+            os.rename(tmp, p)  # Windows rename 은 대상이 있으면 FileExistsError
+        else:
+            os.link(tmp, p)  # 대상이 있으면 FileExistsError — 덮어쓰지 않는다
+    finally:
+        tmp.unlink(missing_ok=True)  # replace·rename 뒤에는 이미 없다. link 뒤·실패 뒤에는 지운다
+    return p
+
+
 def dump_json(path: Path | str, obj: Any) -> Path:
     """`json.dumps(obj, ensure_ascii=False, indent=1, default=str)` 를 UTF-8 로 쓴다.
 
-    부모 디렉터리가 없으면 만든다. 기존 파일은 덮어쓴다.
+    부모 디렉터리가 없으면 만든다. 기존 파일은 덮어쓴다 — `atomic_write_text` 로 원자적으로.
 
     Args:
         path: 쓸 파일 경로.
@@ -137,10 +192,7 @@ def dump_json(path: Path | str, obj: Any) -> Path:
     Returns:
         쓴 파일 경로.
     """
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(obj, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
-    return p
+    return atomic_write_text(path, json.dumps(obj, ensure_ascii=False, indent=1, default=str))
 
 
 def yaml_text(obj: Any) -> str:
@@ -161,6 +213,8 @@ def yaml_text(obj: Any) -> str:
 def dump_yaml(path: Path | str, obj: Any) -> Path:
     """`yaml_text(obj)` 를 UTF-8 로 쓴다. 부모 디렉터리가 없으면 만든다.
 
+    `atomic_write_text` 를 거친다 — 쓰다 끊기면 이전 판이 남는다.
+
     Args:
         path: 쓸 파일 경로. 기존 파일은 덮어쓴다.
         obj: 덤프할 객체.
@@ -168,10 +222,7 @@ def dump_yaml(path: Path | str, obj: Any) -> Path:
     Returns:
         쓴 파일 경로.
     """
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(yaml_text(obj), encoding="utf-8")
-    return p
+    return atomic_write_text(path, yaml_text(obj))
 
 
 def write_snapshot(
@@ -184,7 +235,8 @@ def write_snapshot(
     """`out_dir` 를 만들고 프레임(csv)·텍스트·JSON 을 파일명대로 쓴다.
 
     키는 **확장자를 포함한 파일명**이다 (`"scoreboard.csv"`, `"report.txt"`, `"meta.json"`).
-    프레임은 `DataFrame.to_csv(path)` 기본값(인덱스 포함)으로 쓴다 — 기존 계층들과 같다.
+    프레임은 `DataFrame.to_csv(path)` 기본값(인덱스 포함)과 같은 바이트로 쓴다 — 기존 계층들과
+    같다. 파일마다 `atomic_write_text` 를 거친다.
 
     Args:
         out_dir: 스냅샷 디렉터리. 없으면 만든다.
@@ -198,9 +250,10 @@ def write_snapshot(
     d = Path(out_dir)
     d.mkdir(parents=True, exist_ok=True)
     for name, df in (frames or {}).items():
-        df.to_csv(d / name)
+        # `to_csv(path)` 와 같은 바이트 — 줄 끝은 pandas 가 정하므로 번역하지 않는다(`newline=""`)
+        atomic_write_text(d / name, df.to_csv(), newline="")
     for name, text in (texts or {}).items():
-        (d / name).write_text(text, encoding="utf-8")
+        atomic_write_text(d / name, text)
     for name, obj in (jsons or {}).items():
         dump_json(d / name, obj)
     return d
@@ -238,7 +291,6 @@ def dir_lock(directory: Path | str, name: str = ".lock") -> Iterator[None]:
 # ImportError 로 죽는다(#19). Windows 는 첫 바이트에 대한 `msvcrt.locking` 으로 같은 일을 한다.
 if sys.platform == "win32":
     import msvcrt
-    import os
 
     def _lock(fd: int) -> None:
         """파일 첫 바이트에 배타 잠금을 건다. 얻을 때까지 기다린다 (Windows).

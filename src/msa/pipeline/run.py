@@ -1441,10 +1441,12 @@ def _ingest_step(
         for k in (
             "reject_ingested",
             "reject_skipped",
+            "reject_journal_recovered",
             "reject_blocked",
             "watchlist_added",
             "watchlist_updated",
             "draft_written",
+            "draft_kept",
             "unknown_status",
         )
     }
@@ -1454,8 +1456,10 @@ def _ingest_step(
             "ingest",
             status,
             f"thesis {len(rows)} · 기각→저널+대장 {n['reject_ingested']} (건너뜀 "
-            f"{n['reject_skipped']}, 불가 {n['reject_blocked']}) · 관찰 upsert "
-            f"{n['watchlist_added'] + n['watchlist_updated']} · 진입 초안 {n['draft_written']}"
+            f"{n['reject_skipped']}, 저널만 복구 {n['reject_journal_recovered']}, 불가 "
+            f"{n['reject_blocked']}) · 관찰 upsert "
+            f"{n['watchlist_added'] + n['watchlist_updated']} · 진입 초안 {n['draft_written']} "
+            f"(유지 {n['draft_kept']})"
             + ("" if not roots.sandbox else " · dry-run")
             + (f" · 묶음 실패 {len(fails)}: " + "; ".join(fails) if fails else ""),
             outs,

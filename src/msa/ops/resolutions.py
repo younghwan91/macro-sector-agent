@@ -29,6 +29,8 @@ from typing import Any
 
 import yaml
 
+from msa.io import atomic_write_text
+
 #: 사람이 낼 수 있는 판정. 비율·임계를 두지 않는다 — 셋 중 하나다.
 VERDICTS = ("confirmed", "refuted", "unresolvable")
 
@@ -142,11 +144,11 @@ def append(root: Path, theme: str, entry: Resolution) -> Path:
             f"evidence_id {entry.evidence_id} 는 대장에 없다 — 승계할 앞 기록이 없으면 "
             "`supersedes=True` 를 붙이지 않는다"
         )
-    p = path_for(root, theme)
-    p.parent.mkdir(parents=True, exist_ok=True)
     rows = [asdict(e) for e in [*existing, entry]]
-    p.write_text(yaml.safe_dump(rows, allow_unicode=True, sort_keys=False), encoding="utf-8")
-    return p
+    # 원자적 쓰기 — 다시 쓰다 끊겨 잘린 대장은 앞 기록이 사라진 채로 읽힌다 (#35)
+    return atomic_write_text(
+        path_for(root, theme), yaml.safe_dump(rows, allow_unicode=True, sort_keys=False)
+    )
 
 
 def summary(entries: Sequence[Resolution]) -> dict[str, int]:

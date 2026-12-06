@@ -26,6 +26,8 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, TypeVar
 
+from msa.io import atomic_write_text
+
 logger = logging.getLogger(__name__)
 
 LAST_POLL_KEY = "alerts.last_poll"
@@ -79,7 +81,7 @@ class LastRunStore:
     def set_meta(self, key: str, value: str) -> None:
         """`key` 에 `value` 를 기록한다. 다른 키는 그대로 두고 파일 전체를 다시 쓴다.
 
-        상위 디렉터리가 없으면 만든다.
+        상위 디렉터리가 없으면 만든다. 임시 파일 + `os.replace` 로 원자적으로 쓴다.
 
         Args:
             key: 기록 키.
@@ -87,8 +89,8 @@ class LastRunStore:
         """
         d = self._load()
         d[key] = value
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+        # 원자적 쓰기 — 잘린 기록은 `_load` 가 빈 dict 로 읽어 조회 창이 하루로 돌아간다 (#35)
+        atomic_write_text(self.path, json.dumps(d, ensure_ascii=False, indent=1))
 
 
 class RunTracker:
