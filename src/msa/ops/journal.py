@@ -27,7 +27,7 @@ import yaml
 from msa.config import JOURNAL_DIRNAME, REPO_ROOT
 from msa.dates import parse_date
 from msa.errors import Immutable, RefusedInput
-from msa.io import to_plain, yaml_text
+from msa.io import atomic_write_text, to_plain, yaml_text
 from msa.ops.state_files import ROLES, TP_LEVELS
 from msa.ops.thesis import ThesisInvalid, diff_thesis, render_diff, validate_thesis
 from msa.thesis import (
@@ -1078,6 +1078,10 @@ def write_record(rec: JournalRecord, jdir: Path, *, suffix: str = "") -> Written
     레코드에 thesis 가 있으면 `.thesis.yaml` 스냅샷을 옆에 남기고, 진입 항목이 아니고 같은
     테마의 이전 스냅샷이 있으면 가장 최근 것과의 diff 를 본문에 싣는다.
 
+    두 파일 모두 `atomic_write_text(exclusive=True)` 로 쓴다 — 잘린 항목이 남지 않고, 이미 있는
+    파일은 덮지 않는다. 앞선 실행이 스냅샷만 쓰고 끊겼으면(마크다운 없음) 그 스냅샷이 지금
+    쓸 것과 **바이트가 같을 때만** 그대로 두고 마크다운을 쓴다 (#36 재실행 복구).
+
     Args:
         rec: 쓸 레코드.
         jdir: 저널 디렉터리. 없으면 만든다.
@@ -1088,7 +1092,7 @@ def write_record(rec: JournalRecord, jdir: Path, *, suffix: str = "") -> Written
 
     Raises:
         IncompleteEntry: 레코드 검증이 실패할 때.
-        JournalImmutable: 마크다운이나 스냅샷 파일이 이미 있을 때.
+        JournalImmutable: 마크다운이 이미 있거나, 스냅샷이 이미 있는데 내용이 다를 때.
     """
     rec.validate()
     jdir.mkdir(parents=True, exist_ok=True)
@@ -1101,21 +1105,33 @@ def write_record(rec: JournalRecord, jdir: Path, *, suffix: str = "") -> Written
         )
     thesis_obj: dict[str, Any] | None = getattr(rec, "thesis", None)
     snap_path: Path | None = None
+    snap_text: str | None = None
+    orphan = False  # 마크다운 없이 남은 스냅샷 — 앞선 실행이 둘 사이에서 끊겼다
     diff_text: str | None = None
     if thesis_obj is not None:
         snap_path = _snapshot_path(md_path)
+        snap_text = yaml_text(thesis_obj)
         if snap_path.exists():
-            raise JournalImmutable(f"{snap_path.name} 이 이미 있다 (append-only).")
-        prev = list_snapshots(jdir, rec.theme)
+            # 같은 바이트면 고치지 않고 그대로 쓴다 — 거부하면 그 항목은 영영 못 쓴다(#36).
+            # 다르면 다른 기록이다. append-only 라 덮지 않는다
+            if snap_path.read_text(encoding="utf-8") != snap_text:
+                raise JournalImmutable(f"{snap_path.name} 이 이미 있다 (append-only).")
+            orphan = True
+        prev = [p for p in list_snapshots(jdir, rec.theme) if p != snap_path]
         if prev and not isinstance(rec, EntryRecord):
             old = load_snapshot(prev[-1])
             diff_text = render_diff(
                 diff_thesis(old, thesis_obj), old_label=prev[-1].name, new_label=snap_path.name
             )
     text = rec.render(thesis_file=snap_path.name if snap_path else None, diff_text=diff_text)
-    if snap_path is not None and thesis_obj is not None:
-        snap_path.write_text(yaml_text(thesis_obj), encoding="utf-8")
-    md_path.write_text(text, encoding="utf-8")
+    try:  # 원자적 + 배타적 — 끊겨도 반쪽 항목이 남지 않고, 경합한 쪽을 덮지 않는다 (#35)
+        if snap_path is not None and snap_text is not None and not orphan:
+            atomic_write_text(snap_path, snap_text, exclusive=True)
+        atomic_write_text(md_path, text, exclusive=True)
+    except FileExistsError as e:
+        raise JournalImmutable(
+            f"{md_path.name}: 쓰는 사이에 다른 실행이 같은 항목을 만들었다 (append-only)"
+        ) from e
     return Written(markdown=md_path, thesis_snapshot=snap_path, diff_text=diff_text)
 
 
