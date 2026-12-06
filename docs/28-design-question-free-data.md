@@ -132,3 +132,93 @@ cashneq debt debtc equity assets intangibles invcap sharesbas`). 나머지 열�
 3. `tickers`(거래소·양식·SIC) + 업종 대응표
 4. 가격 공급자(yfinance·Alpaca) + `msa data ingest --source free`
 5. §4 비교 실행 → `docs/free-data-check.md`, README 갱신
+
+## 8. 덧붙임 (2026-12-07) — 적재 전에 찾은 정의 오류와 구현 선언
+
+§7 의 2단계(EDGAR 재무 변환)를 구현하다가 §3.2 의 파생 정의가 Sharadar 열의 뜻과 다르다는 것을 찾았다. **무료 스토어는
+아직 만들어지지 않았고 §4 비교는 한 번도 돌지 않았다** — 고친 것은 일치율을 본 뒤가 아니라 정의 자체다(§5 가 허용하는 종류).
+§5 는 "공시 원문 하나로 증명" 을 요구하는데, 여기 근거는 그보다 강한 쪽이다: 동결 Sharadar 스토어 전체에서 항등식이 성립하는지
+쟀다. 아래 공시 대조(AAPL 2024-06-29 · NVDA 2024-07-28 · KO 2024-06-28 의 10-Q)는 그 항등식이 공시 항목으로 무엇인지 보인다.
+
+### 8.1 파생 정의 — 고친다
+
+실측: Sharadar `fundamentals` ARQ, `calendardate ≥ 2015-01-01`, 구성 항목이 모두 있는 행(182,341행).
+
+| 열 | §3.2 | 고친 정의 | 성립 비율 |
+|---|---|---|---|
+| `ebit` | (정의 없음) | `netinc + taxexp + intexp` | 100% |
+| `ebitda` | `opinc + depamor` | `ebit + depamor` | 100% |
+| `fcf` | `ncfo − capex` (부호 맞춤) | `ncfo + capex` — capex 는 음수. 뜻은 같고 식을 바로 적었다 | 100% |
+| `debt` | `debtc + 장기부채` | `debtc + debtnc` | 97.5% |
+| `invcap` | `debt + equity − cashneq` | `debt + assets − intangibles − cashneq − liabilitiesc` | 97% |
+
+`invcap` 예: KO 2024-06-30 = 43,817 + 101,202 − 32,305 − 17,399 − 29,263 = **66,052** (Sharadar 값과 같다, 백만 달러).
+AAPL·MSFT·XOM·NVDA·F 의 2024-06-30 행도 정확히 맞는다. 그래서 `debtnc`·`liabilitiesc` 도 채우는 열에 넣는다.
+
+### 8.2 NULL 과 0 — Sharadar 규약을 따르고, 0 으로 채운 것은 센다
+
+실측(같은 스토어, 241,817행): **재무제표 단위로** 비어 있으면 그 표의 열이 전부 NULL 이다(손익 3.6% · 현금흐름 5.9% ·
+재무상태표 0%). 표가 있는데 보고하지 않은 항목은 **0** 이다(`intexp` 0 인 행 29.7% · `intangibles` 31.7%). `debtc`·`debtnc`·
+`liabilitiesc` 만 18.4% 가 NULL 인데, 유동/비유동 구분이 없는 재무상태표(은행·보험 등)다.
+
+- 표의 존재: 그 분기의 `netinc`(손익) · `ncfo`(현금흐름) · `assets`(재무상태표)를 만들 수 있으면 그 표가 있다.
+- 표가 있을 때 **구성 항목**(`cor taxexp intexp depamor capex intangibles debtc debtnc`)은 개념을 못 찾으면 0 이다. 개념 사슬에
+  빠진 개념도 0 으로 보이게 되므로, 적재 리포트가 **열마다 0 으로 채운 칸 수를 센다**(`CLAUDE.md` §2).
+- **핵심 항목**(`revenue opinc netinc ncfo assets equity cashneq sharesbas`)은 못 찾으면 NULL 이다. `revenue` 는 Sharadar 와
+  다르다(매출 없는 회사를 Sharadar 는 0 으로 적는다) — 사슬의 빈틈이 "매출 0" 으로 보이면 안 되기 때문이다.
+- `LiabilitiesCurrent` 가 없으면(구분 없는 재무상태표) `liabilitiesc`·`debtc`·`debtnc` 는 NULL, `debt` 는 단기차입 + `LongTermDebt`,
+  `invcap` 은 NULL 이다.
+
+### 8.3 개념 사슬 — `msa.data.edgar.FIELDS`
+
+사슬은 코드에 선언하고, 행마다 실제로 쓴 개념을 남긴다(적재 때 `fundamentals_provenance` 테이블). §3.2 는 사슬을 `msa.basis` 에
+등록한다고 적었지만, `msa.basis` 는 판정을 만드는 필터 상수만 받는다(데이터 위생 상수는 넣지 않는다는 그 모듈의 규칙) — 그래서
+등록 대신 코드 선언 + 행별 출처로 둔다. 세 공시로 대조한 것:
+
+| 열 | 사슬 (앞에서부터 처음 있는 것, `+` 는 있는 것만 더함) | 대조 |
+|---|---|---|
+| `cashneq` | `CashCashEquivalentsAndShortTermInvestments` → `CashAndCashEquivalentsAtCarryingValue` → `Cash` | KO 17,399(앞의 것) · AAPL 25,565 · NVDA 8,563 = Sharadar |
+| `debtc` | `DebtCurrent` → (`ShortTermBorrowings` → `NotesAndLoansPayable` → `CommercialPaper`) + (`LongTermDebtAndCapitalLeaseObligationsCurrent` → `LongTermDebtCurrent`) | AAPL 2,994 + 12,114 = 15,108 · KO 3,793 + 1,939 = 5,732 · NVDA 0 = Sharadar |
+| `debtnc` | `LongTermDebtAndCapitalLeaseObligations` → `LongTermDebtNoncurrent` | AAPL 86,196 · KO 38,085 = Sharadar. NVDA 는 아래 |
+| `intangibles` | `IntangibleAssetsNetIncludingGoodwill` → `Goodwill` + (`IntangibleAssetsNetExcludingGoodwill` → (`IndefiniteLivedIntangibleAssetsExcludingGoodwill` → `IndefiniteLivedTrademarks` + `IndefiniteLivedFranchiseRights`) + (`OtherIntangibleAssetsNet` → `FiniteLivedIntangibleAssetsNet`)) | NVDA 4,622 + 952 = 5,574 · KO 18,324 + 13,510 + 471 = 32,305 = Sharadar |
+| `capex` | −(`PaymentsToAcquirePropertyPlantAndEquipment` → `PaymentsToAcquireProductiveAssets`) + (`ProceedsFromSaleOfPropertyPlantAndEquipment` → `ProceedsFromSaleOfProductiveAssets`) | KO 2024-Q2 −((792 − 21) − (370 − 14)) = −415 · Q1 −(370 − 14) = −356 = Sharadar |
+| `sharesbas` | 그 분기 첫 공시의 표지 `dei:EntityCommonStockSharesOutstanding` → 3개월 `WeightedAverageNumberOfSharesOutstandingBasic` | AAPL 15,204,137,000 = Sharadar |
+
+표에 없는 열(`revenue cor opinc netinc taxexp intexp ncfo depamor assets equity`)의 사슬은 `FIELDS` 에 있다. `netinc` 의
+둘째 개념 `ProfitLoss` 는 비지배지분을 포함한다 — `NetIncomeLoss` 가 없는 회사에서만 쓴다.
+
+**알고도 두는 차이 — 운용리스.** Sharadar 는 재무상태표 본문에 따로 적힌 운용리스 부채를 부채에 넣는다: NVDA `debtnc` 9,765 =
+`LongTermDebtNoncurrent` 8,461 + `OperatingLeaseLiabilityNoncurrent` 1,304. 그런데 본문에 따로 적히지 않은 유동분 250 은 `debtc`(0)에
+없다. 무엇이 본문에 있는지는 `companyfacts` 로 알 수 없으므로(표시 링크베이스가 필요하다) **운용리스는 어디에도 넣지 않는다.**
+NVDA `debtnc` 는 8,461 이 된다. 이 차이는 §4 비교를 보고 고치지 않는다.
+
+### 8.4 분기화·PIT 의 구현 선언
+
+- 기간 길이 80~100일인 사실을 3개월 값으로 본다(13주 = 91일, 52/53주 회계연도의 분기 길이 84~98일을 품는다). 없으면 시작일이 같은
+  누적값끼리 뺀다(6개월 − 3개월, 9개월 − 6개월, 연간 − 9개월).
+- 같은 기간의 값이 여러 공시에 있으면 **처음 공시된 값**을 쓴다. 뺄셈 값의 공시일은 두 값 중 늦은 쪽이다.
+- `calendardate` = 기간 말에 가장 가까운 달력 분기 말(NVDA 2024-07-28 → 2024-06-30, Sharadar 와 같다). 두 기간이 같은 달력 분기로
+  가면 늦은 기간을 쓰고 버린 수를 센다.
+- `datekey` = 그 기간 말의 `Assets` 가 처음 공시된 날. 값의 공시일이 `datekey` 보다 늦은 열은 NULL 이다 — `datekey` 에 알 수
+  없던 값이다.
+- 통화는 USD 만 쓴다. 다른 통화로만 보고한 회사(주로 20-F)는 넣지 않고 센다.
+
+### 8.5 구현 중 더 찾은 정의 오류 — 고친다 (같은 날, 비교 전)
+
+세 회사의 픽스처 기간 전체(2022-09-30~2024-12-31, 분기 10개씩)를 Sharadar 와 열마다 대조하다가 더 찾았다. 모두 **공시
+원문 하나로 증명된다.** 대조는 구성 규칙이 공시를 바르게 읽는지 보는 것이지 §4 의 비교가 아니다 — 무료 스토어는 아직 없다.
+
+| 무엇 | 고치기 전 | 고친 뒤 | 증명 |
+|---|---|---|---|
+| `capex` | 취득만 | 취득 − 처분 수입 (§8.3 표) | KO 10-Q 2024-Q1·Q2: 처분 수입 14·21 을 빼야 Sharadar −356·−415 |
+| 사슬과 PIT 의 순서 | 사슬로 개념을 고른 뒤 그 값이 `datekey` 뒤면 NULL | `datekey` 까지 공시된 사실만으로 사슬을 평가 | KO 2024-Q2 10-Q 는 이자비용을 `InterestExpenseNonoperating` 로 적었고, 다음 해 공시가 같은 분기를 `InterestExpense` 로 다시 적었다. 앞의 방식이면 418 이 NULL 이 된다 |
+| 무형자산 기타 항목 순서 | `FiniteLivedIntangibleAssetsNet` 먼저 | `OtherIntangibleAssetsNet` 먼저 | KO 10-K 2022 본문 '기타 무형자산' 635 = 유한 460 + 기타 비한정 175. 유한 쪽은 주석의 부분합이다 |
+| 분기값을 못 만든 항목 | 0 (보고 안 함으로 봄) | NULL, `underivable` 로 센다 | 개념이 그 기간에 보고됐는데 직전 누적이 없으면 모르는 값이지 0 이 아니다 |
+| `sharesbas` 분할 | 공시 원문 | **분할 소급 조정** — `split_adjust`, 분할 이력은 가격 공급자가 준다(§7 의 4단계) | NVDA 2022-09-30 Sharadar 24,600 = 원문 2,460 × 10 (2024-06 10:1 분할). 조정하지 않으면 L4 `dilution_3y` 가 분할을 10배 희석으로 본다 |
+
+**알고도 두는 차이 — 자체 확장 개념.** NVDA FY2023 10-Q 들의 capex 는 `companyfacts` 에 없다(회사 자체 확장 개념으로 적은
+것으로 보인다 — `companyfacts` 는 us-gaap·dei 만 담는다). 같은 값이 1년 뒤 공시의 비교 열에 us-gaap 로 나오지만 그것은
+`datekey` 뒤다. Sharadar 는 그 분기들에 −530·−509·−248·−289·−278 을 갖고, 무료 스토어는 NULL 이며 `after_datekey` 로 센다.
+
+대조 결과(고친 뒤): AAPL·KO 는 10분기 전 열과 `datekey` 가 Sharadar 와 같다. NVDA 는 위 두 차이(운용리스 §8.3 · 자체 확장
+개념)만 남는다.
