@@ -46,6 +46,7 @@ from typing import Any, Protocol
 
 import pandas as pd
 
+from msa.doctor import STORE_LAG_WARN_DAYS
 from msa.fmt import pct
 from msa.io import dump_yaml, to_plain, write_snapshot
 from msa.l5.ladders import tier2_rules
@@ -54,6 +55,9 @@ from msa.ops.journal import load_entries, load_snapshot
 from msa.ops.state_files import Position, PositionsFile, load_positions
 
 TIME_STOP_WARN_DAYS = 30
+#: 마지막 종가가 기준일보다 이만큼(달력일) 넘게 앞이면 문제로 적는다. `msa doctor` 의 스토어
+#: 최신도 경고와 같은 값이다 — 주말·연휴를 품고, 새 판정 기준이 아니다.
+PRICE_STALE_DAYS = STORE_LAG_WARN_DAYS
 # Tier-2 임계는 `l5.ladders.TIER2_FROM_AVG` 가 단일 출처다. 여기서 별칭을 두지 않는다 —
 # 별칭은 아무도 쓰지 않은 채 "여기도 정의가 있다" 는 인상만 준다 (2026-08-25 삭제).
 
@@ -353,6 +357,15 @@ def check_position(
     problems: list[str] = []
     if close is None:
         problems.append(f"{pos.ticker}: {asof} 까지의 가격이 없다 — 가격 기반 판정 전부 불가")
+    else:
+        # 스토어가 멈추면(2026-09-10) 마지막 종가가 기준일보다 한참 앞이다. 판정은 그 가격으로
+        # 하되 몇 일자 가격인지 숨기지 않는다 (AUDIT_MASTER H2, `CLAUDE.md` §2).
+        last_px = pd.Timestamp(s.index[-1]).date()
+        if (asof - last_px).days > PRICE_STALE_DAYS:
+            problems.append(
+                f"{pos.ticker}: 최종 종가가 {last_px} 이다 — 기준일 {asof} 보다 "
+                f"{(asof - last_px).days}일 앞. 스탑·사다리·TP 판정은 {last_px} 종가 기준이다"
+            )
     conds = evaluate_conditions(thesis, prior, prices, asof)
     trig = [c for c in conds if c.kind == "trigger"]
     inv = [c for c in conds if c.kind == "invalidation"]

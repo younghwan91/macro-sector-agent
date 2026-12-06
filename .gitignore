@@ -2,6 +2,11 @@
 __pycache__/
 *.pyc
 .env
+# 공개 저장소다 — 비밀과 개인 보유 내역은 커밋하지 않는다 (AUDIT_MASTER H4)
+.env.*
+!.env.example
+credentials.json
+state/positions.yaml
 *.duckdb
 *.duckdb.wal
 /data/
