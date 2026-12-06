@@ -204,27 +204,60 @@ def _not_a_trap(judged: Mapping[str, Any] | None) -> Result:
     return Result("not_a_trap", True, "판별 통과 · 편입 가능")
 
 
-def _evidence(
-    theme: str, audit: Mapping[str, Any] | None, refuted: int, resolved_ids: set[int]
-) -> Result:
+@dataclass(frozen=True)
+class _Ledger:
+    """한 테마의 증거 처리 대장 요약 — 관문 ③ 의 입력.
+
+    Attributes:
+        refuted: 유효 판정이 `refuted` 인 건수.
+        handled: 유효 판정이 `confirmed`·`refuted` 인 `evidence_id` — **처리됨**.
+        unresolvable: 유효 판정이 `unresolvable` 인 `evidence_id` — 처리가 아니다.
+        error: 대장을 읽지 못했으면 그 사유. None 이면 읽었다(파일이 없는 것도 읽은 것이다).
+    """
+
+    refuted: int = 0
+    handled: frozenset[int] = frozenset()
+    unresolvable: frozenset[int] = frozenset()
+    error: str | None = None
+
+
+#: 판단 불가 근거가 남았을 때 덧붙이는 안내 — 같은 문서를 다시 열어도 대개 같은 결과다.
+_STUCK_HINT = " (판단 불가는 다른 출처로 확인해 `supersedes` 로 덧붙이거나 재판별을 받는다)"
+
+
+def _evidence(theme: str, audit: Mapping[str, Any] | None, ledger: _Ledger) -> Result:
     """관문 ③ — 판별의 근거가 원문 대조를 통과했고 반박·미처리가 없는가.
 
-    `unresolved_ids` 가 있는 신형 다이제스트면 대장이 그 id 를 전부 덮는지 보고, 없는
-    구형이면 대장에 무엇이라도 있는지만 본다.
+    **처리됨은 `confirmed`·`refuted` 뿐이다** (#37, 선택지 a). `unresolvable`("열었지만
+    판단 못 하겠다") 은 미처리로 남고 사유에 "판단 불가 n건" 으로 따로 적힌다 — 사람이
+    시간을 썼다는 사실이 증거를 검증하지는 않는다 (`ops.resolutions` 머리말).
+
+    `unresolved_ids` 가 있는 신형 다이제스트면 대장이 그 id 를 전부 처리했는지 보고, 없는
+    구형이면 처리된 기록이 하나라도 있는지만 본다. 대장을 읽지 못했으면 반박 0건이 아니라
+    **미확인**이다.
 
     Args:
         theme: 테마 id (안내 명령 문구용).
         audit: 이 테마의 증거 실사 결과. None 이면 실사 안 함.
-        refuted: 대장의 `refuted` 건수.
-        resolved_ids: 대장에 기록된 `evidence_id` 집합.
+        ledger: 이 테마의 증거 처리 대장 요약.
 
     Returns:
-        관문 결과. 확인할 근거가 0건이면 통과가 아니다.
+        관문 결과. 확인할 근거가 0건이거나 대장을 읽지 못했으면 통과가 아니다.
     """
     if audit is None:
         return Result("evidence", False, "증거 실사를 안 돌렸다 — 통과가 아니라 미확인이다")
-    if refuted:
-        return Result("evidence", False, f"사람이 원문 대조에서 **반박**한 근거 {refuted}건")
+    if ledger.error is not None:
+        # 깨진 대장 안에 사람이 낸 `refuted` 가 있을 수 있다 — 못 읽은 것을 반박 0건으로
+        # 세면 그 반박이 조용히 사라진다 (`CLAUDE.md` §2, #37). 사유에 "반박" 을 쓰지
+        # 않는다 — `_action_for` 가 그 낱말로 재판별 안내를 고른다.
+        return Result(
+            "evidence",
+            False,
+            f"증거 처리 대장을 읽지 못했다 ({ledger.error}) — 통과가 아니라 미확인이다. "
+            f"`state/evidence_resolutions/{theme}.yaml` 을 고쳐라",
+        )
+    if n := ledger.refuted:
+        return Result("evidence", False, f"사람이 원문 대조에서 **반박**한 근거 {n}건")
     axes = list(audit.get("unverified_axes") or [])
     if axes:
         return Result("evidence", False, f"확인된 근거가 없는 축: {', '.join(axes)}")
@@ -242,25 +275,36 @@ def _evidence(
         # 신형 다이제스트 — **어느 증거가 미처리인지** 안다. 대장에 "무언가" 있다는
         # 사실만으로 전부를 처리됐다고 보면(2026-09 리뷰 이전) 대장에 없는 다른 증거의
         # 미처리 상태가 조용히 통과로 바뀐다 — 대장이 그 특정 id 를 덮는지 확인한다.
-        still_open = {int(x) for x in raw_ids} - resolved_ids
+        still_open = {int(x) for x in raw_ids} - ledger.handled
         if still_open:
+            stuck = still_open & ledger.unresolvable
+            missing = still_open - stuck
+            hint = _STUCK_HINT if stuck else ""
+            parts: list[str] = []
+            if missing:
+                parts.append(f"대장에 없음: {sorted(missing)}")
+            if stuck:
+                parts.append(f"판단 불가 {len(stuck)}건: {sorted(stuck)}")
             return Result(
                 "evidence",
                 False,
-                f"미처리 근거 {len(still_open)}건 (대장에 없음: {sorted(still_open)}) "
-                f"— `msa ops audit-evidence {theme}` 로 열고 대장에 적어라",
+                f"미처리 근거 {len(still_open)}건 ({' · '.join(parts)}) "
+                f"— `msa ops audit-evidence {theme}` 로 열고 대장에 적어라{hint}",
             )
     else:
-        # 구형 다이제스트(개별 id 없음) — 예전 규칙: 대장에 무엇이라도 있으면
-        # 처리된 것으로 본다.
+        # 구형 다이제스트(개별 id 없음) — 예전 규칙: 대장에 처리된(`confirmed`·`refuted`)
+        # 기록이 하나라도 있으면 처리된 것으로 본다. `unresolvable` 은 세지 않는다.
         partial = int(counts.get("partial", 0))
         unread = int(counts.get("unreachable", 0)) + int(counts.get("unsupported", 0))
-        if (partial or unread) and not resolved_ids:
+        if (partial or unread) and not ledger.handled:
+            stuck_n = len(ledger.unresolvable)
+            stuck_note = f" · 판단 불가 {stuck_n}건" if stuck_n else ""
+            hint = _STUCK_HINT if stuck_n else ""
             return Result(
                 "evidence",
                 False,
-                f"미처리 근거 {partial + unread}건 (못 찾은 숫자 {partial} · 못 읽음 {unread}) "
-                f"— `msa ops audit-evidence {theme}` 로 열고 대장에 적어라",
+                f"미처리 근거 {partial + unread}건 (못 찾은 숫자 {partial} · 못 읽음 {unread}"
+                f"{stuck_note}) — `msa ops audit-evidence {theme}` 로 열고 대장에 적어라{hint}",
             )
     verified = int(counts.get("verified", 0))
     return Result("evidence", True, f"근거 {verified}/{checked} 확인 · 반박 0건")
@@ -331,40 +375,46 @@ def _entry(theme: str, rows: Sequence[Mapping[str, Any]]) -> Result:
     return Result("entry", False, "명단에 종목이 없다")
 
 
-def _refuted_counts(themes: Sequence[str]) -> dict[str, tuple[int, set[int]]]:
-    """테마 → (반박 건수, 대장에 기록된 `evidence_id` 집합).
+def _read_ledgers(themes: Sequence[str]) -> dict[str, _Ledger]:
+    """테마 → 증거 처리 대장 요약.
 
     **테마 하나가 실패해도 나머지는 영향받지 않는다** (2026-09 리뷰) — 예전에는
     루프 전체를 `except Exception` 으로 감싸서, 한 테마의 손편집 대장 오타(엉뚱한
     키·문법 오류)가 저장소 **전체**의 반박 건수를 조용히 0 으로 리셋했다. 그 상태에서
     사람이 낸 `refuted` 판정이 ✅ 로 뒤집혀도 아무 로그가 안 남았다.
 
+    **읽지 못한 테마는 반박 0건이 아니다** (#37) — 예전에는 `(0, set())` 로 떨어져 깨진
+    파일 안의 `refuted` 가 사라졌다. 이제 `error` 를 채워 관문 ③ 이 미확인으로 막는다.
+
     Args:
         themes: 테마 id 목록.
 
     Returns:
-        테마 → (반박 건수, 기록된 증거 id 집합). 읽지 못한 테마는 `(0, set())` 이고 경고
-        로그를 남긴다.
+        테마 → 대장 요약. 읽지 못한 테마는 `error` 가 채워지고 경고 로그를 남긴다.
     """
     try:
         from msa.config import paths
         from msa.ops import resolutions as res
     except Exception as e:
         _log.warning("증거 처리 대장 모듈을 불러오지 못했다: %s: %s", type(e).__name__, e)
-        return {t: (0, set()) for t in themes}
+        why = f"대장 모듈 불러오기 실패 — {type(e).__name__}"
+        return {t: _Ledger(error=why) for t in themes}
 
     root = paths().evidence_resolutions
-    out: dict[str, tuple[int, set[int]]] = {}
+    out: dict[str, _Ledger] = {}
     for t in themes:
         try:
             entries = res.effective(root, t)
         except Exception as e:
             _log.warning("`%s` 의 증거 처리 대장을 읽지 못했다: %s: %s", t, type(e).__name__, e)
-            out[t] = (0, set())
+            out[t] = _Ledger(error=type(e).__name__)
             continue
-        out[t] = (
-            sum(1 for e in entries if e.verdict == "refuted"),
-            {e.evidence_id for e in entries},
+        out[t] = _Ledger(
+            refuted=sum(1 for e in entries if e.verdict == "refuted"),
+            handled=frozenset(
+                e.evidence_id for e in entries if e.verdict in ("confirmed", "refuted")
+            ),
+            unresolvable=frozenset(e.evidence_id for e in entries if e.verdict == "unresolvable"),
         )
     return out
 
@@ -401,19 +451,18 @@ def evaluate(digest: Mapping[str, Any]) -> list[Row]:
         entries.append(extra)
 
     names = [str(t.get("theme")) for t in entries]
-    ledger = _refuted_counts(names)
+    ledgers = _read_ledgers(names)
 
     rows: list[Row] = []
     for entry in entries:
         theme = str(entry.get("theme"))
-        refuted, resolved_ids = ledger.get(theme, (0, set()))
         rows.append(
             Row(
                 theme,
                 (
                     _forgotten(entry),
                     _not_a_trap(judged.get(theme)),
-                    _evidence(theme, audits.get(theme), refuted, resolved_ids),
+                    _evidence(theme, audits.get(theme), ledgers[theme]),
                     _balance(theme, bal),
                     _macro(theme, regime),
                     _entry(theme, tri_rows),
