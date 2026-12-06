@@ -954,7 +954,8 @@ def stock_notes(
 
     cands = _sa.candidates(rows, partition="I-A", top_n=top_n)
     if not refresh:
-        cands = [c for c in cands if _sa.read(root, c.ticker) is None]
+        # 합성 노트는 노트가 아니다 — "이미 있다" 로 읽으면 실제 노트를 영영 안 부른다 (#39)
+        cands = [c for c in cands if (n := _sa.read(root, c.ticker)) is None or n.get("synthetic")]
     if not cands:
         typer.echo("부를 종목이 없다 — 구획 I-A 상위가 전부 노트를 갖고 있다")
         raise typer.Exit(0)
@@ -1049,8 +1050,15 @@ def regime(
 
     root = _paths().regime
     if show:
-        doc = _regime.latest(root)
+        got = _regime.pick(root)
+        doc = got.doc
         typer.echo(_analyst.summarize(doc))
+        if got.synthetic:
+            # 합성 레짐은 보여주지 않되 건너뛴 사실은 적는다 (#39, CLAUDE.md §2)
+            typer.echo(
+                f"  합성(--dry-run) 레짐 {len(got.synthetic)}개는 건너뛰었다: "
+                + ", ".join(got.synthetic)
+            )
         if doc:
             for name in sorted(doc.get("classes") or {}):
                 body = doc["classes"][name]

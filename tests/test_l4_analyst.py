@@ -209,3 +209,58 @@ def test_daily_stock_notes_block_reads_the_store(tmp_path: Path, monkeypatch) ->
     digest = {"themes": [{"picks": [{"ticker": "AAA"}, {"ticker": "BBB"}]}]}
     got = D._stock_notes_block(digest)
     assert got == {"AAA": 0.20}, "노트 없는 BBB 는 키가 없어야 한다"
+
+
+# ---------------------------------------------------------------- 합성 노트 (#39)
+
+
+def test_daily_stock_notes_block_puts_skipped_synthetic_in_the_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """합성 노트는 J 에 안 들어가고(기존), **건너뛴 티커가 다이제스트에 남는다** — 로그만으로는
+    리포트를 읽는 사람이 디스크에 남은 합성 노트를 모른다 (`CLAUDE.md` §2)."""
+    from msa.pipeline import daily as D
+
+    monkeypatch.setenv("MSA_STATE", str(tmp_path))
+    analyst.write(tmp_path / "stock_notes", _note(ticker="REAL"))
+    analyst.write(tmp_path / "stock_notes", _note(ticker="FAKE", synthetic=True))
+    digest: dict[str, object] = {
+        "themes": [{"theme": "t1", "picks": [{"ticker": "REAL"}, {"ticker": "FAKE"}]}]
+    }
+    got = D._stock_notes_block(digest)
+    assert set(got) == {"REAL"}
+    assert digest["stock_notes_synthetic"] == ["FAKE"]
+
+    rows = [{"ticker": "REAL", "theme": "t1", "partition": "I-A", "triage": 0.5, "c": 1, "r": 1}]
+    md = "\n".join(
+        D.triage_section_md({"triage": {"rows": rows}, "stock_notes_synthetic": ["FAKE"]})
+    )
+    assert "`FAKE`" in md and "합성" in md
+
+
+def test_stock_notes_cli_recalls_a_ticker_whose_note_is_synthetic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """합성 노트가 "이미 노트가 있다" 로 읽히면 그 종목의 실제 노트를 영영 안 부른다 (#39)."""
+    import json
+
+    from typer.testing import CliRunner
+
+    from msa.cli import app
+
+    monkeypatch.setenv("MSA_STATE", str(tmp_path))
+    day = tmp_path / "daily" / "2026-12-07"
+    day.mkdir(parents=True)
+    rows = [
+        {"ticker": "FAKE", "theme": "t1", "partition": "I-A", "triage": 0.9},
+        {"ticker": "REAL", "theme": "t1", "partition": "I-A", "triage": 0.5},
+    ]
+    digest = {"asof": "2026-12-07", "triage": {"rows": rows}, "themes": []}
+    (day / "digest.json").write_text(json.dumps(digest), encoding="utf-8")
+    analyst.write(tmp_path / "stock_notes", _note(ticker="REAL"))
+    analyst.write(tmp_path / "stock_notes", _note(ticker="FAKE", synthetic=True))
+
+    r = CliRunner().invoke(app, ["stock-notes", "--dry-run"])
+    assert r.exit_code == 0, r.output
+    called = [ln.split()[0] for ln in r.output.splitlines() if ln.startswith("  ")]
+    assert called == ["FAKE"], r.output

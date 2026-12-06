@@ -1126,3 +1126,28 @@ def test_verdict_separates_reached_passes_from_unreached_gates() -> None:
     )
     text = "\n".join(sector.verdict_md(sector.evaluate(d)))
     assert "미도달" in text
+
+
+# ---------------------------------------------------------------- 합성 조사 (#39)
+
+
+def test_balance_gate_names_a_synthetic_only_survey_and_asks_for_a_real_one() -> None:
+    """합성 조사뿐인 테마는 ④ 에서 막히고, 사유가 **합성이라 안 읽었다**고 말한다 —
+    "조사 없음" 으로만 적으면 디스크에 남은 합성 파일을 아무도 모른다 (`CLAUDE.md` §2)."""
+    d = _digest(balance={"surveyed": [], "missing": [], "lines": [], "synthetic": ["t1"]})
+    row = sector.evaluate(d)[0]
+    r = row.gate("balance")
+    assert not r.passed
+    assert "합성" in r.why
+    acts = sector.next_actions([row])
+    assert [a.command for a in acts] == ["msa balance t1"]
+
+
+def test_what_would_change_skips_a_synthetic_survey(tmp_path, monkeypatch) -> None:
+    """합성 조사의 무효화 조건("합성 응답이므로…")을 투자 메모에 싣지 않는다 (#39)."""
+    from msa.l35 import balance as bal
+
+    monkeypatch.setenv("MSA_STATE", str(tmp_path))
+    bal.write(tmp_path / "balance", {**_bal_doc("t1", "balanced"), "synthetic": True})
+    d = _digest(balance={"surveyed": [], "missing": [], "lines": [], "synthetic": ["t1"]})
+    assert sector.what_would_change(sector.evaluate(d)) == {}

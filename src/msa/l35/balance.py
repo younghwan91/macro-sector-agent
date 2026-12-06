@@ -409,6 +409,21 @@ def read(root: Path, theme: str) -> dict[str, Any] | None:
     return dict(raw) if isinstance(raw, Mapping) else None
 
 
+def is_synthetic(doc: Mapping[str, Any] | None) -> bool:
+    """`--dry-run`(MockProvider)이 만든 **합성 조사**인가 — 조사로 읽지 않는다 (#39).
+
+    `--dry-run` 이 쓰기를 끈 것은 #48 부터다. 그 전에 디스크에 남은 합성 문서는 실제 조사
+    자리에 있으므로 읽는 쪽이 거른다. 거른 것은 호출자가 센다 (`CLAUDE.md` §2).
+
+    Args:
+        doc: 수급 문서. `None` 이면 `False`.
+
+    Returns:
+        `synthetic` 표시가 참이면 `True`.
+    """
+    return bool((doc or {}).get("synthetic"))
+
+
 def _asof(doc: Mapping[str, Any]) -> date | None:
     """문서의 조사 기준일.
 
@@ -456,8 +471,8 @@ def rotation(root: Path, themes: Iterable[str], *, n: int, today: date) -> list[
         today: 낡음을 판정할 기준일.
 
     Returns:
-        조사 없는 테마(이름순), 그다음 낡은 테마(`asof` 오래된 순, 날짜를 못 읽으면
-        맨 앞)를 이어 붙여 앞에서 `n` 개.
+        조사 없는 테마(이름순, 합성 조사뿐인 테마 포함), 그다음 낡은 테마(`asof` 오래된 순,
+        날짜를 못 읽으면 맨 앞)를 이어 붙여 앞에서 `n` 개.
     """
     if n <= 0:
         return []
@@ -465,7 +480,8 @@ def rotation(root: Path, themes: Iterable[str], *, n: int, today: date) -> list[
     stale: list[tuple[date, str]] = []
     for t in themes:
         doc = read(root, t)
-        if doc is None:
+        # 합성 조사는 조사가 아니다 — "최근에 조사했다" 로 읽으면 실제 조사를 영영 안 돈다
+        if doc is None or is_synthetic(doc):
             missing.append(str(t))
             continue
         if is_stale(doc, today=today):
@@ -483,10 +499,12 @@ def summarize_theme(doc: Mapping[str, Any] | None, *, today: date | None = None)
         today: 주어지면 조사 경과일과 낡음 표시를 붙인다.
 
     Returns:
-        테마·균형 판정·수요/공급 판정·`ratio_note` 를 담은 마크다운 한 줄.
+        테마·균형 판정·수요/공급 판정·`ratio_note` 를 담은 마크다운 한 줄. 합성 조사면
+        앞에 그렇다고 적는다.
     """
     if not doc:
         return "수급 조사 없음 — 조사를 안 했다는 뜻이지 수급이 중립이라는 뜻이 아니다"
+    mark = "**합성(--dry-run) 문서 — 조사가 아니다** · " if is_synthetic(doc) else ""
     bal = doc.get("balance") or {}
     dem = (doc.get("demand") or {}).get("verdict")
     sup = (doc.get("supply") or {}).get("verdict")
@@ -497,7 +515,7 @@ def summarize_theme(doc: Mapping[str, Any] | None, *, today: date | None = None)
             days = (today - d).days
             age = f" · {days}일 전" + (" **(낡음)**" if days > BALANCE_STALE_DAYS else "")
     return (
-        f"`{doc.get('theme')}` 수급 **{bal.get('verdict')}** "
+        f"{mark}`{doc.get('theme')}` 수급 **{bal.get('verdict')}** "
         f"(수요 {dem} / 공급 {sup}){age} — {bal.get('ratio_note', '')}"
     )
 
