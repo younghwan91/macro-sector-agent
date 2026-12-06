@@ -627,7 +627,7 @@ def test_run_backtest_frames_and_write_outputs(themes: ThemeSet, tmp_path: Path)
         "report.txt",
     ):
         assert (out / f).exists(), f
-    txt = (out / "report.txt").read_text()
+    txt = (out / "report.txt").read_text(encoding="utf-8")
     assert "판정: PASS" in txt and "CAGR" not in txt and "Sharpe" not in txt
     # JSON 은 numpy 스칼라 없이 평문이어야 한다 (숫자는 숫자로)
     import json

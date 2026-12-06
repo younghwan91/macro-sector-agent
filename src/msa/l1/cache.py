@@ -79,7 +79,7 @@ class FingerprintCache:
 
     @staticmethod
     def read_meta(path: Path) -> dict[str, Any]:
-        out: dict[str, Any] = json.loads(path.read_text())
+        out: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
         return out
 
     @staticmethod

@@ -175,7 +175,7 @@ def test_deliver_send_false_is_suppressed_and_never_touches_channel(
     monkeypatch.setenv("MSA_TELEGRAM_CHAT_ID", "42")
     res = deliver(_all_alerts()[:2], tmp_path, notifier=Boom(), send=False)
     assert res.status == "suppressed" and res.sent == 0 and res.failed == 0
-    assert len(json.loads((tmp_path / "alerts.json").read_text())) == 2
+    assert len(json.loads((tmp_path / "alerts.json").read_text(encoding="utf-8"))) == 2
 
 
 def test_deliver_not_configured_still_writes_json(
@@ -186,7 +186,7 @@ def test_deliver_not_configured_still_writes_json(
     assert telegram_config() is None
     res = deliver(_all_alerts()[:2], tmp_path)
     assert res.status == "not_configured" and res.sent == 0
-    data = json.loads((tmp_path / "alerts.json").read_text())
+    data = json.loads((tmp_path / "alerts.json").read_text(encoding="utf-8"))
     assert len(data) == 2 and data[0]["kind"] == "daily_digest" and data[0]["text"]
     # 토큰만 있고 chat_id 없음 → 여전히 not configured
     monkeypatch.setenv("MSA_TELEGRAM_TOKEN", "x")

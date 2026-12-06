@@ -29,10 +29,11 @@
 
 ## 시작하기
 
-Python 3.12 이상과 [uv](https://docs.astral.sh/uv/)가 필요합니다. 아래 명령은 `make` 없이 실행됩니다.
+Python 3.12 이상과 [uv](https://docs.astral.sh/uv/)가 필요합니다. 아래 명령은 `make` 없이 실행되며, Windows(PowerShell)에서도 CI가 매번 그대로 실행합니다.
 
 ```bash
-git clone https://github.com/younghwan91/macro-sector-agent && cd macro-sector-agent
+git clone https://github.com/younghwan91/macro-sector-agent
+cd macro-sector-agent
 uv sync                          # 의존성 설치 (make install)
 uv run msa doctor                # 이 머신에서 무엇을 돌릴 수 있는지 점검
 uv run msa demo                  # 키·데이터 없이 합성 스토어로 일일 파이프라인 전체 실행

@@ -104,7 +104,9 @@ def write_fred_cache(symbol: str, series: pd.Series, meta: Mapping[str, Any] | N
         meta_d: dict[str, Any] = dict(meta)
         meta_d["fetched_at"] = pd.Timestamp.now().isoformat(timespec="seconds")
         meta_d["n_obs"] = len(s)
-        cache.with_suffix(".meta.json").write_text(json.dumps(meta_d, ensure_ascii=False, indent=1))
+        cache.with_suffix(".meta.json").write_text(
+            json.dumps(meta_d, ensure_ascii=False, indent=1), encoding="utf-8"
+        )
     return cache
 
 

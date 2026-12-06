@@ -259,7 +259,7 @@ def test_scan_dirs_lists_dated_snapshots(tmp_path: Path) -> None:
     assert scan_dirs(tmp_path / "none") == []
     for name in ("2026-08-14", "2026-07-31", "latest", "2026-13-99"):
         (tmp_path / name).mkdir()
-    (tmp_path / "2026-01-01.txt").write_text("x")
+    (tmp_path / "2026-01-01.txt").write_text("x", encoding="utf-8")
     got = scan_dirs(tmp_path)
     assert [str(d) for d, _ in got] == ["2026-07-31", "2026-08-14"]
     assert got[-1][1] == tmp_path / "2026-08-14"

@@ -298,6 +298,7 @@ class ClaudeCodeProvider:
                 env=_child_env(use_api_key=self.use_api_key),
                 cwd=self._work_dir(),
                 check=False,
+                encoding="utf-8",
             )
         except subprocess.TimeoutExpired as e:
             raise ProviderError(

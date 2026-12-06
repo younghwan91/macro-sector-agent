@@ -49,7 +49,9 @@ def theme_record(
 
 def write_themes(tmp_path: Path, recs: list[dict[str, Any]]) -> ThemeSet:
     p = tmp_path / "themes.yaml"
-    p.write_text(yaml.safe_dump({"schema_version": 1, "defaults": {}, "themes": recs}))
+    p.write_text(
+        yaml.safe_dump({"schema_version": 1, "defaults": {}, "themes": recs}), encoding="utf-8"
+    )
     return load_themes(p)
 
 

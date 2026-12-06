@@ -550,13 +550,17 @@ def test_same_round_rerun_sees_the_prior_output(tmp_path: Path) -> None:
     `supersedes: null` 로 저장돼 표류 추적이 사라졌다 (docs/05 §4)."""
     root = tmp_path / "theses"
     (root / "2026-08-14").mkdir(parents=True)
-    (root / "2026-08-14" / "uranium.thesis.yaml").write_text("theme_id: uranium\n")
+    (root / "2026-08-14" / "uranium.thesis.yaml").write_text(
+        "theme_id: uranium\n", encoding="utf-8"
+    )
     assert find_prior_thesis(root, "uranium", "2026-08-14") == (
         root / "2026-08-14" / "uranium.thesis.yaml"
     )
     # 더 옛 라운드가 함께 있으면 최신을 고른다
     (root / "2026-07-01").mkdir()
-    (root / "2026-07-01" / "uranium.thesis.yaml").write_text("theme_id: uranium\n")
+    (root / "2026-07-01" / "uranium.thesis.yaml").write_text(
+        "theme_id: uranium\n", encoding="utf-8"
+    )
     assert find_prior_thesis(root, "uranium", "2026-08-14").parent.name == "2026-08-14"
     # 미래 라운드는 여전히 보지 않는다
     assert find_prior_thesis(root, "uranium", "2026-07-15").parent.name == "2026-07-01"

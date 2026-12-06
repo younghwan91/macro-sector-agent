@@ -19,6 +19,10 @@ def main() -> int:
     from _l3_synth import write_scan_dir
     from typer.testing import CliRunner
 
+    from msa.console import ensure_utf8_stdio
+
+    ensure_utf8_stdio()
+
     with tempfile.TemporaryDirectory() as tmp:
         write_scan_dir(Path(tmp))
         prev = os.environ.get("MSA_STATE")

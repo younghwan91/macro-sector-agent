@@ -48,10 +48,10 @@ def test_positions_roundtrip_and_avg_price(tmp_path: Path) -> None:
 def test_positions_schema_violations_raise(tmp_path: Path) -> None:
     p = tmp_path / "positions.yaml"
     raw = {"asof": "2026-09-01", "positions": [{"ticker": "X", "theme": "t", "role": "hero"}]}
-    p.write_text(yaml.safe_dump(raw))
+    p.write_text(yaml.safe_dump(raw), encoding="utf-8")
     with pytest.raises(StateFileError, match="role"):
         load_positions(p)
-    p.write_text(yaml.safe_dump({"nope": 1}))
+    p.write_text(yaml.safe_dump({"nope": 1}), encoding="utf-8")
     with pytest.raises(StateFileError):
         load_positions(p)
     # 틀린 날짜 문자열은 조용히 date.min 이 되지 않는다
@@ -67,7 +67,7 @@ def test_positions_schema_violations_raise(tmp_path: Path) -> None:
         thesis_snapshot="j",
         journal_entry="j",
     )
-    p.write_text(yaml.safe_dump(raw))
+    p.write_text(yaml.safe_dump(raw), encoding="utf-8")
     with pytest.raises(StateFileError, match="날짜 형식"):
         load_positions(p)
 
@@ -87,7 +87,8 @@ def test_watchlist_requires_waiting_condition(tmp_path: Path) -> None:
                     }
                 ]
             }
-        )
+        ),
+        encoding="utf-8",
     )
     with pytest.raises(StateFileError, match="waiting_condition"):
         load_watchlist(p)
@@ -148,7 +149,8 @@ def test_rejections_path_enum_and_confidence_key_required(tmp_path: Path) -> Non
                     }
                 ]
             }
-        )
+        ),
+        encoding="utf-8",
     )
     with pytest.raises(StateFileError, match="path"):
         load_rejections(p)
@@ -167,7 +169,8 @@ def test_rejections_path_enum_and_confidence_key_required(tmp_path: Path) -> Non
                     }
                 ]
             }
-        )
+        ),
+        encoding="utf-8",
     )
     with pytest.raises(StateFileError, match="cycle_confidence"):
         load_rejections(p)

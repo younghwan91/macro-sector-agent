@@ -11,8 +11,8 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
+import sys
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, is_dataclass
@@ -138,7 +138,7 @@ def write_snapshot(
 
 @contextmanager
 def dir_lock(directory: Path | str, name: str = ".lock") -> Iterator[None]:
-    """디렉터리 단위 프로세스 간 잠금 (`fcntl.flock`).
+    """디렉터리 단위 프로세스 간 잠금 (POSIX `fcntl.flock`, Windows `msvcrt.locking`).
 
     누적 파일(읽고→고쳐→쓰기)을 여러 프로세스가 동시에 갱신할 때 쓴다. 잠금이 없으면
     늦게 쓴 쪽이 먼저 쓴 쪽의 행을 지운다 — 그리고 **아무 오류도 나지 않는다**. 조용히
@@ -149,12 +149,41 @@ def dir_lock(directory: Path | str, name: str = ".lock") -> Iterator[None]:
     d = Path(directory)
     d.mkdir(parents=True, exist_ok=True)
     lock_path = d / name
-    with lock_path.open("a+") as fh:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+    with lock_path.open("a+", encoding="utf-8") as fh:
+        _lock(fh.fileno())
         try:
             yield
         finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            _unlock(fh.fileno())
+
+
+# `fcntl` 은 POSIX 전용이다 — 모듈 맨 위에서 import 하면 Windows 에서 `msa.io` 를 읽는 모든 것이
+# ImportError 로 죽는다(#19). Windows 는 첫 바이트에 대한 `msvcrt.locking` 으로 같은 일을 한다.
+if sys.platform == "win32":
+    import msvcrt
+    import os
+
+    def _lock(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        while True:  # LK_LOCK 은 10초 재시도 뒤 OSError — flock 처럼 얻을 때까지 기다린다
+            try:
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+                return
+            except OSError:
+                continue
+
+    def _unlock(fd: int) -> None:
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+
+else:
+    import fcntl
+
+    def _lock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+
+    def _unlock(fd: int) -> None:
+        fcntl.flock(fd, fcntl.LOCK_UN)
 
 
 def code_fingerprint(*modules: str) -> str:

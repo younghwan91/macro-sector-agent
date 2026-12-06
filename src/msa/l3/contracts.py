@@ -466,7 +466,7 @@ def assemble_inputs(
         scorecard=card,
         members=tuple(members),
         prior_thesis=load_prior_thesis(prior_path),
-        prior_thesis_path=str(prior_path.relative_to(state_dir)) if prior_path else None,
+        prior_thesis_path=prior_path.relative_to(state_dir).as_posix() if prior_path else None,
         cases=cases,
         scan_dir=f"state/scans/{scan_dir.name}",  # 라벨 — 절대경로를 thesis 에 남기지 않는다
         warnings=tuple(warnings),

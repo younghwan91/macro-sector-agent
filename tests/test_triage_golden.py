@@ -21,7 +21,7 @@ FIXTURE = Path(__file__).parent / "fixtures" / "triage" / "digest-2026-08-29.jso
 
 @pytest.fixture(scope="module")
 def rows() -> list[triage.TriageRow]:
-    return triage.score_digest(json.loads(FIXTURE.read_text()))
+    return triage.score_digest(json.loads(FIXTURE.read_text(encoding="utf-8")))
 
 
 def test_partition_ia_matches_that_days_headline(rows: list[triage.TriageRow]) -> None:

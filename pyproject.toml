@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [project.scripts]
-msa = "msa.cli:app"
+msa = "msa.cli:main"
 
 [dependency-groups]
 dev = [
@@ -44,6 +44,11 @@ src = ["src", "tests"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+# PLW1514: 인코딩 없는 open()/read_text()/write_text() 는 Windows 에서 cp1252 로 읽고 써서
+# 한국어 YAML·리포트가 깨진다(#19). 아직 preview 규칙이라 그 하나만 명시적으로 켠다.
+extend-select = ["PLW1514"]
+preview = true
+explicit-preview-rules = true
 # 한국어 문서의 인쇄용 기호(× − 등)는 의도한 것이다 — 영문자로 바꾸지 않는다.
 ignore = ["RUF001", "RUF002", "RUF003"]
 

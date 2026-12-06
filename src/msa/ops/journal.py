@@ -788,7 +788,13 @@ class Violation:
 
 def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
     """`git -C repo …`. `check` 면 0 아닌 종료는 `RuntimeError` — 조용히 빈 출력을 내지 않는다."""
-    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=False)
+    r = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        encoding="utf-8",
+    )
     if check and r.returncode != 0:
         raise RuntimeError(f"git {' '.join(args)} 실패: {r.stderr.strip()}")
     return r
@@ -835,7 +841,9 @@ def install_hook(repo: Path, *, force: bool = False) -> Path:
         )
     target.write_text(
         "#!/usr/bin/env sh\n"
-        'exec "$(git rev-parse --show-toplevel)/scripts/journal-precommit.sh" "$@"\n'
+        'exec "$(git rev-parse --show-toplevel)/scripts/journal-precommit.sh" "$@"\n',
+        encoding="utf-8",
+        newline="\n",  # Windows 의 CRLF 는 셔뱅을 `sh\r` 로 만들어 훅이 안 돈다
     )
     target.chmod(0o755)
     return target

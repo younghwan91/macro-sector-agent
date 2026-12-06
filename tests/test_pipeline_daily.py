@@ -678,7 +678,7 @@ def test_readme_lists_the_real_daily_steps() -> None:
 
     want = " · ".join(DAILY_STEPS)
     guide = Path(__file__).resolve().parents[1] / "docs" / "guide.md"
-    assert want in guide.read_text(), (
+    assert want in guide.read_text(encoding="utf-8"), (
         f"docs/guide.md 의 `msa run daily` 단계 목록이 낡았다 — {want}"
     )
 

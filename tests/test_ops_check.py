@@ -131,7 +131,9 @@ def test_run_check_writes_report_alerts_and_journal_draft(tmp_path: Path) -> Non
     repo = tmp_path
     jdir = repo / "journal"
     jdir.mkdir()
-    (jdir / "2026-09-01-uranium-entry.thesis.yaml").write_text(yaml.safe_dump(make_thesis()))
+    (jdir / "2026-09-01-uranium-entry.thesis.yaml").write_text(
+        yaml.safe_dump(make_thesis()), encoding="utf-8"
+    )
     ppath = repo / "state" / "positions.yaml"
     save_positions(ppath, PositionsFile(ASOF, [_pos(), _pos(ticker="UEC", role="torque")]))
     rep = run_check(
@@ -151,9 +153,9 @@ def test_run_check_writes_report_alerts_and_journal_draft(tmp_path: Path) -> Non
     )
     assert rep.out_dir is not None
     assert (rep.out_dir / "report.txt").exists()
-    text = (rep.out_dir / "report.txt").read_text()
+    text = (rep.out_dir / "report.txt").read_text(encoding="utf-8")
     assert "주문은 내지 않으며" in text and "CCJ" in text and "UEC" in text
-    draft = yaml.safe_load((rep.out_dir / "journal-draft-uranium.yaml").read_text())
+    draft = yaml.safe_load((rep.out_dir / "journal-draft-uranium.yaml").read_text(encoding="utf-8"))
     assert draft["type"] == "check" and len(draft["trigger_status"]) == 3
     assert len(rep.alerts) == 2  # 두 종목 모두 사다리 2단 충족
 
@@ -206,7 +208,9 @@ def test_store_price_source_prefetch_is_one_query_and_memoized() -> None:
 def test_run_check_prefetches_position_and_dsl_tickers(tmp_path: Path) -> None:
     jdir = tmp_path / "journal"
     jdir.mkdir()
-    (jdir / "2026-09-01-uranium-entry.thesis.yaml").write_text(yaml.safe_dump(make_thesis()))
+    (jdir / "2026-09-01-uranium-entry.thesis.yaml").write_text(
+        yaml.safe_dump(make_thesis()), encoding="utf-8"
+    )
     ppath = tmp_path / "positions.yaml"
     save_positions(ppath, PositionsFile(ASOF, [_pos()]))
     store = _FakeStore({"CCJ": _series([50.0] * 60, ASOF), "URA": _series([30.0] * 60, ASOF)})

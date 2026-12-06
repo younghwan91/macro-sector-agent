@@ -234,7 +234,9 @@ def test_check_mixed_file_checks_open_and_lists_proposed(tmp_path: Path) -> None
 
     jdir = tmp_path / "journal"
     jdir.mkdir()
-    (jdir / "2026-09-01-uranium-entry.thesis.yaml").write_text(yaml_text(make_thesis()))
+    (jdir / "2026-09-01-uranium-entry.thesis.yaml").write_text(
+        yaml_text(make_thesis()), encoding="utf-8"
+    )
     prop = position_from_plan(_plan("UEC", "torque", w=0.1), asof=ASOF)
     ppath = tmp_path / "state" / "positions.yaml"
     save_positions(ppath, PositionsFile(date(2026, 12, 15), [make_position(), prop]))

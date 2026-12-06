@@ -119,9 +119,9 @@ def test_dump_json_yaml_and_snapshot(tmp_path: Path) -> None:
         texts={"report.txt": "본문"},
         jsons={"meta.json": {"a": 1}},
     )
-    assert (d / "t.csv").read_text().splitlines()[0] == "id,x"
+    assert (d / "t.csv").read_text(encoding="utf-8").splitlines()[0] == "id,x"
     assert (d / "report.txt").read_text(encoding="utf-8") == "본문"
-    assert json.loads((d / "meta.json").read_text()) == {"a": 1}
+    assert json.loads((d / "meta.json").read_text(encoding="utf-8")) == {"a": 1}
 
 
 def test_load_yaml_mapping_required_keys_and_custom_error(tmp_path: Path) -> None:
