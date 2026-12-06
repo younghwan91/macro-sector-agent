@@ -651,6 +651,7 @@ def render_digest_md(digest: dict[str, Any]) -> str:
         "",
         # 제목의 날짜는 요청한 날짜다 — 데이터가 그보다 이전이면 **바로 여기서** 말한다.
         *([f"> **{asof_note(digest['scan'])}**", ""] if digest["scan"].get("asof_clamped") else []),
+        *([f"> {digest['scan']['store_note']}", ""] if digest["scan"].get("store_note") else []),
         f"스캔 기준일 {digest['scan'].get('asof')} (스토어 {digest['scan'].get('store_end')}) · "
         "기준 다이제스트 "
         + (
@@ -1696,6 +1697,8 @@ def run_daily(
             # `asof` 것이다. 둘이 갈라졌으면 갈라졌다고 적는다 (`CLAUDE.md` §2).
             "asof_requested": scan.meta.get("asof_requested"),
             "asof_clamped": scan.meta.get("asof_clamped"),
+            # 합성·무료 스토어로 만든 다이제스트는 머리에 출처를 단다 (docs/28 §3.6)
+            "store_note": scan.meta.get("store_note"),
         },
         "themes": themes,
         # 판별 결과의 모집단은 **상위 K 가 아니라 판별된 전부**다. 상위 K 로 세면 순위 밖의

@@ -121,6 +121,8 @@ P2 의 구성 규칙·비교 기준은 `docs/28-design-question-free-data.md`(�
 | 2026-12-06 | P0-2 | #15 | README "무엇이 있으면 무엇을 돌릴 수 있나" 표, `make` 없는 명령 |
 | 2026-12-06 | P0-3 | #16 | `CONTRIBUTING.md`, 이슈 양식 4종, 라벨 `data`·`design`, good first issue #17·#18·#19 |
 | 2026-12-06 | P1 | #20 | `msa demo` — 합성 스토어(테마 6·종목 48)로 실제 일일 파이프라인. `STORE_SCHEMA`·`store_meta` 계약, 빈 ETF 요청 수정 |
+| 2026-12-07 | P2 사전 등록 | #24 | `docs/28` — 구성 규칙·비교 기준·결과별 조치 |
+| 2026-12-07 | P2-1 | #26 | 선언 스토어 경로: 백테스트 차단 4곳, 스캔 리포트·다이제스트·doctor 출처 표기, ETF 를 스토어 prices 에서 |
 
 P1 중 발견한 기존 문제 (이번 변경과 무관, main 에서도 같음): `make test-all` 의 `test_store_data.py` 2건이 실패한다 —
 NVDA 2024-06-06 조정 종가 기대값 120.793 vs 현재 스토어 120.654, 가격 없는 폐지 종목 허용 1 vs 실제 2(`EZT`·`TPTA`).
