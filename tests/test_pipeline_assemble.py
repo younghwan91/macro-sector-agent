@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -439,6 +440,65 @@ def test_assemble_inputs_broken_thesis_is_skipped_with_reason(tmp_path: Path) ->
             asof=ASOF, themes=["uranium"], picks_root=picks, theses_root=theses, out_dir=out
         )
     assert "thesis 계약 위반" in str(ei.value) and "invalidations" in str(ei.value)
+
+
+def test_reassemble_same_out_drops_stale_thesis_and_counts_it(tmp_path: Path) -> None:
+    """#40 — 같은 출력 디렉터리에 테마를 줄여 다시 조립하면 빠진 테마의 thesis 가 남지 않는다."""
+    picks, theses, out = _seed_state(tmp_path)
+    _write_ranking(picks, "2026-08-14", "lithium", _ranking([("ALB", "ELIGIBLE", 0.6, 90.0, 2e8)]))
+    (out / "returns.csv").parent.mkdir(parents=True)
+    (out / "returns.csv").write_text("date,CCJ\n2026-08-21,0.01\n", encoding="utf-8")
+    first = assemble_inputs(
+        asof=ASOF, themes=["uranium", "lithium"], picks_root=picks, theses_root=theses, out_dir=out
+    )
+    assert first.themes_included == ["uranium", "lithium"]
+    assert set(load_theses(out / "theses")) == {"uranium", "lithium"}
+    assert first.report["previous_bundle"]["removed"] == []
+
+    second = assemble_inputs(
+        asof=ASOF, themes=["uranium"], picks_root=picks, theses_root=theses, out_dir=out
+    )
+    assert second.out_dir == out
+    assert set(load_theses(out / "theses")) == set(second.themes_included) == {"uranium"}
+    assert not (out / "theses" / "lithium.yaml").exists()
+    prev = second.report["previous_bundle"]
+    assert prev["existed"] is True
+    assert prev["removed"] == ["theses/lithium.yaml"] and prev["n_removed"] == 1
+    # 묶음이 쓰지 않는 파일(사람이 둔 returns.csv)은 지우지 않고 옮겨 두며 그것도 적는다
+    assert prev["kept"] == ["returns.csv"]
+    assert (out / "returns.csv").read_text(encoding="utf-8").startswith("date,CCJ")
+    assert "theses/lithium.yaml" in second.report_text
+    saved = json.loads((out / "assemble_report.json").read_text(encoding="utf-8"))
+    assert saved["previous_bundle"]["n_removed"] == 1
+    # 교체용 임시 디렉터리가 남지 않는다
+    assert [x.name for x in out.parent.iterdir() if x.name.startswith(f".{out.name}")] == []
+
+
+def test_failed_reassemble_leaves_previous_bundle_intact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    picks, theses, out = _seed_state(tmp_path)
+    assemble_inputs(
+        asof=ASOF, themes=["uranium"], picks_root=picks, theses_root=theses, out_dir=out
+    )
+    before = (out / "picks.csv").read_text(encoding="utf-8")
+
+    def boom(_d: Path) -> None:
+        raise InputError("재검증 실패 (테스트)")
+
+    monkeypatch.setattr("msa.pipeline.assemble.load_theses", boom)
+    with pytest.raises(InputError, match="재검증 실패"):
+        assemble_inputs(
+            asof=ASOF,
+            themes=["uranium"],
+            picks_root=picks,
+            theses_root=theses,
+            out_dir=out,
+            top_per_theme=1,  # picks.csv 가 달라지게 — 옛 코드는 여기서 덮어쓰고 터졌다
+        )
+    assert (out / "picks.csv").read_text(encoding="utf-8") == before
+    assert set(load_theses(out / "theses")) == {"uranium"}
+    assert [x.name for x in out.parent.iterdir() if x.name.startswith(f".{out.name}")] == []
 
 
 def _synthetic_daily_ew(themes: list[str]) -> pd.DataFrame:
