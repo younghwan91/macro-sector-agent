@@ -750,10 +750,16 @@ def balance_section_md(digest: dict[str, Any]) -> list[str]:
         digest: `balance` 블록(`_balance_block` 산출)이 붙은 다이제스트.
 
     Returns:
-        수급 절 마크다운 줄 목록. 요약 줄·누락 목록·읽지 못한 조사가 모두 없으면 빈 목록.
+        수급 절 마크다운 줄 목록. 요약 줄·누락 목록·읽지 못한 조사·합성 조사가 모두 없으면
+        빈 목록.
     """
     block = digest.get("balance") or {}
-    if not (block.get("lines") or block.get("missing") or block.get("unreadable")):
+    if not (
+        block.get("lines")
+        or block.get("missing")
+        or block.get("unreadable")
+        or block.get("synthetic")
+    ):
         return []
     out = ["", "## 수급 균형 — 수요 나누기 공급 (읽는 문서 · 점수 아님)", ""]
     out += [f"- {ln}" for ln in (block.get("lines") or [])]
@@ -761,6 +767,12 @@ def balance_section_md(digest: dict[str, Any]) -> list[str]:
         f"- **`{t}` 조사를 읽지 못했다** ({why}) — 조사가 없는 것이 아니라 파일이 깨졌다."
         for t, why in sorted((block.get("unreadable") or {}).items())
     ]
+    if block.get("synthetic"):
+        names = " · ".join(f"`{t}`" for t in block["synthetic"])
+        out.append(
+            f"- **합성(--dry-run) 문서뿐이라 판정에 쓰지 않았다 ({len(block['synthetic'])}건): "
+            f"{names}** — 조사가 아니다. 지우거나 `msa balance <theme>` 으로 실제 조사를 돌린다."
+        )
     if block.get("missing"):
         names = " · ".join(f"`{t}`" for t in block["missing"])
         out += [
@@ -790,6 +802,15 @@ def triage_section_md(digest: dict[str, Any]) -> list[str]:
     if not rows:
         return []
     out = ["", "## 트리아지 — 읽는 순서", "", str(block.get("claim_note", "")), ""]
+    fake = digest.get("stock_notes_synthetic") or []
+    if fake:
+        # 합성 노트는 J 에 안 들어갔다 — 그 사실이 표 앞에 있어야 J 를 읽을 수 있다 (#39)
+        out += [
+            f"- **합성(--dry-run) 종목 노트 {len(fake)}건은 J 에 넣지 않았다**: "
+            + " · ".join(f"`{t}`" for t in fake)
+            + " — 지우거나 `msa stock-notes --refresh` 로 다시 돌린다.",
+            "",
+        ]
     for part in triage_mod.PARTITION_ORDER:
         group = [r for r in rows if r.get("partition") == part]
         if not group:
@@ -1533,7 +1554,8 @@ def _regime_block(digest: dict[str, Any]) -> dict[str, Any]:
     레짐이 없으면 `tilts` 가 비고 계수는 1.0 이 된다 — **없는 것을 중립이라 말하지 않는다.**
     `note` 가 어느 쪽인지 적는다. 기준일 뒤 주의 레짐은 읽지 않고(look-ahead, #38), 고른
     레짐이 몇 주 전 것인지와 `REGIME_STALE_WEEKS` 를 넘었는지를 `note` 에 적는다.
-    낡은 레짐도 계수는 그대로 곱한다 — 경고만 단다.
+    낡은 레짐도 계수는 그대로 곱한다 — 경고만 단다. 디스크에 남은 합성(`--dry-run`)
+    레짐은 고르지 않고 건너뛴 파일을 `synthetic_skipped`·`note` 에 싣는다 (#39).
 
     Args:
         digest: `asof`(기준일 ISO 날짜)·`themes`·(있으면) `balance.surveyed` 가 있는
@@ -1541,8 +1563,8 @@ def _regime_block(digest: dict[str, Any]) -> dict[str, Any]:
             나이를 재지 않는다고 `note` 에 적는다.
 
     Returns:
-        `week`·`age_weeks`·`stale`·`note`·`declared`·`tilts`(계수가 1.0 이 아닌 테마 →
-        R 계수) 키의 dict.
+        `week`·`age_weeks`·`stale`·`synthetic_skipped`·`note`·`declared`·`tilts`(계수가
+        1.0 이 아닌 테마 → R 계수) 키의 dict.
     """
     from msa.l2 import analyst as regime_analyst
     from msa.l2 import regime as regime_mod
@@ -1560,6 +1582,7 @@ def _regime_block(digest: dict[str, Any]) -> dict[str, Any]:
             "week": None,
             "age_weeks": None,
             "stale": False,
+            "synthetic_skipped": [],
             "note": f"매크로 레짐을 읽지 못했다 ({type(e).__name__}: {e}) — R 계수 전부 1.0",
             "declared": regime_mod.declared_constants(),
             "tilts": {},
@@ -1576,6 +1599,7 @@ def _regime_block(digest: dict[str, Any]) -> dict[str, Any]:
         "week": got.week if doc else None,
         "age_weeks": got.age_weeks if doc else None,
         "stale": got.stale if doc else False,
+        "synthetic_skipped": list(got.synthetic),
         "note": _regime_note(regime_analyst.summarize(doc), got, asof, have_doc=bool(doc)),
         "declared": regime_mod.declared_constants(),
         # **1.0 인 것은 싣지 않는다** — 계수가 붙은 테마만 남겨야 무엇이 실제로 밀렸는지 보인다
@@ -1584,7 +1608,7 @@ def _regime_block(digest: dict[str, Any]) -> dict[str, Any]:
 
 
 def _regime_note(summary: str, got: Pick, asof: date | None, *, have_doc: bool) -> str:
-    """레짐 요약 한 줄에 **나이·낡음·건너뛴 파일**을 붙인다 — 숨기지 않는다 (#38).
+    """레짐 요약 한 줄에 **나이·낡음·건너뛴 파일**을 붙인다 — 숨기지 않는다 (#38·#39).
 
     Args:
         summary: `analyst.summarize` 의 한 줄.
@@ -1615,20 +1639,29 @@ def _regime_note(summary: str, got: Pick, asof: date | None, *, have_doc: bool) 
             f"파일명이 ISO 주(YYYY-Www)가 아니라 건너뛴 파일 {len(got.skipped)}개: "
             + ", ".join(got.skipped)
         )
+    if got.synthetic:
+        # 합성 레짐을 건너뛰지 않았다면 이 파일이 골라졌다 — 왜 그 주가 아닌지를 적는다 (#39)
+        parts.append(
+            f"**합성(--dry-run) 레짐 {len(got.synthetic)}개는 판정으로 읽지 않았다**: "
+            + ", ".join(got.synthetic)
+            + " — 지우거나 `msa regime` 으로 그 주를 다시 돌린다"
+        )
     return " · ".join(parts)
 
 
 def regime_warning_md(digest: dict[str, Any]) -> list[str]:
-    """레짐이 낡았으면 사람이 읽는 다이제스트 머리에 경고 한 줄을 단다 (#38).
+    """레짐이 낡았거나 합성 레짐을 건너뛰었으면 다이제스트 머리에 경고 한 줄을 단다
+    (#38·#39).
 
     Args:
         digest: (있으면) `regime` 블록(`_regime_block` 산출)이 붙은 다이제스트.
 
     Returns:
-        경고 인용 줄과 빈 줄. 레짐 블록이 없거나 낡지 않았으면 빈 목록.
+        경고 인용 줄과 빈 줄. 레짐 블록이 없거나, 낡지 않았고 건너뛴 합성 레짐도 없으면
+        빈 목록.
     """
     block = digest.get("regime") or {}
-    if not block.get("stale"):
+    if not (block.get("stale") or block.get("synthetic_skipped")):
         return []
     return [f"> {block.get('note')}", ""]
 
@@ -1640,8 +1673,12 @@ def _stock_notes_block(digest: dict[str, Any]) -> dict[str, float]:
     특수해가 된다. 없음을 0 으로 채우면 분석가를 안 부른 종목이 "재무가 무너지는 종목" 과
     같은 값을 받는다 (`CLAUDE.md` §2).
 
+    합성(`--dry-run`) 노트는 J 에 넣지 않고, 건너뛴 티커를 `digest["stock_notes_synthetic"]`
+    에 적는다 — 로그만으로는 리포트를 읽는 사람이 모른다 (#39, `CLAUDE.md` §2).
+
     Args:
         digest: `themes[*].picks` 가 있는 다이제스트 — 노트를 찾을 티커 모집단.
+            `stock_notes_synthetic` 키를 여기서 쓴다.
 
     Returns:
         티커 → `J_ticker` 성분. 노트가 없는 티커는 키가 없고, 노트 디렉터리를
@@ -1663,6 +1700,7 @@ def _stock_notes_block(digest: dict[str, Any]) -> dict[str, float]:
         # **조용히 버리지 않는다** (`CLAUDE.md` §2). --dry-run 산출이 스토어에 남아 있다는
         # 사실을 사람이 알아야 지울지 다시 돌릴지 정한다.
         log.warning("합성 노트 %d건은 점수에서 제외했다: %s", len(skipped), " ".join(skipped))
+    digest["stock_notes_synthetic"] = skipped
     return got
 
 
@@ -1724,7 +1762,8 @@ def _balance_block(digest: dict[str, Any]) -> dict[str, Any]:
 
     **점수에 안 들어간다.** 읽기만 하고 트리아지에 전달하지 않는다 — 수급이 타이트한 것과
     지금 살 자리인 것은 다른 명제다. 조사가 **없는** 편입 가능 테마를 짚는 것이 이 블록의
-    절반이다: 없는 것을 "중립" 으로 읽지 않는다 (`CLAUDE.md` §2).
+    절반이다: 없는 것을 "중립" 으로 읽지 않는다 (`CLAUDE.md` §2). 합성(`--dry-run`)
+    조사는 판정으로 읽지 않고 `synthetic` 에 세어 싣는다 (#39).
 
     Args:
         digest: `judged` 가 있는 다이제스트 — 편입 가능 테마를 읽는다.
@@ -1732,7 +1771,7 @@ def _balance_block(digest: dict[str, Any]) -> dict[str, Any]:
     Returns:
         `surveyed`(조사가 있는 테마)·`missing`(편입 가능인데 조사 없음)·
         `lines`(요약 줄)·`verdicts`(테마 → 수급 판정)·`unreadable`(읽지 못한 조사 →
-        사유) 키의 dict.
+        사유)·`synthetic`(합성 문서뿐이라 건너뛴 테마) 키의 dict.
     """
     from datetime import date as _date
 
@@ -1763,6 +1802,9 @@ def _balance_block(digest: dict[str, Any]) -> dict[str, Any]:
     # 판정 지도를 만드는 두 번째 루프가 같은 파일을 가드 없이 다시 읽어 그 사이 파일이
     # 깨지면 실행 전체가 죽었다 (#34). 이제 한 번만 읽고 그 문서를 두 용도에 쓴다.
     unreadable: dict[str, str] = {}
+    # 합성 조사 — `--dry-run` 이 #48 전에 실제 조사 자리에 남긴 것. 관문 ④ 지도와 요약 줄에
+    # 넣으면 MockProvider 의 판정이 조사 결과로 읽힌다. **빼고, 센다** (#39, `CLAUDE.md` §2).
+    synthetic: list[str] = []
     for theme in have:
         try:
             doc = balance_mod.read(root, theme)
@@ -1772,6 +1814,9 @@ def _balance_block(digest: dict[str, Any]) -> dict[str, Any]:
             continue
         if doc is None:
             continue
+        if balance_mod.is_synthetic(doc):
+            synthetic.append(theme)
+            continue
         surveyed.append(theme)
         mark = "" if theme in eligible else " *(오늘 편입 가능 테마는 아니다)*"
         lines.append(balance_mod.summarize_theme(doc, today=today) + mark)
@@ -1780,14 +1825,18 @@ def _balance_block(digest: dict[str, Any]) -> dict[str, Any]:
             verdicts[theme] = str(v)
 
     # 편입 가능인데 조사가 없는 것 — 이 목록이 다음에 `msa balance` 를 돌릴 대상이다.
-    # 읽지 못한 조사는 "없음" 이 아니다 — `unreadable` 에 따로 있다.
-    missing = sorted(eligible - set(surveyed) - set(unreadable))
+    # 읽지 못한 조사는 "없음" 이 아니다 — `unreadable` 에 따로 있다. 합성 조사뿐인 테마도
+    # `synthetic` 에 따로 있다 — 두 번 세지 않는다.
+    missing = sorted(eligible - set(surveyed) - set(unreadable) - set(synthetic))
+    if synthetic:
+        log.warning("합성 수급 조사 %d건은 판정에서 뺐다: %s", len(synthetic), " ".join(synthetic))
     return {
         "surveyed": surveyed,
         "missing": missing,
         "lines": lines,
         "verdicts": verdicts,
         "unreadable": unreadable,
+        "synthetic": synthetic,
     }
 
 
@@ -1974,6 +2023,7 @@ def _failed_balance(why: str) -> dict[str, Any]:
         "lines": [],
         "verdicts": {},
         "unreadable": {},
+        "synthetic": [],
         "failed": why,
     }
 

@@ -434,3 +434,52 @@ def test_prompt_warns_about_industry_shrinkage() -> None:
     text = analyst.build_request("x", "2026-08-29").as_text()
     assert "who_captures_it" in text
     assert "산업의 축소" in text
+
+
+# ---------------------------------------------------------------- 합성 조사 (#39)
+
+
+def test_daily_balance_block_skips_synthetic_surveys_and_counts_them(tmp_path, monkeypatch) -> None:
+    """`--dry-run` 이 예전에 남긴 합성 조사는 **판정으로 읽지 않는다** — 관문 ④ 지도에도,
+    요약 줄에도 없다. 대신 건너뛴 테마를 세어 다이제스트에 싣는다 (`CLAUDE.md` §2)."""
+    from msa.pipeline import daily as D
+
+    monkeypatch.setenv("MSA_STATE", str(tmp_path))
+    balance.write(tmp_path / "balance", _doc(theme="t1"))
+    balance.write(tmp_path / "balance", _doc(theme="t2", synthetic=True))
+    digest = {
+        "judged": [
+            {"theme": "t1", "portfolio_eligible": True},
+            {"theme": "t2", "portfolio_eligible": True},
+        ]
+    }
+    block = D._balance_block(digest)
+    assert block["surveyed"] == ["t1"]
+    assert block["verdicts"] == {"t1": "tightening"}, "합성 판정이 관문 ④ 지도에 들어갔다"
+    assert block["synthetic"] == ["t2"]
+    assert block["missing"] == [], "합성 조사는 `synthetic` 에 따로 있다 — 두 번 세지 않는다"
+    assert len(block["lines"]) == 1
+
+    md = "\n".join(D.balance_section_md({"balance": block}))
+    assert "`t2`" in md and "합성" in md
+
+
+def test_balance_section_md_shows_synthetic_even_alone() -> None:
+    from msa.pipeline import daily as D
+
+    md = D.balance_section_md({"balance": {"lines": [], "missing": [], "synthetic": ["x"]}})
+    assert any("`x`" in ln for ln in md)
+
+
+def test_rotation_treats_a_synthetic_survey_as_missing(tmp_path: Path) -> None:
+    """합성 조사가 "최근에 조사했다" 로 읽히면 실제 조사를 영영 안 돌린다 (#39)."""
+    balance.write(tmp_path, _doc(theme="a", asof="2026-08-28", synthetic=True))
+    balance.write(tmp_path, _doc(theme="b", asof="2026-08-28"))
+    assert balance.rotation(tmp_path, ["a", "b"], n=3, today=date(2026, 8, 29)) == ["a"]
+
+
+def test_summarize_theme_marks_a_synthetic_survey() -> None:
+    """`msa balance --show` 가 합성 조사를 실제 조사처럼 찍지 않는다."""
+    line = balance.summarize_theme(_doc(synthetic=True))
+    assert "합성" in line
+    assert "합성" not in balance.summarize_theme(_doc())

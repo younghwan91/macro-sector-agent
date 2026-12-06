@@ -315,13 +315,23 @@ def _balance(theme: str, block: Mapping[str, Any] | None) -> Result:
 
     Args:
         theme: 테마 id.
-        block: 다이제스트 `balance` 블록 (`verdicts`).
+        block: 다이제스트 `balance` 블록 (`verdicts`·`synthetic`).
 
     Returns:
-        관문 결과. 조사가 없으면 통과가 아니다.
+        관문 결과. 조사가 없으면 통과가 아니다. 합성(`--dry-run`) 조사뿐이면 조사가 없는
+        것으로 보고, 사유에 합성 문서를 건너뛰었다고 적는다 (#39).
     """
     verdicts = (block or {}).get("verdicts") or {}
     v = verdicts.get(theme)
+    if not v and theme in ((block or {}).get("synthetic") or []):
+        # `_balance_block` 이 판정 지도에서 뺀 합성 조사 — "조사 없음" 으로만 적으면
+        # 실제 조사 자리에 남은 합성 파일을 아무도 모른다 (`CLAUDE.md` §2)
+        return Result(
+            "balance",
+            False,
+            "수급 조사가 없다 — 합성(--dry-run) 문서만 있어 판정에 쓰지 않았다. "
+            f"`msa balance {theme}`",
+        )
     if not v:
         return Result(
             "balance",
@@ -677,14 +687,15 @@ def what_would_change(rows: Sequence[Row]) -> dict[str, list[str]]:
     메워지는 경로)를 들고 있다. 다시 묻지 않고 그대로 싣는다 — 좋은 투자 메모의 핵심이
     "무엇이 바뀌면 마음이 바뀌나" 이고, 그 답을 이미 갖고 있으면서 안 싣는 것이 낭비다.
 
-    수급 조사를 읽지 못한 테마는 건너뛴다. 앞 40자가 같은 항목은 한 번만 싣고, 테마당
-    `WHAT_CHANGES_MAX` 개까지.
+    수급 조사를 읽지 못한 테마와 합성(`--dry-run`) 조사뿐인 테마는 건너뛴다 — 합성 조사를
+    건너뛴 사실은 그 테마의 관문 ④ 사유가 든다 (#39). 앞 40자가 같은 항목은 한 번만 싣고,
+    테마당 `WHAT_CHANGES_MAX` 개까지.
 
     Args:
         rows: 체인 결과.
 
     Returns:
-        테마 → 무효화 조건·격차 해소 경로 문장. 수급 조사가 없는 테마는 빠진다.
+        테마 → 무효화 조건·격차 해소 경로 문장. 수급 조사가 없거나 합성인 테마는 빠진다.
     """
     out: dict[str, list[str]] = {}
     try:
@@ -698,7 +709,7 @@ def what_would_change(rows: Sequence[Row]) -> dict[str, list[str]]:
             doc = balance_mod.read(root, r.theme)
         except Exception:
             continue
-        if not doc:
+        if not doc or balance_mod.is_synthetic(doc):
             continue
         bal = doc.get("balance") or {}
         # `invalidations` 가 먼저다 — "이 판정이 틀렸다는 관측" 이 곧 재진입 트리거이고,

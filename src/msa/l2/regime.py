@@ -228,6 +228,9 @@ class Pick:
         stale: `age_weeks` 가 `REGIME_STALE_WEEKS` 를 넘었는가.
         after_asof: 기준일의 주보다 뒤라서 읽지 않은 파일 수 (look-ahead 방지).
         skipped: 파일명이 ISO 주 형식이 아니라 건너뛴 파일 이름들.
+        synthetic: 고른 문서보다 최근 주인데 합성(`synthetic: true`, `--dry-run` 산출)이라
+            건너뛴 파일 이름들. 고른 문서보다 오래된 합성 파일은 어차피 읽히지 않으므로 세지
+            않는다 (#39).
     """
 
     doc: dict[str, Any] | None
@@ -236,6 +239,7 @@ class Pick:
     stale: bool
     after_asof: int
     skipped: tuple[str, ...]
+    synthetic: tuple[str, ...] = ()
 
 
 def pick(root: Path, asof: date | None = None) -> Pick:
@@ -245,12 +249,17 @@ def pick(root: Path, asof: date | None = None) -> Pick:
     규약). 파일명이 0 을 채운 ISO 주가 아니면 시간 순서를 알 수 없으므로 고르지 않고,
     건너뛴 것은 이름을 돌려준다 (`CLAUDE.md` §2).
 
+    **합성 문서(`synthetic: true`)는 고르지 않는다** (#39). `--dry-run` 이 예전에 남긴 합성
+    레짐이 더 최근 주에 있으면 그것을 고른 뒤 `tilts_by_theme` 가 무시해 계수가 전부 1.0 이
+    되고, 그 앞의 실제 판정이 보고 없이 가려졌다. 이제 그 앞의 실제 문서를 고르고 건너뛴
+    합성 파일은 이름을 돌려준다.
+
     Args:
         root: 레짐 문서 디렉터리.
         asof: 기준일. None 이면 주로 거르지 않고 나이도 재지 않는다.
 
     Returns:
-        고른 문서와 그 나이·낡음·건너뛴 파일. 디렉터리가 없으면 빈 `Pick`.
+        고른 문서와 그 나이·낡음·건너뛴 파일(형식 틀림·합성). 디렉터리가 없으면 빈 `Pick`.
     """
     root = Path(root)
     files = sorted(root.glob("*.yaml")) if root.exists() else []
@@ -267,18 +276,24 @@ def pick(root: Path, asof: date | None = None) -> Pick:
     cutoff = asof - timedelta(days=asof.weekday()) if asof is not None else None
     usable = [t for t in dated if cutoff is None or t[0] <= cutoff]
     after = len(dated) - len(usable)
-    if not usable:
-        return Pick(None, None, None, False, after, tuple(skipped))
-    chosen, path = usable[-1]
-    raw: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
-    doc = dict(raw) if isinstance(raw, Mapping) else None
-    age = (cutoff - chosen).days // 7 if cutoff is not None else None
-    stale = age is not None and age > REGIME_STALE_WEEKS
-    return Pick(doc, path.stem, age, stale, after, tuple(skipped))
+    synthetic: list[str] = []
+    # 최근 주부터 거슬러 올라가며 합성이 아닌 첫 문서를 고른다
+    for chosen, path in reversed(usable):
+        raw: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
+        doc = dict(raw) if isinstance(raw, Mapping) else None
+        if doc is not None and doc.get("synthetic"):
+            synthetic.append(path.name)
+            continue
+        age = (cutoff - chosen).days // 7 if cutoff is not None else None
+        stale = age is not None and age > REGIME_STALE_WEEKS
+        return Pick(doc, path.stem, age, stale, after, tuple(skipped), tuple(sorted(synthetic)))
+    return Pick(None, None, None, False, after, tuple(skipped), tuple(sorted(synthetic)))
 
 
 def latest(root: Path, asof: date | None = None) -> dict[str, Any] | None:
     """기준일의 주 이하에서 가장 최근 주의 레짐 문서 (`pick` 의 문서만).
+
+    합성 문서는 건너뛴다 — 건너뛴 사실이 필요하면 `pick` 을 부른다.
 
     Args:
         root: 레짐 문서 디렉터리.

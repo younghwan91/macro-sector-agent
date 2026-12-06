@@ -45,6 +45,7 @@ msa balance [themes]  # L3.5 수급 균형 조사 — "수요 나누기 공급" 
                       #   90일(BALANCE_STALE_DAYS) 지난 것부터 n개. 매일 134 테마를 돌지 않는다.
                       #   -n --unit --provider --dry-run --no-write --show
                       #   --dry-run 은 저장하지 않는다(--no-write 포함) — 합성 판정이 실제 조사를 덮지 않게 (#39)
+                      #   #48 전에 남은 합성 조사(synthetic: true)는 daily·관문 ④·회전이 조사로 읽지 않고 센다
                       #   산출물 state/balance/<theme>.balance.yaml · .report.md
                       #   **트리아지 점수에 안 들어간다** (docs/26 §3.5) — 명단이 아니라 논지다.
                       #   공급 경직성은 5유형 중 하나로 분류(byproduct·lead_time·permitting·
@@ -53,6 +54,7 @@ msa balance [themes]  # L3.5 수급 균형 조사 — "수요 나누기 공급" 
 msa regime            # P2 매크로 분석가 — cycle_class 8칸에 3값 판정 (docs/25 사전 등록).
                       #   **주간 1회.** --week --asof --provider --dry-run --no-write --show
                       #   --dry-run 은 저장하지 않는다(--no-write 포함) — 같은 주 실제 레짐을 덮지 않게 (#39)
+                      #   남은 합성 레짐은 daily·--show 가 고르지 않고 그 앞 실제 주를 쓴다 — 건너뛴 파일을 적는다
                       #   산출물 state/regime/<YYYY-Www>.yaml. 트리아지 **R 축의 계수**로만 쓰인다
                       #   (tailwind 1.00 · neutral 0.85 · headwind 0.70) — J·C·구획은 못 건드린다.
                       #   L2(거시 인과 DAG)를 되살린 것이 아니다: 점수를 조정하지 않는다
@@ -60,6 +62,7 @@ msa stock-notes       # P3 종목 분석가 — "이 회사의 재무가 무너�
                       #   **후보는 코드가 정한다** (구획 I-A 의 triage 상위 N) — LLM 은 명단을
                       #   만들지 않고 받는다 (CLAUDE.md §4). --top-n --provider --refresh --show
                       #   --dry-run 은 저장하지 않는다(--no-write 포함) — 합성 판정이 실제 노트를 덮지 않게 (#39)
+                      #   남은 합성 노트는 J 에 안 들어가고(다이제스트에 적힌다) --refresh 없이도 다시 부른다
                       #   산출물 state/stock_notes/<TICKER>.yaml → 다음 daily 의 J 축에 반영.
                       #   노트가 없으면 J = J_theme (오늘의 식이 특수해다)
 msa picks <theme>     # L4 종목 선정 — **하드 제외 통과 종목 전부 · 테마 내 동일가중** (2026-08-24,

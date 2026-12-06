@@ -386,3 +386,79 @@ def test_daily_regime_block_reports_age_and_warns_when_stale(tmp_path: Path, mon
     assert past["week"] is None  # 기준일 뒤 레짐은 읽지 않는다
     assert past["tilts"] == {}
     assert "기준일 뒤" in past["note"]
+
+
+# ---------------------------------------------------------------- 합성 레짐 (#39)
+
+
+def _write_synthetic(root: Path, week: str) -> None:
+    """`msa regime --dry-run` 이 예전에 남긴 합성 문서 — `synthetic: true` 표시가 있다."""
+    import yaml
+
+    root.mkdir(parents=True, exist_ok=True)
+    doc = {"week": week, "synthetic": True, "classes": {"credit_rate": _cls(verdict="tailwind")}}
+    regime.path_for(root, week).write_text(
+        yaml.safe_dump(doc, allow_unicode=True), encoding="utf-8"
+    )
+
+
+def test_pick_skips_synthetic_regime_and_names_it(tmp_path: Path) -> None:
+    """디스크에 남은 합성 레짐이 더 최근 주여도 **실제 판정을 가리지 않는다** (#39).
+    건너뛴 것은 이름으로 돌려준다 (`CLAUDE.md` §2)."""
+    from datetime import date
+
+    _write_week(tmp_path, "2026-W33")
+    _write_synthetic(tmp_path, "2026-W35")
+    got = regime.pick(tmp_path, date(2026, 8, 24))  # 2026-W35
+    assert got.week == "2026-W33"
+    assert (got.doc or {}).get("synthetic") is None
+    assert got.synthetic == ("2026-W35.yaml",)
+    assert got.age_weeks == 2  # 나이는 실제로 고른 문서로 잰다
+    assert (regime.latest(tmp_path, date(2026, 8, 24)) or {}).get("week") == "2026-W33"
+
+
+def test_pick_with_only_synthetic_regime_has_no_doc_but_counts_it(tmp_path: Path) -> None:
+    _write_synthetic(tmp_path, "2026-W35")
+    got = regime.pick(tmp_path)
+    assert got.doc is None and got.week is None
+    assert got.synthetic == ("2026-W35.yaml",)
+
+
+def test_pick_without_synthetic_reports_none(tmp_path: Path) -> None:
+    _write_week(tmp_path, "2026-W35")
+    assert regime.pick(tmp_path).synthetic == ()
+
+
+def test_daily_regime_block_reports_skipped_synthetic(tmp_path: Path, monkeypatch) -> None:
+    """다이제스트의 레짐 블록이 건너뛴 합성 레짐을 싣고, 머리에 경고를 단다 (#39)."""
+    import shutil
+
+    from msa.config import paths
+    from msa.pipeline import daily as D
+
+    real = paths().themes_yaml
+    monkeypatch.setenv("MSA_STATE", str(tmp_path))
+    shutil.copy(real, tmp_path / "themes.yaml")
+    _write_week(tmp_path / "regime", "2026-W35")
+    _write_synthetic(tmp_path / "regime", "2026-W36")
+
+    block = D._regime_block({"asof": "2026-09-02", "themes": []})  # 2026-W36
+    assert block["week"] == "2026-W35"
+    assert block["synthetic_skipped"] == ["2026-W36.yaml"]
+    assert "합성" in block["note"] and "2026-W36.yaml" in block["note"]
+    warn = "\n".join(D.regime_warning_md({"regime": block}))
+    assert "2026-W36.yaml" in warn, "낡지 않아도 합성 레짐을 건너뛴 사실은 머리에 뜬다"
+
+
+def test_regime_show_skips_synthetic_and_says_so(tmp_path: Path, monkeypatch) -> None:
+    """`msa regime --show` 도 `latest` 를 읽는다 — 합성 문서를 보여주지 않고 센다."""
+    from typer.testing import CliRunner
+
+    from msa.cli import app
+
+    monkeypatch.setenv("MSA_STATE", str(tmp_path))
+    _write_week(tmp_path / "regime", "2026-W33")
+    _write_synthetic(tmp_path / "regime", "2026-W35")
+    r = CliRunner().invoke(app, ["regime", "--show"])
+    assert r.exit_code == 0, r.output
+    assert "2026-W35.yaml" in r.output and "합성" in r.output
