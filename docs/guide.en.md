@@ -247,7 +247,7 @@ make test-all    # includes data/net — requires real DuckDB store and FRED key
 
 ## 6. Documentation Map
 
-**Layer specs** — [00](00-overview.md) Problem & non-goals · [01](01-theme-universe.md) 134 buckets & `cycle_class` · [02](02-cycle-state.md) L1 6 blocks · [04](04-value-trap.md) Value-trap screener · [05](05-agent-research.md) L3 contract & bear isolation · [06](06-stock-selection.md) L4 · [07](07-portfolio.md) L5 · [08](08-data-contract.md) Data contract · [09](09-operations.md) Cadence, journal, delivery · [10](10-validation.md) What can & cannot be measured · [18](18-daily-run.md) Daily operations · [24](24-basis-registry.md) Why those constants · [cli-reference](cli-reference.md) Full CLI.
+**Layer specs** — [00](00-overview.md) Problem & non-goals · [01](01-theme-universe.md) 134 buckets & `cycle_class` · [02](02-cycle-state.md) L1 6 blocks · [04](04-value-trap.md) Value-trap screener · [05](05-agent-research.md) L3 contract & bear isolation · [06](06-stock-selection.md) L4 · [07](07-portfolio.md) L5 · [08](08-data-contract.md) Data contract · [09](09-operations.md) Cadence, journal, delivery · [10](10-validation.md) What can & cannot be measured · [18](18-daily-run.en.md) Daily operations · [24](24-basis-registry.md) Why those constants · [cli-reference](cli-reference.md) Full CLI.
 
 **Validation verdicts** — [backtest-l1](backtest-l1.md) · [backtest-l4](backtest-l4.md) · [16](16-module-audit-2026-08-24.md) Module audit (`vcp_base` defect #P2 — `VCP*` in the shortlist flags the known defect).
 
