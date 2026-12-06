@@ -82,7 +82,7 @@ import numpy as np
 import pandas as pd
 
 from msa.config import paths
-from msa.data.store import Store, StoreError
+from msa.data.store import Store, StoreError, require_backtest_store
 from msa.fmt import num as _fmt
 from msa.io import code_fingerprint, dump_json, write_snapshot
 from msa.l1.backtest import (
@@ -1740,6 +1740,7 @@ def run_backtest(
     판정에 `smoke` 표시가 붙는다 — 줄인 표본으로 관문을 통과시키지 않기 위해서다.
     """
     p = paths()
+    require_backtest_store(p.duckdb)
     store = Store(p.duckdb)
     themes = load_themes()
     ms = membership_from_store(store, themes)

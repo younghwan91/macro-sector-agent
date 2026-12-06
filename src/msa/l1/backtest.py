@@ -1013,8 +1013,10 @@ def load_inputs(
 
     FRED 는 받지 않고(`allow_fetch=False`) 미분류 시총 관문은 건너뛴다 — 백테스트는 스캔이 아니다.
     """
+    from msa.data.store import require_backtest_store
     from msa.l1.scan import prepare_inputs
 
+    require_backtest_store()
     inp = prepare_inputs(
         force=force, compute_vcp=compute_vcp, allow_fetch=False, coverage_gate=False
     )

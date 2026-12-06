@@ -65,6 +65,7 @@ def test_demo_runs_daily_pipeline_and_marks_output_synthetic(
     assert text.startswith(BANNER)
     assert "synth_" in text
     assert "런웨이" in text and "순부채/EBITDA" in text  # 두 하드 제외가 각각 보인다
+    assert "스토어 출처: synthetic" in text  # 리포트가 자기 데이터 출처를 말한다 (docs/28 §3.6)
     assert BANNER in r.output
 
     # 사용자 README·환경을 건드리지 않는다

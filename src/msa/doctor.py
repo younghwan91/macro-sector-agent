@@ -130,11 +130,12 @@ def _check_store(db: Path, today: date) -> Check:
 
     import duckdb
 
-    from msa.data.store import Store, StoreError
+    from msa.data.store import Store, StoreError, store_note
 
     try:
         with Store(db) as s:
             end = s.store_end()
+            note = store_note(s.meta())
     except (StoreError, duckdb.Error, OSError) as e:
         first = str(e).splitlines()[0] if str(e) else type(e).__name__
         return Check(
@@ -146,17 +147,18 @@ def _check_store(db: Path, today: date) -> Check:
         )
     if end is None:
         return Check("store", label, "fail", f"{db} 의 prices 가 비어 있다", "적재를 다시 확인한다")
+    db_s = f"{db} · {note}" if note else str(db)
     lag = (today - end).days
     if lag > STORE_LAG_WARN_DAYS:
         return Check(
             "store",
             label,
             "warn",
-            f"{db} · 기준일 {end} · {lag}일 전 (기준 {STORE_LAG_WARN_DAYS}일) — "
+            f"{db_s} · 기준일 {end} · {lag}일 전 (기준 {STORE_LAG_WARN_DAYS}일) — "
             "리포트의 가격·낙폭은 이 날짜 기준이다",
             "적재 방법: msa data status 출력 참조",
         )
-    return Check("store", label, "ok", f"{db} · 기준일 {end} · {lag}일 전")
+    return Check("store", label, "ok", f"{db_s} · 기준일 {end} · {lag}일 전")
 
 
 def _check_llm(which: Callable[[str], str | None]) -> Check:

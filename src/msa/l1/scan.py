@@ -27,7 +27,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -36,7 +36,7 @@ import numpy as np
 import pandas as pd
 
 from msa.config import paths
-from msa.data.store import Store, StoreError, etf_prices_or_empty
+from msa.data.store import Store, StoreError, etf_prices_or_empty, store_note
 from msa.dates import last_possible_us_session, parse_date
 from msa.io import write_snapshot
 from msa.l1.blocks import (
@@ -81,6 +81,7 @@ class ScanInputs:
     etf: pd.DataFrame  # `etf_prices` 프레임 (못 읽었으면 빈 프레임)
     indicators: Indicators
     unclassified_mcap: dict[str, float] | None  # 관문을 건너뛰었으면 None
+    store_meta: dict[str, str] = field(default_factory=dict)  # `store_meta` (Sharadar 는 빈 dict)
 
     @property
     def fingerprint(self) -> str:
@@ -242,6 +243,7 @@ def prepare_inputs(
     themes = load_themes(themes_path)
     uncls: dict[str, float] | None = None
     with Store(p.duckdb) as store:
+        store_meta = store.meta()
         membership = membership_from_store(store, themes)
         if len(membership.frame) == 0:
             raise StoreError("배정된 구성원이 0개다.")
@@ -258,10 +260,10 @@ def prepare_inputs(
         fund = load_or_build_fund(
             store, membership, fc, force=force, end=str(panel.built_from["store_end"])
         )
-
-    # ETF: 프록시 + 실물 참조를 한 번에
-    # 후보에 대안이 섞여 있어 일부 결측은 예상이다 — 실제로 쓴 심볼은 `etf_proxy_used` 열에 남는다
-    etf = etf_prices_or_empty(etf_symbols(themes), absent_expected=True)
+        # ETF: 프록시 + 실물 참조를 한 번에
+        # 후보에 대안이 섞여 있어 일부 결측은 예상이다 — 실제로 쓴 심볼은 `etf_proxy_used` 열에
+        # 남는다. 자기를 선언한 스토어는 ETF 를 prices 에서 준다 (docs/28 §3.3)
+        etf = etf_prices_or_empty(etf_symbols(themes), store=store, absent_expected=True)
     physical = load_physical(
         themes, allow_fetch=allow_fetch, etf_prefetched=etf if not etf.empty else None
     )
@@ -277,6 +279,7 @@ def prepare_inputs(
         etf=etf,
         indicators=ind,
         unclassified_mcap=uncls,
+        store_meta=store_meta,
     )
 
 
@@ -399,6 +402,8 @@ def run_scan(
         "asof_clamped": asof_clamped,
         "bucket": str(sb.date.date()),
         "store_end": inp.store_end,
+        "store_meta": inp.store_meta,
+        "store_note": store_note(inp.store_meta),
         "fingerprint": inp.fingerprint,
         "themes": len(themes),
         "membership": inp.membership.report(),
@@ -478,6 +483,8 @@ def render_report(sb: Scoreboard, cov: pd.DataFrame, meta: dict[str, Any]) -> st
         "커버리지·결측 보고 (CLAUDE.md §2 — 제외는 보고한다)",
         "=" * 78,
     ]
+    if meta.get("store_note"):
+        lines.append(str(meta["store_note"]))
     if meta.get("asof_clamped"):
         lines.append(
             f"asof: 요청 {meta['asof_requested']} 은 스토어 최종일 {meta['store_end']} 보다 "

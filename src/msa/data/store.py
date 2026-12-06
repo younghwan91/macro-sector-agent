@@ -51,7 +51,7 @@ import pyarrow.compute as pc
 import pyarrow.csv as pacsv
 
 from msa.config import paths
-from msa.errors import MsaError
+from msa.errors import MsaError, RefusedInput
 
 log = logging.getLogger(__name__)
 
@@ -108,6 +108,46 @@ class ShortRead(StoreError):
 
 class SchemaDrift(StoreError):
     """스토어 스키마가 코드가 기대한 것과 다르다."""
+
+
+class BacktestStoreRefused(RefusedInput):
+    """이 스토어로는 백테스트하지 않는다 — 폐지 종목이 없다 (`docs/28` §3.6, PIT 규약)."""
+
+
+def store_note(meta: dict[str, str]) -> str | None:
+    """리포트 머리에 붙일 스토어 출처 한 줄. Sharadar 스토어(`store_meta` 없음)는 None.
+
+    합성·무료 스토어로 만든 순위를 Sharadar 스토어의 것과 구분할 수 없으면, 읽는 사람은 다른
+    데이터로 만든 두 결과를 같은 것으로 읽는다 (`docs/28` §3.6).
+    """
+    if not meta:
+        return None
+    source = meta.get("source", "?")
+    if source == "synthetic":
+        return "스토어 출처: synthetic — 합성 데이터 (msa demo). 실제 시장과 무관하다"
+    parts = [f"스토어 출처: {source}"]
+    if "price_provider" in meta:
+        parts.append(f"가격 {meta['price_provider']}")
+    if meta.get("survivorship_free") != "true":
+        parts.append("폐지 종목 없음 — 과거 구간이 생존 종목만으로 계산됐다 (백테스트 불가)")
+    return " · ".join(parts)
+
+
+def require_backtest_store(db_path: Path | str | None = None) -> None:
+    """백테스트 진입점이 먼저 부른다.
+
+    스토어가 자기를 선언했는데(`store_meta`) 생존 편향이 없다고 하지 않으면 거부한다.
+
+    Sharadar 스토어(`store_meta` 없음)는 폐지 종목을 포함하므로 통과한다 (`docs/01` §5).
+    """
+    with Store(db_path) as s:
+        meta = s.meta()
+    if meta and meta.get("survivorship_free") != "true":
+        raise BacktestStoreRefused(
+            f"이 스토어로는 백테스트하지 않는다 — 출처 {meta.get('source', '?')}, 폐지 종목이 없어 "
+            "과거 구간이 생존 종목만으로 계산된다 (docs/28 §3.6, PIT 규약). "
+            "백테스트는 Sharadar 스토어(MSA_DUCKDB)로 돌린다."
+        )
 
 
 @dataclass(frozen=True)
@@ -723,9 +763,28 @@ def _scan_funds_zip(zip_path: Path, want: set[str]) -> pd.DataFrame:
     return df
 
 
+def _etf_from_store(store: Store, tickers: Sequence[str], *, absent_expected: bool) -> pd.DataFrame:
+    """자기를 선언한 스토어(합성·무료)의 ETF 를 `prices` 에서 `ETF_COLUMNS` 꼴로 읽는다.
+
+    스토어의 `close` 는 조정 종가, `closeunadj` 는 원가다. 벌크 `funds.csv` 는 `closeadj` 가 조정,
+    `close` 가 원가이므로 이름을 그쪽에 맞춘다.
+    """
+    want = sorted({t.upper() for t in tickers})
+    frag, vals = _in_clause("ticker", want)
+    df = store.query(
+        "select ticker, date, closeunadj as close, close as closeadj, volume "
+        f"from prices where {frag} order by ticker, date",
+        vals,
+    )
+    df["date"] = pd.to_datetime(df["date"]).dt.date
+    _guard(df, "etf_prices(store)", min_rows=0, requested=want, absent_expected=absent_expected)
+    return df.loc[:, list(ETF_COLUMNS)].reset_index(drop=True)
+
+
 def etf_prices_or_empty(
     tickers: Sequence[str],
     *,
+    store: Store | None = None,
     raw_dir: Path | None = None,
     cache_dir: Path | None = None,
     absent_expected: bool = False,
@@ -738,6 +797,10 @@ def etf_prices_or_empty(
     """
     if not tickers:
         return empty_etf_frame()
+    # 자기를 선언한 스토어(합성·무료)는 ETF 를 prices 에 넣는다 (docs/28 §3.3). Sharadar 스토어는
+    # ETF 가 벌크에만 있으므로(docs/18 §6) 예전 경로 그대로다 — 그 동작은 바꾸지 않는다.
+    if store is not None and store.meta():
+        return _etf_from_store(store, tickers, absent_expected=absent_expected)
     try:
         return etf_prices(
             tickers,

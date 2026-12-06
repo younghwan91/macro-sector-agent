@@ -174,3 +174,13 @@ def test_cli_exit_code_follows_report(env: Path) -> None:
     (env / "store.duckdb").write_text("not a database", encoding="utf-8")
     bad = runner.invoke(app, ["doctor"])
     assert bad.exit_code == 1
+
+
+def test_declared_store_source_is_shown(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """합성·무료 스토어를 Sharadar 스토어로 착각하지 않게 출처를 함께 보여 준다 (docs/28 §3.6)."""
+    from msa.demo import build_store
+
+    db, _ = build_store(env / "demo")
+    monkeypatch.setenv("MSA_DUCKDB", str(db))
+    store = next(c for c in diagnose(today=TODAY, which=_not_found).checks if c.key == "store")
+    assert "스토어 출처: synthetic" in store.detail
