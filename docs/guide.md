@@ -114,6 +114,31 @@ flowchart TD
 
 LLM 은 좁은 허리(L3)에만 있다 — 위·아래가 결정론이라 싸고 재현 가능하고 유명세 편향이 안 들어온다. 나중에 붙은 P2·P3·L3.5 도 새 축을 만들지 않고 기존 축에 계수로 기여하거나(P2·P3) 점수에 아예 안 들어간다(L3.5). 분석 단위가 GICS 섹터가 아니라 **134 테마 버킷**(`state/themes.yaml`)인 이유는 같은 Basic Materials 안에 은·PGM·희토류·리튬처럼 드라이버가 전혀 다른 종목이 섞이기 때문이다. 각 필터의 정의는 `docs/02`(L1 6블록) · `docs/04`(L3 5축) · `docs/26`(L3.5) · `docs/06`(L4) · `docs/07`(L5) · [hedge-fund-evolution-design](superpowers/specs/2026-08-29-hedge-fund-evolution-design.md)(P1 트리아지·관문 체인).
 
+### 디렉터리 구조
+
+```text
+macro-sector-agent/
+├── src/msa/              파이프라인 코드 (CLI `msa` = msa.cli:main)
+│   ├── cli.py            모든 하위 명령의 진입점
+│   ├── data/             L0 — 읽기 전용 DuckDB 스토어 · 유니버스 · PIT · FRED · EDGAR
+│   ├── l1/               L1 — 134개 테마 스캔과 스코어보드, L1 백테스트
+│   ├── l3/               L3 — LLM 가치함정 판별(4역할), 제공자, 증거 실사
+│   ├── l35/              L3.5 — 수급 균형 조사 (msa balance)
+│   ├── l2/               P2 매크로 레짐 (msa regime) — 2026-08-23에 제거된 L2 DAG가 아닙니다
+│   ├── l4/               L4 — 하드 제외와 종목 명단, P3 종목 노트, L4 백테스트
+│   ├── l5/               L5 — 비중 최적화·사다리·스탑 제안과 매매계획서
+│   ├── ops/              운영 — 포지션 점검·결정 저널·알림·스케줄·캘리브레이션
+│   ├── pipeline/         케이던스 실행 (msa run daily|weekly|monthly|quarterly)
+│   └── vendor/           다른 저장소에서 복사한 모듈 (파일 머리에 출처)
+├── state/                사람이 관리하는 설정(커밋) + 실행 산출물(대부분 gitignore)
+├── journal/              append-only 결정 저널 (기존 파일은 고치지 않습니다)
+├── docs/                 설계 문서·사전 등록·검증 결과
+├── tests/                pytest (`data`·`net` 마커는 실제 스토어·네트워크가 필요합니다)
+└── scripts/              L3 재생 데모·테마 감사·이미지 생성·저널 pre-commit
+```
+
+계층 사이의 데이터 흐름, 모듈 의존, 외부 API는 [ARCHITECTURE.md](../ARCHITECTURE.md)에 있습니다.
+
 ## 4. 실제 출력
 
 아래 블록은 `msa run daily` 가 자동으로 다시 쓴다(손으로 고치지 않는다). 동결 연구 스토어 기준일 2026-09-10 의 실행 출력이다.
@@ -244,6 +269,28 @@ uv run msa run monthly       # 월간 (의사결정 주기). 끝은 제안·초�
 make check       # ruff + mypy(strict) + pytest (data·net 제외, ~40초)
 make test-all    # data·net 포함 — 실제 DuckDB 스토어·FRED 키 필요
 ```
+
+### 설정
+
+설정은 환경변수와 `state/` 아래 파일 두 가지입니다. 키가 없어도 `msa doctor`와 `msa demo`는 돌아가며, `msa doctor`가 무엇이 빠졌는지 알려 줍니다.
+
+| 환경변수 | 기본값 | 쓰는 곳 |
+|---|---|---|
+| `MSA_DUCKDB` | `~/data/us_micro.duckdb` | 읽기 전용 DuckDB 스토어 |
+| `MSA_STATE` | `<저장소>/state` | 산출물과 설정 파일의 위치 (`journal/`은 항상 저장소 루트) |
+| `MSA_SHARADAR_RAW` | `~/data/sharadar` | ETF 가격 벌크 `funds.csv.zip`이 있는 디렉터리 |
+| `FRED_API_KEY` | 없음 | FRED 실물 시계열과 CPI |
+| `ANTHROPIC_API_KEY` | 없음 | `--provider anthropic`일 때만. 기본 제공자 `claude_code`는 로컬 `claude` 로그인을 씁니다 |
+| `MSA_L3_MODEL_TOP` · `MSA_L3_MODEL_STANDARD` | 코드 기본값 | `claude_code` 제공자의 모델 덮어쓰기 |
+| `MSA_TELEGRAM_TOKEN` · `MSA_TELEGRAM_CHAT_ID` | 없음 | 둘 다 있고 명령 플래그(`run daily --send`)가 켜질 때만 알림을 보냅니다 |
+| `MSA_SEC_USER_AGENT` | 없음 | SEC EDGAR 요청의 연락처(`"이름 이메일"`). 무료 데이터 적재용으로 준비 중입니다 |
+
+| `state/` 파일 | 무엇 |
+|---|---|
+| `themes.yaml` | 테마 134개 — 업종 매칭, 포함·제외 티커, `cycle_class`, ETF 프록시, 실물 참조 |
+| `positions.yaml` | 보유 포지션 (사람이 씁니다, 커밋하지 않습니다). 있을 때만 `msa check`가 점검합니다 |
+| `cases/cases.yaml` | L5 시나리오 손실에 쓰는 케이스 스터디 표 |
+| `evidence_resolutions/<theme>.yaml` | 원문을 열어 확인한 증거 처리 대장 (append-only, 커밋) |
 
 ## 6. 문서 지도
 

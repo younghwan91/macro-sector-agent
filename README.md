@@ -2,7 +2,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/brand/wordmark-dark.svg">
-  <img alt="macro-sector-agent" src="docs/images/brand/wordmark-light.svg" height="52">
+  <img alt="macro-sector-agent" src="docs/images/brand/wordmark-light.svg" width="327" height="52">
 </picture>
 
 # macro-sector-agent
@@ -50,54 +50,7 @@ uv run msa demo                  # 키·데이터 없이 합성 스토어로 일
 | + `claude` CLI 또는 `ANTHROPIC_API_KEY` | `msa research` · `msa regime` · `msa balance` · `msa stock-notes` · `msa run daily`(조사·증거 실사 포함) · `msa run monthly --provider claude_code` | 스토어가 함께 있어야 합니다. 기본값은 로컬 `claude` CLI(API 크레딧을 쓰지 않음)입니다. `run monthly`는 `--provider`를 주지 않으면 LLM을 부르지 않습니다 |
 | + `FRED_API_KEY`(무료) | `msa data fred-fetch` | 키가 있으면 `msa scan`·`msa picks`도 캐시에 없는 시리즈를 받습니다. 없으면 커밋된 캐시(`state/physical/fred/`)에 없는 시리즈만 `data_missing`으로 남습니다 |
 
-`msa run daily`의 결과는 `state/daily/<date>/digest.md`에 테마 순위와 종목 명단으로 남습니다. 같은 폴더의 `triage.csv`가 읽는 순서 표이고, 단계별 결과는 `state/runs/<date>/daily-report.md`에 있습니다.
-
-### 디렉터리 구조
-
-```text
-macro-sector-agent/
-├── src/msa/              파이프라인 코드 (CLI `msa` = msa.cli:main)
-│   ├── cli.py            모든 하위 명령의 진입점
-│   ├── data/             L0 — 읽기 전용 DuckDB 스토어 · 유니버스 · PIT · FRED · EDGAR
-│   ├── l1/               L1 — 134개 테마 스캔과 스코어보드, L1 백테스트
-│   ├── l3/               L3 — LLM 가치함정 판별(4역할), 제공자, 증거 실사
-│   ├── l35/              L3.5 — 수급 균형 조사 (msa balance)
-│   ├── l2/               P2 매크로 레짐 (msa regime) — 2026-08-23에 제거된 L2 DAG가 아닙니다
-│   ├── l4/               L4 — 하드 제외와 종목 명단, P3 종목 노트, L4 백테스트
-│   ├── l5/               L5 — 비중 최적화·사다리·스탑 제안과 매매계획서
-│   ├── ops/              운영 — 포지션 점검·결정 저널·알림·스케줄·캘리브레이션
-│   ├── pipeline/         케이던스 실행 (msa run daily|weekly|monthly|quarterly)
-│   └── vendor/           다른 저장소에서 복사한 모듈 (파일 머리에 출처)
-├── state/                사람이 관리하는 설정(커밋) + 실행 산출물(대부분 gitignore)
-├── journal/              append-only 결정 저널 (기존 파일은 고치지 않습니다)
-├── docs/                 설계 문서·사전 등록·검증 결과
-├── tests/                pytest (`data`·`net` 마커는 실제 스토어·네트워크가 필요합니다)
-└── scripts/              L3 재생 데모·테마 감사·이미지 생성·저널 pre-commit
-```
-
-계층 사이의 데이터 흐름, 모듈 의존, 외부 API는 [ARCHITECTURE.md](ARCHITECTURE.md)에 있습니다.
-
-### 설정
-
-설정은 환경변수와 `state/` 아래 파일 두 가지입니다. 키가 없어도 `msa doctor`와 `msa demo`는 돌아가며, `msa doctor`가 무엇이 빠졌는지 알려 줍니다.
-
-| 환경변수 | 기본값 | 쓰는 곳 |
-|---|---|---|
-| `MSA_DUCKDB` | `~/data/us_micro.duckdb` | 읽기 전용 DuckDB 스토어 |
-| `MSA_STATE` | `<저장소>/state` | 산출물과 설정 파일의 위치 (`journal/`은 항상 저장소 루트) |
-| `MSA_SHARADAR_RAW` | `~/data/sharadar` | ETF 가격 벌크 `funds.csv.zip`이 있는 디렉터리 |
-| `FRED_API_KEY` | 없음 | FRED 실물 시계열과 CPI |
-| `ANTHROPIC_API_KEY` | 없음 | `--provider anthropic`일 때만. 기본 제공자 `claude_code`는 로컬 `claude` 로그인을 씁니다 |
-| `MSA_L3_MODEL_TOP` · `MSA_L3_MODEL_STANDARD` | 코드 기본값 | `claude_code` 제공자의 모델 덮어쓰기 |
-| `MSA_TELEGRAM_TOKEN` · `MSA_TELEGRAM_CHAT_ID` | 없음 | 둘 다 있고 명령 플래그(`run daily --send`)가 켤 때만 알림을 보냅니다 |
-| `MSA_SEC_USER_AGENT` | 없음 | SEC EDGAR 요청의 연락처(`"이름 이메일"`). 무료 데이터 적재용으로 준비 중입니다 |
-
-| `state/` 파일 | 무엇 |
-|---|---|
-| `themes.yaml` | 테마 134개 — 업종 매칭, 포함·제외 티커, `cycle_class`, ETF 프록시, 실물 참조 |
-| `positions.yaml` | 보유 포지션 (사람이 씁니다, 커밋하지 않습니다). 있을 때만 `msa check`가 점검합니다 |
-| `cases/cases.yaml` | L5 시나리오 손실에 쓰는 케이스 스터디 표 |
-| `evidence_resolutions/<theme>.yaml` | 원문을 열어 확인한 증거 처리 대장 (append-only, 커밋) |
+`msa run daily`의 결과는 `state/daily/<date>/digest.md`에 테마 순위와 종목 명단으로 남습니다. 같은 폴더의 `triage.csv`가 읽는 순서 표이고, 단계별 결과는 `state/runs/<date>/daily-report.md`에 있습니다. 디렉터리 구조와 환경변수·`state/` 설정은 [가이드](docs/guide.md#디렉터리-구조)와 [아키텍처](ARCHITECTURE.md)에 있습니다.
 
 ## 하는 일
 
@@ -106,7 +59,7 @@ macro-sector-agent/
 | **L0 데이터** | Sharadar와 FRED 데이터를 PIT DuckDB로 적재합니다 | 코드 |
 | **L1 스코어보드** | 134개 테마 버킷을 망각도와 자본사이클 기준으로 순위화합니다 | 코드 |
 | **L3 가치함정 판별** | 상위 테마의 공급 파괴와 수요 지속성을 4개 역할로 검증합니다 | LLM |
-| **L4 · P1 명단과 트리아지** | 런웨이·부채·만기벽 하드 제외 후 읽기 순서를 정리합니다 | 코드 |
+| **L4 · P1 명단과 트리아지** | 런웨이·부채·만기벽 하드 제외 후 읽는 순서를 정리합니다 | 코드 |
 | **L5 · L6 포트폴리오와 운영** | 사람이 고른 종목의 비중·사다리·스탑을 계산하고 저널을 기록합니다 | SOCP · 코드 |
 | **최종 판단** | 명단에서 종목과 진입 시점을 차트로 결정합니다 | 사람 |
 
@@ -115,7 +68,7 @@ macro-sector-agent/
 사전 등록한 관문을 그대로 돌린 결과이며, 실패도 그대로 기록했습니다. 전략 수익률이 아니라 점수의 예측력(rank-IC)입니다.
 
 - **L1 스코어보드: 실패.** 2011년 이후 12개월 rank-IC 평균 +0.048, 95% CI [−0.024, +0.123]로 0과 구분되지 않습니다. 순위 산출이 아닌 관찰 지표로 강등했습니다. ([docs/backtest-l1.md](docs/backtest-l1.md))
-- **L4 종목 선정: 실패.** 같은 창에서 rank_score의 테마 내 IC는 +0.0144 [−0.0008, +0.0266]입니다. 축 단독으로는 S·M이 일하고 T는 반대로 일했습니다. 하드 필터는 알파가 아니라 생존 필터(사망률 차 확인)로 판정했습니다. ([docs/backtest-l4.md](docs/backtest-l4.md))
+- **L4 종목 선정: 실패.** 같은 창에서 `rank_score`의 테마 내 IC는 +0.0144 [−0.0008, +0.0266]입니다. 축 단독으로는 S·M이 일하고 T는 반대로 일했습니다. 하드 필터는 알파가 아니라 생존 필터(사망률 차 확인)로 판정했습니다. ([docs/backtest-l4.md](docs/backtest-l4.md))
 - 시도한 모든 칸을 센 DSR은 0.02 수준이어서, 가중치는 결과를 보고 바꾸지 않고 선언 그대로 두었습니다. ([docs/rules.md](docs/rules.md))
 
 ## 설계 원칙
@@ -135,7 +88,7 @@ macro-sector-agent/
 | 문서 | 내용 |
 |---|---|
 | [아키텍처](ARCHITECTURE.md) | 데이터 흐름, 모듈 의존, 외부 API·환경변수 |
-| [가이드](docs/guide.md) | 20,931종목 깔때기, 전체 아키텍처, 출력 예시, 실행 케이던스 |
+| [가이드](docs/guide.md) | 20,931종목 깔때기, 전체 아키텍처, 출력 예시, 실행 케이던스, 디렉터리 구조·설정 |
 | [규칙 전문](docs/rules.md) | 절대 규칙 §1–§8 및 PIT 규약 상세 근거 |
 | [명령어 레퍼런스](docs/cli-reference.md) | `msa` 하위 명령, 옵션, 산출물 경로, 종료코드 |
 | [일일 운영 가이드](docs/18-daily-run.md) | 실전 운영 순서와 다이제스트 해석 방법 |
