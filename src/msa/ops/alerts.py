@@ -152,9 +152,11 @@ def agent_prose(a: Alert) -> list[str]:
     기계가 쓴 템플릿과 통과시킨 원문을 가르는 유일한 지점이다. 여기 없는 것은 전부
     코드가 쓴 문구로 취급하고 `FORBIDDEN_WORDING` 을 그대로 들이댄다.
 
-    일간 다이제스트는 테마별 `thesis`·`invalidation`, 무효화 발동은 `observable`·`detail`,
-    TP 충족은 `condition`·`detail`(`positions.yaml` 에 사람이 쓴 TP 조건 문구를 싣는다)을
-    원문으로 본다. 다른 종류는 원문이 없다.
+    일간 다이제스트는 테마별 `thesis`·`invalidation`, 무효화 발동은 `observable`·`source`·
+    `detail`, TP 충족은 `condition`·`detail`(`positions.yaml` 에 사람이 쓴 TP 조건 문구를
+    싣는다)을 원문으로 본다. 다른 종류는 원문이 없다. 무효화의 `action` 은 enum
+    (`msa.thesis.INVALIDATION_ACTIONS`)이라 원문이 아니고, 모든 값이 검사를 통과하는지
+    테스트가 지킨다.
 
     Args:
         a: 알림.
@@ -168,7 +170,13 @@ def agent_prose(a: Alert) -> list[str]:
         for b in f.get("themes") or []:
             out += [str(b.get("thesis") or ""), str(b.get("invalidation") or "")]
     elif a.kind is AlertKind.INVALIDATION_FIRED:
-        out += [str(f.get("observable") or ""), str(f.get("detail") or "")]
+        # `source` 도 논지에 적힌 원문이다. 검사하면 출처 문구의 낱말 하나 때문에 Tier-1 스탑
+        # 알림이 빠지고 리포트 문제 목록에만 남았다 (#55)
+        out += [
+            str(f.get("observable") or ""),
+            str(f.get("source") or ""),
+            str(f.get("detail") or ""),
+        ]
     elif a.kind is AlertKind.TP_MET:
         # `check.py` 가 `TpLevel.condition`(사람 문구)을 담아 넘긴다. 검사하면 사람이 조건에 쓴
         # 낱말 하나가 점검 전체를 멈췄다 (#42)

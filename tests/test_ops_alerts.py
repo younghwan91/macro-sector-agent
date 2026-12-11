@@ -322,3 +322,36 @@ def test_issue41_record_check_poll_only_when_delivery_did_not_fail(
         assert msg is None
     else:
         assert msg is not None and str(status) in msg and "last_run.json" in msg
+
+
+def test_issue55_thesis_source_text_does_not_drop_an_invalidation_alert() -> None:
+    """무효화 조건의 `source` 는 논지 원문이다 — 문구 검사로 스탑 알림이 빠지지 않는다 (#55)."""
+    a = Alert(
+        AlertKind.INVALIDATION_FIRED,
+        date(2026, 12, 8),
+        "uranium",
+        "CCJ",
+        {
+            "observable": "URA 종가 < 20 (3일)",
+            "source": "증권사 리포트의 매도 권장 기준선",
+            "action": "exit",
+            "detail": "3일 연속 19.0",
+        },
+    )
+    text = format_alert(a)
+    assert "증권사 리포트의 매도 권장 기준선" in text  # 원문은 그대로 싣는다
+
+
+def test_issue55_every_invalidation_action_passes_the_wording_guard() -> None:
+    """`action` 은 enum 이라 원문 면제가 없다 — 모든 값이 문구 검사를 통과해야 한다."""
+    from msa.thesis import INVALIDATION_ACTIONS
+
+    for action in INVALIDATION_ACTIONS:
+        a = Alert(
+            AlertKind.INVALIDATION_FIRED,
+            date(2026, 12, 8),
+            "uranium",
+            None,
+            {"observable": "x", "source": "y", "action": action, "detail": ""},
+        )
+        assert action in format_alert(a)
