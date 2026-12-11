@@ -114,6 +114,31 @@ Blue = judged by code (deterministic, exhaustive, backtestable) · Yellow = judg
 
 The LLM only sits in the narrow L3 waist — because everything above and below is deterministic, it stays cheap, reproducible, and free of fame bias. Later additions P2, P3, and L3.5 do not create new axes; they either contribute multipliers to existing axes (P2, P3) or stay out of scoring altogether (L3.5). Analysis uses **134 theme buckets** (`state/themes.yaml`) rather than GICS sectors because Basic Materials lumps together silver, PGMs, rare earths, and lithium despite completely different drivers. Filter definitions: `docs/02` (L1 6 blocks) · `docs/04` (L3 5 axes) · `docs/26` (L3.5) · `docs/06` (L4) · `docs/07` (L5) · [hedge-fund-evolution-design](superpowers/specs/2026-08-29-hedge-fund-evolution-design.md) (P1 triage & gate chain).
 
+### Directory Structure
+
+```text
+macro-sector-agent/
+├── src/msa/              Pipeline code (CLI `msa` = msa.cli:main)
+│   ├── cli.py            Entry point for all subcommands
+│   ├── data/             L0 — read-only DuckDB store · universe · PIT · FRED · EDGAR
+│   ├── l1/               L1 — 134-theme scan, scoreboard, L1 backtest
+│   ├── l3/               L3 — LLM value-trap screening (4 roles), providers, evidence audit
+│   ├── l35/              L3.5 — supply-demand balance research (msa balance)
+│   ├── l2/               P2 macro regime (msa regime) — not the L2 DAG removed on 2026-08-23
+│   ├── l4/               L4 — hard exclusions and shortlist, P3 stock notes, L4 backtest
+│   ├── l5/               L5 — weight optimization, entry ladders, stop proposals, trade plan
+│   ├── ops/              Operations — position checks, decision journal, alerts, schedule, calibration
+│   ├── pipeline/         Cadence runner (msa run daily|weekly|monthly|quarterly)
+│   └── vendor/           Modules vendored from sibling repos (source noted in file headers)
+├── state/                Human-managed config (committed) + run outputs (mostly gitignored)
+├── journal/              Append-only decision journal (existing files are never modified)
+├── docs/                 Design docs, pre-registrations, validation results
+├── tests/                pytest (`data` and `net` markers require a real store and network)
+└── scripts/              L3 replay demo, theme audit, figure generation, journal pre-commit
+```
+
+Data flow between layers, module dependencies, and external APIs are documented in [ARCHITECTURE.md](../ARCHITECTURE.md) (Korean).
+
 ## 4. Sample Output
 
 The block below is automatically rewritten by `msa run daily` (do not edit by hand). Output from running on the frozen research store as-of 2026-09-10.
@@ -244,6 +269,28 @@ uv run msa run monthly       # Monthly (decision cadence). Ends in proposals/dra
 make check       # ruff + mypy(strict) + pytest (excludes data/net, ~40s)
 make test-all    # includes data/net — requires real DuckDB store and FRED key
 ```
+
+### Configuration
+
+Configuration consists of environment variables and files under `state/`. Both `msa doctor` and `msa demo` run without keys, and `msa doctor` tells you what is missing.
+
+| Environment Variable | Default | Where It Is Used |
+|---|---|---|
+| `MSA_DUCKDB` | `~/data/us_micro.duckdb` | Read-only DuckDB store |
+| `MSA_STATE` | `<repo>/state` | Location of outputs and config files (`journal/` is always at repo root) |
+| `MSA_SHARADAR_RAW` | `~/data/sharadar` | Directory containing bulk ETF prices `funds.csv.zip` |
+| `FRED_API_KEY` | None | FRED physical series and CPI |
+| `ANTHROPIC_API_KEY` | None | Only for `--provider anthropic`. Default `claude_code` uses local `claude` login |
+| `MSA_L3_MODEL_TOP` · `MSA_L3_MODEL_STANDARD` | Code defaults | Model overrides for the `claude_code` provider |
+| `MSA_TELEGRAM_TOKEN` · `MSA_TELEGRAM_CHAT_ID` | None | Sends alerts only when both are set and the command flag (`run daily --send`) is on |
+| `MSA_SEC_USER_AGENT` | None | Contact string (`"Name email"`) for SEC EDGAR requests; planned for free-data ingestion |
+
+| `state/` File | Purpose |
+|---|---|
+| `themes.yaml` | 134 themes — industry matching, include/exclude tickers, `cycle_class`, ETF proxies, physical refs |
+| `positions.yaml` | Open positions (written by human, never committed); checked by `msa check` only when present |
+| `cases/cases.yaml` | Case-study table used for L5 scenario losses |
+| `evidence_resolutions/<theme>.yaml` | Ledger of evidence verified against original sources (append-only, committed) |
 
 ## 6. Documentation Map
 
