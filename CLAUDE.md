@@ -107,3 +107,9 @@ uv run msa <cmd> --help
 | 설계 질문 | `docs/19`~`docs/23`, `docs/25`(매크로 regime), `docs/26`(수급), `docs/27`, `docs/28`(무료 데이터 스토어) |
 | 헤지펀드 구조·triage 설계 | `docs/superpowers/specs/2026-08-29-hedge-fund-evolution-design.md` |
 | 모듈 감사 후속 | `docs/16-module-audit-2026-08-24.md` |
+
+## Branches (git flow)
+
+- Work PRs (`feat/`, `fix/`, `docs/`, `chore/`) target `develop` and squash-merge.
+- `main` takes only `release/x.y.z` (merge commit, then tag `vx.y.z`) and `hotfix/` (then merge `main` back into `develop`).
+- Both branches are protected by rulesets ("main via PR", "develop via PR"), with strict status checks; direct pushes are rejected.
