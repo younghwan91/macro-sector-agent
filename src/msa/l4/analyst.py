@@ -31,6 +31,7 @@ from typing import Any
 import yaml
 
 from msa.errors import Rejected
+from msa.io import atomic_write_text
 from msa.l3 import roles as _roles
 from msa.l3.providers import CompletionRequest, LLMProvider
 
@@ -254,9 +255,7 @@ def write(root: Path, note: Mapping[str, Any]) -> Path:
     """
     validate(note)
     p = path_for(root, str(note["ticker"]))
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(yaml.safe_dump(dict(note), allow_unicode=True, sort_keys=False), encoding="utf-8")
-    return p
+    return atomic_write_text(p, yaml.safe_dump(dict(note), allow_unicode=True, sort_keys=False))
 
 
 def read(root: Path, ticker: str) -> dict[str, Any] | None:

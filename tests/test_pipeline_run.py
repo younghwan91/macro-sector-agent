@@ -328,9 +328,13 @@ def test_monthly_provider_none_without_any_thesis_skips_downstream(fakes: dict[s
 def test_monthly_provider_none_finds_prior_l3_thesis(fakes: dict[str, Any]) -> None:
     # 직전 라운드(asof 이하)의 L3 thesis 가 있으면 그것을 쓴다 — 게이트 contested 면 편입 불가
     prior = fakes["state"] / "theses" / "2026-08-01"
-    ta = make_thesis(theme_id="t_a")
+    ta = make_thesis(
+        theme_id="t_a", cycle_confidence_by="referee-pipeline", cycle_confidence_terms={}
+    )
     ta["gate_result"] = {"status": "passed", "portfolio_eligible": True, "rule": "x"}
-    tb = make_thesis(theme_id="t_b")
+    tb = make_thesis(
+        theme_id="t_b", cycle_confidence_by="referee-pipeline", cycle_confidence_terms={}
+    )
     tb["gate_result"] = {"status": "contested", "portfolio_eligible": False, "rule": "x"}
     dump_thesis_yaml(prior / thesis_filename("t_a"), ta)
     dump_thesis_yaml(prior / thesis_filename("t_b"), tb)

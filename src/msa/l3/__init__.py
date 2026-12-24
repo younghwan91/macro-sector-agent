@@ -12,7 +12,7 @@ LLM 은 파이프라인의 **좁은 허리**에만 있다. 이 패키지가 하�
 | `pipeline` | supply ‖ catalyst ‖ bear(격리) → referee → 게이트 → 검증 → 저장 |
 
 thesis 의 enum·파일 읽기/쓰기·표류 diff 는 패키지 밖 `msa.thesis` 가 단일 출처다 — L5·운영 계층도
-같은 것을 쓴다. `schema`·`gates` 의 옛 이름(`ACTIONS`·`VERDICTS`)은 그 재수출이다.
+같은 것을 쓴다. `gates` 의 옛 이름(`VERDICTS`)은 그 재수출이다.
 
 에이전트는 **테마만** 고른다 (`CLAUDE.md` §4). 종목·비중·스코어는 여기서 만들지 않는다.
 """

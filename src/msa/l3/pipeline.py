@@ -32,6 +32,7 @@ from typing import Any
 import yaml
 
 from msa.io import dir_lock, dump_yaml, write_snapshot
+from msa.l1.scan import scan_dirs
 from msa.l3.contracts import Axis1Inputs, ResearchInputs
 from msa.l3.gates import (
     CONF_BASE,
@@ -54,6 +55,7 @@ from msa.l3.roles import (
 )
 from msa.l3.schema import ThesisRejected, ValidationResult, validate_thesis
 from msa.thesis import (
+    AXIS_VERDICTS,
     dump_thesis_yaml,
     gate_status,
     read_thesis_yaml,
@@ -474,7 +476,8 @@ def _check_referee_shape(ref: dict[str, Any]) -> None:
 
     Raises:
         ThesisRejected: 최상위 필수 키·`triggers`/`invalidations` 배열의 객체·`axes` 의 5축
-            객체·축 2~5 의 `verdict` 중 하나라도 빠졌을 때(`R_REFEREE_MISSING`).
+            객체·축 2~5 의 `verdict` 중 하나라도 빠졌을 때(`R_REFEREE_MISSING`), 또는
+            `verdict` 가 허용 어휘 밖일 때(`R_AXIS_VERDICT`).
     """
     r = ValidationResult()
     for k in _REFEREE_TOP:
@@ -498,6 +501,12 @@ def _check_referee_shape(ref: dict[str, Any]) -> None:
             # 축 1 은 referee 가 판정하지 않는다 (L1 값을 그대로 옮긴다) — verdict 가 없다
             elif a != "unit_demand" and "verdict" not in axes[a]:
                 r.error("R_REFEREE_MISSING", f"referee 산출의 axes.{a}.verdict 가 없다")
+            elif a != "unit_demand" and axes[a]["verdict"] not in AXIS_VERDICTS:
+                r.error(
+                    "R_AXIS_VERDICT",
+                    f"referee 산출의 axes.{a}.verdict 가 {axes[a]['verdict']!r} 이다 "
+                    f"(허용 {AXIS_VERDICTS})",
+                )
     if r.errors:
         raise ThesisRejected(r)
 
@@ -521,8 +530,7 @@ def build_thesis(
         (thesis, 게이트 결과, 확신도 결과).
 
     Raises:
-        ThesisRejected: referee 산출의 중첩 구조가 모자랄 때.
-        ValueError: 축 판정이 허용 어휘 밖일 때.
+        ThesisRejected: referee 산출의 중첩 구조가 모자라거나 축 판정이 허용 어휘 밖일 때.
     """
     ref = roles.referee
     _check_referee_shape(ref)
@@ -633,7 +641,7 @@ def count_contested(
     cc.round_themes = sorted(t for t, s in round_status.items() if s == "contested")
     cc.round_contested = len(cc.round_themes)
     prev_dirs = (
-        sorted(p for p in theses_root.glob("*") if p.is_dir() and p.name < asof)
+        [p for d, p in scan_dirs(theses_root) if d.isoformat() < asof]
         if theses_root.exists()
         else []
     )

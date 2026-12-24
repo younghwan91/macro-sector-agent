@@ -32,7 +32,7 @@ from msa.config import paths
 from msa.errors import RefusedInput
 from msa.l1.scan import scan_dirs
 from msa.status import Axis1Status
-from msa.thesis import read_thesis_yaml, thesis_filename
+from msa.thesis import find_thesis, read_thesis_yaml
 
 log = logging.getLogger(__name__)
 
@@ -437,17 +437,12 @@ def find_prior_thesis(theses_root: Path, theme_id: str, asof: str) -> Path | Non
     Args:
         theses_root: thesis 루트 디렉터리(`state/theses`).
         theme_id: 테마 id.
-        asof: 상한 날짜. 디렉터리 이름과 문자열로 비교한다(같은 날 포함).
+        asof: 상한 날짜(같은 날 포함). 날짜가 아닌 디렉터리(`2026-08-24.bak`)는 건너뛴다.
 
     Returns:
         가장 늦은 thesis 파일 경로. 루트가 없거나 후보가 없으면 `None`.
     """
-    if not theses_root.exists():
-        return None
-    cands = sorted(
-        p for p in theses_root.glob(f"*/{thesis_filename(theme_id)}") if p.parent.name <= asof
-    )
-    return cands[-1] if cands else None
+    return find_thesis(theme_id, asof, theses_root)
 
 
 def load_prior_thesis(path: Path | None) -> dict[str, Any] | None:
@@ -520,8 +515,10 @@ def members_from_store(
         L3_TTM_FIELDS,
         first_reported_quarterly_sql,
         reporting_fx_sql,
+        ttm_valid_replace_sql,
         ttm_window_sql,
     )
+    from msa.l1.fundamentals import TTM_MAX_SPAN_DAYS
     from msa.themes import membership_from_store
 
     membership = membership_from_store(store, themes)
@@ -551,19 +548,20 @@ def members_from_store(
         window w4 as (partition by ticker order by calendardate
                       rows between 3 preceding and current row)
     ),
-    last as (select * from ttm
+    valid as (select * replace (
+        {ttm_valid_replace_sql(L3_TTM_FIELDS, TTM_MAX_SPAN_DAYS)}
+    ) from ttm),
+    last as (select * from valid
              where rn_last = 1 and calendardate >= date '{asof}' - interval 15 month)
     select l.ticker, t.name, p.mcap,
-        case when n_rev4 = 4 and cd_3back >= calendardate - interval 400 day
-             then revenue_ttm / fx end as revenue_ttm,
-        case when n_capex4 = 4 and n_da4 = 4 and da_ttm > 0
-             then capex_ttm / da_ttm end as capex_to_da,
-        case when n_ebitda4 = 4 and ebitda_ttm > 0
-             then (coalesce(debt,0) - coalesce(cashneq,0)) / (ebitda_ttm / fx)
-             end as net_debt_to_ebitda,
-        case when n_ebitda4 = 4 and n_rev4 = 4 and revenue_ttm > 0
-             then ebitda_ttm / revenue_ttm end as ebitda_margin,
-        case when p.mcap > 0 then coalesce(debtc, 0) / fx / p.mcap end as debt_current_to_mcap
+        revenue_ttm / fx as revenue_ttm,
+        case when da_ttm > 0 then capex_ttm / da_ttm end as capex_to_da,
+        case when ebitda_ttm > 0
+             then (debt - cashneq) / (ebitda_ttm / fx) end as net_debt_to_ebitda,
+        case when revenue_ttm > 0 then ebitda_ttm / revenue_ttm end as ebitda_margin,
+        case when p.mcap > 0
+             then (case when debt = 0 then 0 else debtc end) / fx / p.mcap
+             end as debt_current_to_mcap
     from last l left join px p using (ticker) left join tickers t using (ticker)
     order by p.mcap desc nulls last
     limit {int(top_n)}
