@@ -159,7 +159,9 @@ def test_run_check_writes_report_alerts_and_journal_draft(tmp_path: Path) -> Non
     assert (rep.out_dir / "report.txt").exists()
     text = (rep.out_dir / "report.txt").read_text(encoding="utf-8")
     assert "주문은 내지 않으며" in text and "CCJ" in text and "UEC" in text
-    draft = yaml.safe_load((rep.out_dir / "journal-draft-uranium.yaml").read_text(encoding="utf-8"))
+    draft = yaml.safe_load(
+        (rep.out_dir / "journal-draft-uranium-daily.yaml").read_text(encoding="utf-8")
+    )
     assert draft["type"] == "check" and len(draft["trigger_status"]) == 3
     assert len(rep.alerts) == 2  # 두 종목 모두 사다리 2단 충족
 

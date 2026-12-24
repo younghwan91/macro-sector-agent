@@ -953,6 +953,8 @@ def run_research(
         inputs = replace(inputs, warnings=(note, *inputs.warnings))
     roles, evidence = run_roles(inputs, provider, ledger)
     thesis, gate, conf = build_thesis(inputs, roles, evidence, generated_at=gen)
+    if getattr(provider, "name", "") == "mock":
+        thesis["synthetic"] = True  # 저장되더라도 편입 판정에 쓰이지 않는다 (`thesis.is_trusted`)
     val = validate_thesis(
         thesis,
         asof=gen,

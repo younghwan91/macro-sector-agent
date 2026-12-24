@@ -7,12 +7,14 @@ MockProvider 의 합성 판정이 같은 주의 실제 레짐 문서나 테마�
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from msa.cli import app
+from msa.config import REPO_ROOT
 
 runner = CliRunner()
 
@@ -32,6 +34,7 @@ def _snapshot(root: Path) -> dict[str, str]:
 def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "state"
     root.mkdir()
+    shutil.copy(REPO_ROOT / "state" / "themes.yaml", root / "themes.yaml")
     monkeypatch.setenv("MSA_STATE", str(root))
     return root
 

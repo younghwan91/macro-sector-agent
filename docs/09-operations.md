@@ -251,11 +251,12 @@ check: {kind: drawdown_from_high, ticker: CCJ, pct: 0.30, lookback_days: 252}
 "평가 불가" 로 `manual` 이 되고, 러너 트레일은 종가가 진입일까지 닿지 않으면 판정하지 않고 문제로 적는다.
 
 `check:` 가 없으면 `manual` 이고 리포트가 사람 몫으로 나열한다. 현재 상태의 출처는 **가장 최근 점검 저널
-항목의 `after`** (없으면 스냅샷의 `status`). 기계는 저널을 쓰지 않는다 — `state/checks/<date>/journal-draft-<theme>.yaml`
+항목의 `after`** (없으면 스냅샷의 `status`). 기계는 저널을 쓰지 않는다 — `state/checks/<date>/journal-draft-<theme>-<daily|weekly>.yaml`
 초안을 남기고 사람이 `msa journal new --from` 으로 확정한다. 사다리 3단의 "트리거 진행 중" 은
 **충족 ≥1 AND 2단 체결** 로 읽는다 (선언).
 
-**`state/checks/<date>/`**: `report.txt` · `alerts.json`(항상) · `positions.json` · `journal-draft-*.yaml`.
+**`state/checks/<date>/`**: `report.txt` · `alerts.json`(항상) · `positions.json` ·
+`journal-draft-<theme>-<daily|weekly>.yaml`(이미 있는 초안은 덮지 않는다).
 `state/checks/last_run.json` 은 마지막 성공 점검 시각 (벤더링한 `fin-checkup` 스케줄러의 "놓친 구간" 로직).
 알림 배달이 `failed`·`partial` 이면 갱신하지 않는다 (`alerts.record_check_poll`) — `msa check` 는 경고와 종료
 코드 3, 일간·주간 점검 단계는 `problems` 로 알린다. `suppressed`·`not_configured` 는 의도한 미전송이라 갱신한다.

@@ -63,6 +63,14 @@ PHYSICAL_KINDS: tuple[str, ...] = ("price", "volume", "nominal")
 MEMBER_CATEGORIES: tuple[str, ...] = COMMON_STOCK_CATEGORIES + CANADIAN_COMMON_CATEGORIES
 
 
+class UnknownTheme(RefusedInput, KeyError):
+    """`state/themes.yaml` 에 없는 테마 id."""
+
+    def __str__(self) -> str:
+        """메시지 그대로 — `KeyError` 는 따옴표를 씌운다."""
+        return str(self.args[0])
+
+
 class ThemeSpecError(RefusedInput, ValueError):
     """`state/themes.yaml` 이 스키마를 어긴다."""
 
@@ -189,12 +197,12 @@ class ThemeSet:
             그 테마.
 
         Raises:
-            KeyError: 모르는 id 일 때.
+            UnknownTheme: 모르는 id 일 때.
         """
         try:
             return self.by_id()[theme_id]
         except KeyError:
-            raise KeyError(f"모르는 테마 id: {theme_id!r}") from None
+            raise UnknownTheme(f"모르는 테마 id: {theme_id!r}") from None
 
 
 def _parse_physical_ref(raw: Any, theme_id: str) -> PhysicalRef | None:

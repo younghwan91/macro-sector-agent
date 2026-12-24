@@ -17,7 +17,13 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 from pandas.tseries.offsets import MonthEnd
 
+from msa.errors import RefusedInput
+
 DATE_FMT = "%Y-%m-%d"
+
+
+class BadDate(RefusedInput, ValueError):
+    """날짜 인자가 허용 형식이 아니다 — CLI 가 메시지와 종료 코드 1 로 끝낸다."""
 
 
 DateLike = str | pd.Timestamp | date
@@ -100,7 +106,7 @@ def parse_date(s: str, formats: Sequence[str] = (DATE_FMT,)) -> date:
         읽은 `date`.
 
     Raises:
-        ValueError: 어느 포맷에도 맞지 않을 때.
+        BadDate: 어느 포맷에도 맞지 않을 때.
     """
     raw = s.strip()
     for fmt in formats:
@@ -108,7 +114,7 @@ def parse_date(s: str, formats: Sequence[str] = (DATE_FMT,)) -> date:
             return datetime.strptime(raw, fmt).date()
         except ValueError:
             continue
-    raise ValueError(f"날짜 형식이 아니다: {s!r} (허용 {list(formats)})")
+    raise BadDate(f"날짜 형식이 아니다: {s!r} (허용 {list(formats)})")
 
 
 def asof_or_today(s: str | None) -> date:
@@ -121,7 +127,7 @@ def asof_or_today(s: str | None) -> date:
         기준일 (로컬 달력의 오늘 또는 읽은 날짜).
 
     Raises:
-        ValueError: `s` 가 있는데 `YYYY-MM-DD` 가 아닐 때.
+        BadDate: `s` 가 있는데 `YYYY-MM-DD` 가 아닐 때.
     """
     return date.today() if not s or not s.strip() else parse_date(s)
 

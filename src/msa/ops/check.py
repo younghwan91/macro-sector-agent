@@ -37,6 +37,7 @@ check: {kind: drawdown_from_high, ticker: CCJ, pct: 0.30, lookback_days: 252}  #
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -51,11 +52,13 @@ import yaml
 from msa.doctor import STORE_LAG_WARN_DAYS
 from msa.errors import RefusedInput
 from msa.fmt import pct
-from msa.io import dump_yaml, to_plain, write_snapshot
+from msa.io import atomic_write_text, to_plain, write_snapshot, yaml_text
 from msa.l5.ladders import tier2_rules
 from msa.ops.alerts import Alert, AlertKind, WordingViolation, format_alert
 from msa.ops.journal import load_entries, load_snapshot
 from msa.ops.state_files import Position, PositionsFile, load_positions
+
+log = logging.getLogger(__name__)
 
 TIME_STOP_WARN_DAYS = 30
 #: 마지막 종가가 기준일보다 이만큼(달력일) 넘게 앞이면 문제로 적는다. `msa doctor` 의 스토어
@@ -1186,7 +1189,8 @@ def run_check(
     ]
     alerts = [a for pc in checks for a in pc.alerts]
     # 문구 위반으로 뺀 알림은 리포트 수준 문제다 — 종료 코드·"사람이 할 것" 에 닿게 (#42)
-    problems += [f"{pc.ticker}: {m}" for pc in checks for m in pc.alerts_dropped]
+    # 가격이 없거나 묵어 판정하지 못한 포지션도 문제다 — 세지 않으면 "문제 0" · 종료 코드 0 이 된다
+    problems += [f"{pc.ticker}: {m}" for pc in checks for m in (*pc.alerts_dropped, *pc.problems)]
     report = CheckReport(
         asof=asof,
         mode=mode,
@@ -1213,8 +1217,23 @@ def run_check(
             draft = _journal_draft(
                 theme, [pc for pc in checks if pc.theme == theme], asof, mode, rel_report
             )
-            dump_yaml(out_dir / f"journal-draft-{theme}.yaml", draft)
+            _write_draft(out_dir / f"journal-draft-{theme}-{mode}.yaml", draft)
     return report
+
+
+def _write_draft(path: Path, draft: dict[str, Any]) -> None:
+    """점검 초안을 쓴다. 이미 다른 내용이 있으면 **덮지 않는다** — 사람이 채우던 것일 수 있다.
+
+    Args:
+        path: 초안 경로. 케이던스가 이름에 들어간다(월요일에는 주간과 일간이 같은 폴더에 쓴다).
+        draft: 초안 내용.
+    """
+    text = yaml_text(draft)
+    if path.exists():
+        if path.read_text(encoding="utf-8") != text:
+            log.warning("점검 초안 %s 가 이미 있어 덮지 않았다 — 새로 만들려면 지운다", path)
+        return
+    atomic_write_text(path, text)
 
 
 #: `positions.json` 에는 알림 본문을 싣지 않는다 (`alerts.json` 이 따로 있다).

@@ -132,7 +132,7 @@ def test_latest_journal_ruling_is_kept_and_drafted(
         positions=PositionsFile(ASOF, [_pos()]),
     )
     assert rep.positions[0].triggers_met == 1
-    draft = tmp_path / "out" / ASOF.isoformat() / "journal-draft-uranium.yaml"
+    draft = tmp_path / "out" / ASOF.isoformat() / "journal-draft-uranium-daily.yaml"
     rows = yaml.safe_load(draft.read_text(encoding="utf-8"))["trigger_status"]
     assert {r["after"] for r in rows} == {"met", "pending"}
 

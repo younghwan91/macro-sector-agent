@@ -175,8 +175,8 @@ class ThemePanel:
             KeyError: `built_from` 에 `fingerprint` 가 없을 때.
         """
         fc = FingerprintCache.at(self.built_from["fingerprint"], cache_dir)
-        self.frame.to_parquet(fc.panel)
-        self.spy.to_parquet(fc.spy)
+        fc.write_frame(fc.panel, self.frame)
+        fc.write_frame(fc.spy, self.spy)
         fc.write_meta(fc.panel_meta, self.built_from)
         log.info("panel: 저장 %s (%d행)", fc.panel.name, len(self.frame))
         return fc

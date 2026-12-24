@@ -257,6 +257,8 @@ def is_trusted(raw: Mapping[str, Any]) -> bool:
     Args:
         raw: thesis YAML 을 읽은 매핑.
     """
+    if raw.get("synthetic"):  # mock 제공자의 산출물 — 조사가 아니다
+        return False
     if raw.get("cycle_confidence_by") and raw.get("cycle_confidence_terms") is not None:
         return True
     declared = raw.get("confidence_provenance") or raw.get("cycle_confidence_source")

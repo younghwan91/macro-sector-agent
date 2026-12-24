@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
@@ -41,7 +42,7 @@ import pandas as pd
 
 from msa.coerce import opt_float, opt_int
 from msa.config import paths, rel
-from msa.io import atomic_write_text, yaml_text
+from msa.io import atomic_write_text, dir_lock, yaml_text
 from msa.ops.journal import (
     BLOCKS,
     JournalImmutable,
@@ -497,12 +498,17 @@ def watch_item(
         added_at=asof,
         reason=cast(WatchReason, reason),  # 호출자가 WATCH_REASONS 값만 준다
         waiting_condition=waiting_condition,
-        scan=scan,
+        # 빈 값으로 저장하면 다음 실행이 목록 전체를 못 읽는다 (사람 논지에는 스캔 라벨이 없다)
+        scan=scan or NO_SCAN,
         thesis_snapshot=rel(thesis_path),
         journal=None,
         scoreboard_rank=scoreboard_rank,
         note="msa ops ingest-theses 가 올림 (L3 게이트 결과)",
     )
+
+
+#: 스캔 라벨이 없는 논지의 관찰 행에 적는 값.
+NO_SCAN = "(스캔 라벨 없음)"
 
 
 def upsert_watch(items: list[WatchItem], new: WatchItem) -> tuple[list[WatchItem], bool]:
@@ -682,6 +688,36 @@ def ingest_round(
         scan_dir=rel(scan_dir) if scan_dir is not None else None,
         write=write,
     )
+    # 대장·관찰 목록은 읽고→고쳐→쓰기다. 월간 cron 과 손으로 돌린 적재가 겹치면 늦은 쪽이 앞의
+    # 관찰 목록 행을 지운다
+    lock = dir_lock(watchlist_path.parent, ".ingest.lock") if write else nullcontext()
+    with lock:
+        return _ingest_files(
+            report,
+            theses_dir=theses_dir,
+            asof=asof,
+            scan_dir=scan_dir,
+            journal_dir=journal_dir,
+            rejections_path=rejections_path,
+            watchlist_path=watchlist_path,
+            write=write,
+            thesis_paths=thesis_paths,
+        )
+
+
+def _ingest_files(
+    report: IngestReport,
+    *,
+    theses_dir: Path,
+    asof: date,
+    scan_dir: Path | None,
+    journal_dir: Path,
+    rejections_path: Path,
+    watchlist_path: Path,
+    write: bool,
+    thesis_paths: Sequence[Path] | None,
+) -> IngestReport:
+    """`ingest_round` 의 본체 — 호출자가 잠금을 잡고 부른다. 인자는 `ingest_round` 와 같다."""
     files = theses_in(theses_dir) if thesis_paths is None else [Path(f) for f in thesis_paths]
     if not files:
         report.notes.append(

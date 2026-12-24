@@ -51,6 +51,10 @@ class ProviderError(errors.ProviderError, RuntimeError):
     """제공자가 쓸 수 있는 응답을 주지 못했다 (거부·절단·JSON 아님). 빈 응답으로 진행하지 않는다."""
 
 
+class UnknownProvider(errors.RefusedInput, ValueError):
+    """`--provider` 이름이 목록에 없다."""
+
+
 class NotConfigured(errors.ProviderError, RuntimeError):
     """검색 도구가 연결되지 않았다. 조용히 검색 없이 진행하지 않고 호출자가 결정하게 한다."""
 
@@ -875,7 +879,7 @@ def make_provider(
         `LLMProvider` 구현.
 
     Raises:
-        ValueError: 알 수 없는 `kind`.
+        UnknownProvider: 알 수 없는 `kind`.
         ProviderError: 제공자 생성이 실패했을 때(예: `claude` 실행 파일이 없음).
     """
     if kind in ("claude_code", "claude-code", "cc"):
@@ -896,4 +900,4 @@ def make_provider(
             else Path(__file__).resolve().parents[3] / "tests" / "fixtures" / "l3"
         )
         return FixtureProvider(root, theme_id)
-    raise ValueError(f"알 수 없는 provider: {kind} (anthropic | claude_code | mock | fixture)")
+    raise UnknownProvider(f"알 수 없는 provider: {kind} (anthropic | claude_code | mock | fixture)")

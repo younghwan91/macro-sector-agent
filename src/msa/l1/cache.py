@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -106,6 +107,21 @@ class FingerprintCache:
         return self._p("indicators", "json")
 
     # ---- 공용
+    @staticmethod
+    def write_frame(path: Path, frame: pd.DataFrame) -> None:
+        """parquet 을 임시 파일에 쓰고 바꿔 끼운다 — 끊겨도 잘린 캐시가 남지 않는다.
+
+        Args:
+            path: 대상 parquet 경로.
+            frame: 쓸 프레임.
+        """
+        tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp")
+        try:
+            frame.to_parquet(tmp)
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
     def has(self, *files: Path) -> bool:
         """주어진 파일이 전부 있는지 본다.
 

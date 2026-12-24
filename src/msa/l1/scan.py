@@ -255,9 +255,9 @@ def load_or_build_fund(
             built_from=fc.read_meta(fc.fund_meta),
         )
     fund = build_fund_panel(store, membership, end=end)
-    fund.frame.to_parquet(fc.fund)
-    fund.same_store.to_parquet(fc.fund_ss)
-    fund.actions.to_parquet(fc.fund_actions)
+    fc.write_frame(fc.fund, fund.frame)
+    fc.write_frame(fc.fund_ss, fund.same_store)
+    fc.write_frame(fc.fund_actions, fund.actions)
     fc.write_meta(fc.fund_meta, fund.built_from)
     return fund
 
@@ -298,7 +298,7 @@ def load_or_build_indicators(
     # `bucket_for` 가 과거 asof 에 부분 버킷을 내주지 않으려면 스토어 끝을 알아야 한다
     if panel.built_from.get("store_end") not in (None, "None"):
         ind.meta["store_end"] = str(panel.built_from["store_end"])
-    ind.monthly.to_parquet(fc.indicators)
+    fc.write_frame(fc.indicators, ind.monthly)
     fc.write_meta(fc.indicators_meta, ind.meta)
     return ind
 

@@ -790,10 +790,10 @@ def _asof_str(asof: str | date | None) -> str:
         return date.today().isoformat()
     s = asof.isoformat() if isinstance(asof, date) else str(asof).strip()
     try:
-        parse_date(s)
+        # 고쳐 적어 돌려준다 — `2026-6-5` 를 그대로 두면 글자로 비교하는 자리에서 순서가 틀린다
+        return parse_date(s).isoformat()
     except ValueError as e:
         raise RunError(f"asof={asof!r}: YYYY-MM-DD 가 아니다") from e
-    return s
 
 
 def scan_step_result(scan: ScanResult, seconds: float) -> StepResult:
@@ -1776,6 +1776,8 @@ def run_weekly(
             result.scan = scan
             report.add(scan_step_result(scan, t.seconds))
             t = _Timer()
+            if send and not write:
+                report.notes.append("--send 는 no-write 와 함께 쓸 수 없다 — 보내지 않았다")
             try:
                 chk, info = run_weekly_check(asof_s, write=write, send=send)
             except Exception as e:

@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from contextlib import suppress
 from datetime import date
 from pathlib import Path
@@ -44,6 +45,13 @@ TOP_N = 8
 #: 근거: **없다 — 선언값이다.** 도메인 문헌에서 온 값이 아니고 데이터에 맞춰 고르지도
 #: 않았다(스윕 없음). 바꾸려면 근거를 적고 바꿔라. 결론 문장에도 선언값임을 표기한다.
 PULLBACK_MARK = -0.15
+
+
+_HEADING_DAY = re.compile(r"^## 오늘의 결론 · (\d{4}-\d{2}-\d{2})$", re.M)
+
+
+class OlderBlock(RuntimeError):
+    """문서의 결론이 쓰려는 것보다 새롭다 — 과거 재실행이 오늘 결론을 덮지 않는다."""
 
 
 class MarkerMissing(RuntimeError):
@@ -499,7 +507,7 @@ def render_block(digest: dict[str, Any], *, today: date | None = None) -> str:
 
     Args:
         digest: `digest.json` 내용.
-        today: 블록 제목에 적을 날짜. None 이면 오늘.
+        today: 블록 제목에 적을 날짜. None 이면 다이제스트의 기준일.
 
     Returns:
         `BEGIN` … `END` 마커를 포함한 마크다운 블록.
@@ -511,7 +519,8 @@ def render_block(digest: dict[str, Any], *, today: date | None = None) -> str:
     asof = str(scan.get("asof") or digest.get("asof") or "?")
     round_dir = str(digest.get("asof") or asof)
     store_end = str(scan.get("store_end") or "?")
-    now = (today or date.today()).isoformat()
+    # 결론은 그 실행의 기준일 것이다 — 과거 날짜로 돌린 결과에 오늘 날짜를 달지 않는다
+    now = today.isoformat() if today else str(digest.get("asof") or date.today().isoformat())
     themes = list(digest.get("themes") or [])
 
     # **KST 달력 날짜에서 미 거래일을 빼면 안 된다.** KST 는 동부보다 13~14시간 앞서고
@@ -582,6 +591,7 @@ def update_readme(readme: Path | str, block: str) -> bool:
 
     Raises:
         MarkerMissing: 시작·끝 마커가 없거나 순서가 뒤집혀 있을 때.
+        OlderBlock: 문서에 더 새로운 날짜의 결론이 있을 때.
     """
     p = Path(readme)
     text = p.read_text(encoding="utf-8")
@@ -591,6 +601,9 @@ def update_readme(readme: Path | str, block: str) -> bool:
             f"{p} 에 {BEGIN} … {END} 마커가 없다 — 어디에 쓸지 정해지지 않았다. "
             "조용히 덧붙이지 않는다 (CLAUDE.md §2)."
         )
+    old_day, new_day = _HEADING_DAY.search(text[i:j]), _HEADING_DAY.search(block)
+    if old_day and new_day and new_day[1] < old_day[1]:
+        raise OlderBlock(f"{p} 의 결론은 {old_day[1]} 것이다 — {new_day[1]} 결과로 되돌리지 않는다")
     new = text[:i] + block + text[j + len(END) :]
     if new == text:
         return False

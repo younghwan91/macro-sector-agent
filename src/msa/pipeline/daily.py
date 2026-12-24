@@ -2160,7 +2160,7 @@ def _update_readme(report: RunReport, digest: dict[str, Any], *, readme: Path | 
         digest: 블록을 렌더링할 다이제스트.
         readme: 고칠 문서 경로. None 이면 `LATEST_BLOCK_PATH`(`docs/guide.md`).
     """
-    from msa.ops.readme_block import MarkerMissing, render_block, update_readme
+    from msa.ops.readme_block import MarkerMissing, OlderBlock, render_block, update_readme
 
     # 기본값이 저장소 README 다 — 그래서 **테스트는 반드시 `readme=` 를 넘겨야 한다.**
     # 안 넘기면 pytest 가 공개 문서를 합성 데이터로 덮는다 (2026-08-25 실제 발생:
@@ -2169,7 +2169,7 @@ def _update_readme(report: RunReport, digest: dict[str, Any], *, readme: Path | 
     t = _Timer()
     try:
         changed = update_readme(path, render_block(digest))
-    except MarkerMissing as e:
+    except (MarkerMissing, OlderBlock) as e:
         report.add(StepResult("readme", "skipped", str(e), seconds=t.seconds))
     except OSError as e:
         report.add(StepResult("readme", "failed", f"README 갱신 실패 — {e}", seconds=t.seconds))
@@ -2256,7 +2256,7 @@ def run_daily(
             update_readme=update_readme,
             readme=readme,
         )
-    except Exception as e:
+    except BaseException as e:  # Ctrl-C 도 — 끊긴 실행을 성공으로 적지 않는다. 다시 던진다
         log.exception("run daily: 예상 밖 예외 — 중단")
         report.stopped = True
         report.stopped_reason = f"예상 밖 예외 — {_err(e)}"

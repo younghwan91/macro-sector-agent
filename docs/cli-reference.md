@@ -73,7 +73,7 @@ msa picks <theme>     # L4 종목 선정 — **하드 제외 통과 종목 전�
                       #   --no-physical --no-fetch. 산출물 state/picks/<date>/<theme>/ (ranking·excluded·report·meta)
 msa check             # 포지션 점검 (M8) — 트리거·무효화·Tier-2·사다리·시간스탑·TP. --asof --daily|--weekly --no-send
                       #   산출물 state/checks/<date>/ (report·alerts.json·journal-draft). 주문은 내지 않는다.
-                      #   exit 2 = 점검 문제(스냅샷 없음 등) · 3 = 알림 배달 실패
+                      #   exit 2 = 점검 문제(스냅샷 없음·가격 없음·묵은 가격 등) · 3 = 알림 배달 실패
 msa journal new --from f.yaml   # 저널 항목 추가 (필수 필드 비면 거부 · 덮어쓰기 불가)
 msa journal template <type>     # 항목 유형별 YAML 양식 출력
 msa journal verify    # journal/ append-only 검사 (pre-commit: scripts/journal-precommit.sh)

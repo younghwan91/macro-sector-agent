@@ -24,7 +24,7 @@ from msa import doctor as _doctor
 from msa.config import REPO_ROOT, MissingApiKey, paths
 from msa.console import ensure_utf8_stdio
 from msa.dates import asof_or_today
-from msa.errors import MsaError
+from msa.errors import MsaError, RefusedInput
 from msa.settings import anthropic_key_present
 
 app = typer.Typer(
@@ -414,7 +414,7 @@ def scan(
             "기본 = 스토어 최종일 (이때만 진행 중인 달의 부분 버킷을 쓴다)"
         ),
     ),
-    top: int = typer.Option(0, help="표에 보일 상위 N (0 = 전부)"),
+    top: int = typer.Option(0, min=0, help="표에 보일 상위 N (0 = 전부)"),
     force: bool = typer.Option(False, "--force", help="패널·재무·지표 캐시를 무시하고 다시 만든다"),
     no_write: bool = _no_write_option("state/scans/"),
     no_fetch: bool = typer.Option(False, "--no-fetch", help="FRED 를 받지 않는다 (캐시만)"),
@@ -438,7 +438,7 @@ def scan(
 
     _setup_logging(verbose)
     res = run_scan(
-        asof=asof or None,
+        asof=asof_or_today(asof).isoformat() if asof else None,
         force=force,
         write=not no_write,
         allow_fetch=not no_fetch,
@@ -815,6 +815,7 @@ def balance(
     from msa.l3.providers import make_provider as _make
     from msa.l35 import analyst as _ba
     from msa.l35 import balance as _bal
+    from msa.themes import load_themes
     from msa.thesis import all_theses, find_thesis, read_thesis_yaml
 
     p = _paths()
@@ -832,7 +833,7 @@ def balance(
             typer.echo("  " + _bal.summarize_theme(d, today=today))
         raise typer.Exit(0)
 
-    today = _date.fromisoformat(asof) if asof else _date.today()
+    today = asof_or_today(asof)
     picked = [t.strip() for t in themes.split(",") if t.strip()]
     if not picked:
         # **코드가 고른다** — 편입 가능 테마 중 조사 없는 것 먼저, 그다음 가장 낡은 것
@@ -845,6 +846,9 @@ def balance(
             typer.echo("전부 최근에 조사했다 — 낡은 것이 없다 (--show 로 확인)")
             raise typer.Exit(0)
         typer.echo(f"회전 선정: {' · '.join(picked)}")
+    known = {t.id for t in load_themes().themes}
+    if unknown := [t for t in picked if t not in known]:
+        raise RefusedInput(f"state/themes.yaml 에 없는 테마: {', '.join(unknown)}")
 
     kind = "mock" if dry_run else provider
     # 합성 판정은 실제 조사를 덮어쓰면 안 된다 — 관문 ④·다이제스트가 거르지 않고 읽는다 (#39)
@@ -934,6 +938,7 @@ def stock_notes(
     import json as _json
 
     from msa.config import paths as _paths
+    from msa.l1.scan import scan_dirs
     from msa.l3.providers import make_provider as _make
     from msa.l4 import analyst as _sa
 
@@ -947,9 +952,10 @@ def stock_notes(
             typer.echo(f"  {n['ticker']:8} {n.get('verdict'):10} {n.get('theme')}")
         raise typer.Exit(0)
 
-    days = sorted(x.name for x in p.daily.iterdir()) if p.daily.exists() else []
+    days = [d.isoformat() for d, _ in scan_dirs(p.daily)]
     if asof:
-        days = [d for d in days if d <= asof]
+        limit = asof_or_today(asof).isoformat()
+        days = [d for d in days if d <= limit]
     if not days:
         typer.echo("다이제스트가 없다 — `msa run daily` 를 먼저 돌린다", err=True)
         raise typer.Exit(2)
@@ -1048,7 +1054,6 @@ def regime(
     Raises:
         typer.Exit: `--show`·`--no-write`·`--dry-run` 이면 종료 코드 0 으로 일찍 끝낸다.
     """
-    from datetime import date as _date
 
     from msa.config import paths as _paths
     from msa.l2 import analyst as _analyst
@@ -1072,7 +1077,7 @@ def regime(
                 typer.echo(f"  {name:24} {body.get('verdict')}")
         raise typer.Exit(0)
 
-    today = _date.fromisoformat(asof) if asof else _date.today()
+    today = asof_or_today(asof)
     iso = today.isocalendar()
     wk = week or f"{iso.year}-W{iso.week:02d}"
     kind = "mock" if dry_run else provider
@@ -1122,7 +1127,7 @@ def research(
         ),
     ),
     dry_run: bool = typer.Option(
-        False, "--dry-run", help="MockProvider 로 경로만 검증 (저장도 한다 — 합성 표기)"
+        False, "--dry-run", help="MockProvider 로 경로만 검증 (저장하지 않는다 — --no-write 포함)"
     ),
     no_write: bool = _no_write_option("state/theses/"),
     no_store: bool = typer.Option(
@@ -1151,7 +1156,8 @@ def research(
         asof: 기준일 (YYYY-MM-DD). 그 이전 최신 스캔을 쓴다. 비면 최신 스캔.
         decision_date: 판정일 (YYYY-MM-DD). 증거가 미래인지 이 날짜로 잰다. 비면 오늘.
         provider: LLM 제공자 (`claude_code` | `anthropic` | `mock` | `fixture`).
-        dry_run: 참이면 `mock` 제공자로 경로만 검증한다 (저장도 한다 — 합성 표기).
+        dry_run: 참이면 `mock` 제공자로 경로만 검증한다 (저장하지 않는다 —
+            스토어가 멈춰 있으면 실제 논지와 같은 날짜 폴더에 쓰여 그것을 덮는다).
         no_write: 참이면 `state/theses/` 에 저장하지 않는다.
         no_store: 참이면 DuckDB 구성원 재무 요약을 생략한다.
         fixtures: `--provider fixture` 의 루트. 비면 제공자 기본값.
@@ -1173,8 +1179,8 @@ def research(
         inputs = assemble_inputs(
             theme,
             state_dir=paths().state,
-            asof=asof or None,
-            decision_date=decision_date or None,
+            asof=asof_or_today(asof).isoformat() if asof else None,
+            decision_date=asof_or_today(decision_date).isoformat(),
             with_store=not no_store,
         )
     except InputsError as e:
@@ -1194,7 +1200,9 @@ def research(
             err=True,
         )
     try:
-        res = run_research(inputs, prov, theses_root=paths().theses, write=not no_write)
+        res = run_research(
+            inputs, prov, theses_root=paths().theses, write=not (no_write or dry_run)
+        )
     except ThesisRejected as e:
         typer.echo("thesis 스키마 검증 실패 — 저장하지 않는다 (CLAUDE.md §3·§5):", err=True)
         for line in e.result.errors:
@@ -1206,6 +1214,8 @@ def research(
     typer.echo(res.report_md)
     if res.thesis_path:
         typer.echo(f"\n저장: {res.thesis_path}")
+    elif dry_run:
+        typer.echo("\ndry-run — 합성 판정이라 state/theses/ 에 쓰지 않았다")
 
 
 @app.command()
@@ -1214,7 +1224,7 @@ def picks(
     theme: str,
     asof: str = typer.Option("", help="기준일 YYYY-MM-DD. 기본 = 스토어 최종일"),
     top: int = typer.Option(
-        4, help="관찰용 바벨 라벨 수 (선정에 쓰이지 않는다 — 선정은 적격 종목 전부·동일가중)"
+        4, min=0, help="관찰용 바벨 라벨 수 (선정에 쓰이지 않는다 — 선정은 적격 종목 전부·동일가중)"
     ),
     no_write: bool = _no_write_option("state/picks/"),
     no_physical: bool = typer.Option(
@@ -1245,7 +1255,7 @@ def picks(
     _setup_logging(verbose)
     res = run_picks(
         theme,
-        asof=asof or None,
+        asof=asof_or_today(asof).isoformat() if asof else None,
         top=top,
         write=not no_write,
         allow_fetch=not no_fetch,
@@ -1338,7 +1348,10 @@ def portfolio_inputs(
         help="사람이 쓴 논지 디렉터리 <dir>/<theme>.yaml — 있으면 L3 산출보다 우선 (source=human)",
     ),
     top: int = typer.Option(
-        0, "--top", help="테마당 종목 상한 — 사람이 주는 상한이지 L4 규칙이 아니다 (0 = 적격 전부)"
+        0,
+        "--top",
+        min=0,
+        help="테마당 종목 상한 — 사람이 주는 상한이지 L4 규칙이 아니다 (0 = 적격 전부)",
     ),
     no_write: bool = _no_write_option("state/portfolio_inputs/"),
     verbose: bool = OPT_VERBOSE,
@@ -1386,6 +1399,8 @@ def _echo_run_report(rep: Any) -> None:
     for s in rep.steps:
         outs = f"  → {', '.join(s.outputs)}" if s.outputs else ""
         typer.echo(f"  {s.name:<10} {s.status:<12} {s.seconds:6.1f}s  {s.reason}{outs}")
+    for x in rep.notes:
+        typer.echo(f"  참고: {x}")
     if rep.stopped:
         typer.echo(f"중단: {rep.stopped_reason}", err=True)
     if rep.human_todo:
@@ -1674,6 +1689,9 @@ def check(
     root = REPO_ROOT
     asof_d = asof_or_today(asof)
     pos_path = Path(positions) if positions else p.positions
+    # 기본 파일이 없는 것은 "보유 없음" 이지만, 직접 준 경로가 없는 것은 오타다
+    if positions and not pos_path.exists():
+        raise RefusedInput(f"--positions {pos_path}: 파일이 없다")
     out_root = None if no_write else p.checks
     tracker = RunTracker(LastRunStore(p.checks / "last_run.json"), key=f"check.{mode}")
     lookback = tracker.lookback_days(asof_d)
@@ -1800,6 +1818,8 @@ def journal_verify(
     from msa.ops.journal import verify_append_only
 
     root = Path(repo) if repo else REPO_ROOT
+    if not root.is_dir():
+        raise RefusedInput(f"--repo {root}: 디렉터리가 없다")
     v = verify_append_only(root, staged_only=staged)
     if v:
         typer.echo(
@@ -1853,7 +1873,10 @@ def journal_diff(
     """
     from msa.ops.journal import journal_dir, thesis_drift
 
-    typer.echo(thesis_drift(Path(journal) if journal else journal_dir(REPO_ROOT), theme))
+    jdir = Path(journal) if journal else journal_dir(REPO_ROOT)
+    if not jdir.is_dir():
+        raise RefusedInput(f"--journal {jdir}: 디렉터리가 없다")
+    typer.echo(thesis_drift(jdir, theme))
 
 
 # ---------------------------------------------------------------------------
@@ -1982,6 +2005,8 @@ def ops_why(
     from msa.basis import BASES, Citation, NoBasis, render, render_table, weakest_links
 
     if name:
+        if name not in BASES:
+            raise RefusedInput(f"{name}: 등록된 상수가 아니다 — `msa ops why` 로 전체를 본다")
         typer.echo(render(name))
         return
     if weak:
@@ -2028,14 +2053,17 @@ def ops_due(
         asof: 기준일. 비면 오늘.
 
     Raises:
-        typer.BadParameter: 알려진 케이던스가 아닐 때.
+        typer.BadParameter: 알려진 케이던스가 아니거나 날짜 형식이 아닐 때.
         typer.Exit: 항상 — 실행일이면 종료 코드 0, 아니면 1.
     """
     from msa.ops.scheduler import CADENCES, is_due
 
     if cadence not in CADENCES:
         raise typer.BadParameter(f"cadence ∈ {CADENCES}")
-    d = asof_or_today(asof)
+    try:
+        d = asof_or_today(asof)
+    except RefusedInput as e:  # 1 은 "실행일이 아니다" 라는 뜻이라 잘못된 날짜와 섞지 않는다
+        raise typer.BadParameter(str(e)) from e
     ok = is_due(cadence, d)
     typer.echo(f"{cadence} @ {d}: {'due' if ok else 'not due'}")
     raise typer.Exit(code=0 if ok else 1)
