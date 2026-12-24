@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from msa.ops.calibration import (
     samples_from_journal,
     weighted_slope,
 )
-from msa.ops.journal import ExitRecord, write_record
+from msa.ops.journal import ExitRecord, IncompleteEntry, write_record
 
 
 def test_outcome_rules_are_the_documented_ones() -> None:
@@ -118,3 +119,20 @@ def test_weighted_slope_math() -> None:
     assert weighted_slope(bins[:1]) is None
     assert calibrate([]).reason.startswith("결론 없음")
     assert samples_from_journal(Path("/nonexistent")) == []
+
+
+def test_samples_outside_the_bins_do_not_fill_the_quota(tmp_path: Path) -> None:
+    """기울기는 c ≥ 0.5 네 구간 위에서만 나온다 — 4점짜리 직선을 결론이라 부르지 않는다."""
+    cs = [0.3] * 16 + [0.55, 0.65, 0.75, 0.85]
+    for i, c in enumerate(cs):
+        write_record(_exit(i, c, 1.0 if i % 2 else 0.0), tmp_path)
+    cal = run(tmp_path)[1][0]
+    assert cal.n == 20 and cal.brier is not None
+    assert not cal.conclusive and cal.slope is None and "구간 안 표본이 4" in cal.reason
+
+
+def test_a_tier1_exit_needs_the_invalidation_that_caused_it() -> None:
+    """0 으로 두면 논지가 죽은 청산이 적중(o=1)으로 집계된다 (docs/07 §4 · docs/10 §4)."""
+    ex = replace(_exit(0, 0.8, 0.0), triggers_met=2, invalidations_fired=0)
+    with pytest.raises(IncompleteEntry, match="tier1"):
+        ex.validate()

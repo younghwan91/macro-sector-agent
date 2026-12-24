@@ -14,8 +14,9 @@
 2026-08-23 L2 제거와 함께 없어졌다 — `docs/13` §9.)
 
 cron 은 "1영업일" 을 표현하지 못하므로 1~3일에 매일 깨우고 `msa ops due <cadence>` 가 그날이
-그 달의 첫 평일일 때만 0 을 돌려준다 (미국 공휴일은 보지 않는다 — 공휴일이 1일이면 하루 늦게 돈다.
-이 한계를 숨기지 않고 여기 적는다). **아무것도 설치하지 않는다** — 출력을 사람이 `crontab -e` 에
+그 달의 첫 평일일 때만 0 을 돌려준다. 두 한계를 숨기지 않고 여기 적는다: 미국 공휴일은 보지
+않는다(1월 1일이 평일이면 그날 돈다). **놓친 날을 따라잡지 않는다** — 첫 평일에 기계가 꺼져
+있었으면 그 달은 사람이 직접 돌린다. **아무것도 설치하지 않는다** — 출력을 사람이 `crontab -e` 에
 붙인다.
 
 cron 의 PATH 는 `/usr/bin:/bin` 뿐이다. 그래서 출력에 `PATH=` 줄을 넣는다 — 만든 순간의 `uv`·
@@ -237,7 +238,7 @@ def cron_lines(
     for j in JOBS:
         L.append(f"# {j.cadence}: {j.note}")
         L.append(
-            f'{j.when} cd "$MSA_REPO" && mkdir -p {log_dir} && {j.command_chain(runner)} '
+            f'{j.when} cd "$MSA_REPO" && mkdir -p {log_dir} && {{ {j.command_chain(runner)}; }} '
             f">> {log_dir}/{j.cadence}.log 2>&1"
         )
         L.append("")

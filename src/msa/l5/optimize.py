@@ -359,7 +359,7 @@ def _build(p: Problem, *, with_c3: bool) -> _Built:
     # C4
     if c4_active(p.capital_usd):
         for i, adv in enumerate(p.adv20_usd):
-            if adv is not None and adv > 0:
+            if adv is not None and adv >= 0:  # 0 은 거래가 없었다는 값이지 결측이 아니다 — 상한 0
                 add(f"C4:{p.tickers[i]}", w[i] <= LIQ_FRACTION_OF_ADV * adv / p.capital_usd)
     # 클러스터 상한 (선택)
     cl = _groups(p.clusters)
@@ -492,7 +492,9 @@ def _finish(
 
     c4_applied = c4_active(p.capital_usd)
     c4_skipped = tuple(
-        p.tickers[i] for i in range(p.n) if c4_applied and not (p.adv20_usd[i] or 0) > 0
+        tk
+        for tk, adv in zip(p.tickers, p.adv20_usd, strict=True)
+        if c4_applied and not (adv is not None and adv >= 0)
     )
     binding_caps = tuple(
         k
@@ -508,7 +510,7 @@ def _finish(
         # 소비자(`l5.run.equalize_uninformed_themes`)가 걸린 적 없는 상한으로 경고를 낸다.
         hi: float | None = CAP_STOCK if with_c3 else None
         adv = p.adv20_usd[i]
-        if c4_applied and adv is not None and adv > 0 and p.capital_usd:
+        if c4_applied and adv is not None and adv >= 0 and p.capital_usd:
             liq = LIQ_FRACTION_OF_ADV * adv / p.capital_usd
             hi = liq if hi is None else min(hi, liq)
         bounds[tk] = (float(mw[i]), None if hi is None else float(hi))

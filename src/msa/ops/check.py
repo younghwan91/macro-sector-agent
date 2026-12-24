@@ -38,7 +38,7 @@ check: {kind: drawdown_from_high, ticker: CCJ, pct: 0.30, lookback_days: 252}  #
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from functools import cached_property
@@ -314,13 +314,24 @@ def _eval_check(check: dict[str, Any], prices: PriceSource, asof: date) -> tuple
 PriorStatuses = dict[tuple[str, str], str]
 
 
-def prior_statuses_by_theme(jdir: Path) -> dict[str, PriorStatuses]:
+def _entry_date(entry: Mapping[str, Any]) -> date | None:
+    """저널 항목의 `date`. 없거나 읽을 수 없으면 None."""
+    try:
+        return date.fromisoformat(str(entry.get("date")))
+    except ValueError:
+        return None
+
+
+def prior_statuses_by_theme(
+    jdir: Path, opened: Mapping[str, date] | None = None
+) -> dict[str, PriorStatuses]:
     """테마별 **가장 최근** 점검 저널 항목의 after 값. theme → {(kind, observable): status}.
 
     저널은 한 번만 읽는다 (`load_entries` 는 날짜 순이므로 마지막 항목이 최근이다).
 
     Args:
         jdir: 저널 디렉터리.
+        opened: 테마 → 지금 포지션의 진입일. 그 전의 점검 항목은 읽지 않는다.
 
     Returns:
         테마 → {(`trigger`·`invalidation`, observable): after 상태}. 점검 항목이 없는 테마는
@@ -328,7 +339,12 @@ def prior_statuses_by_theme(jdir: Path) -> dict[str, PriorStatuses]:
     """
     last: dict[str, dict[str, Any]] = {}
     for e in load_entries(jdir, "check"):
-        last[str(e.get("theme"))] = e
+        theme = str(e.get("theme"))
+        since = (opened or {}).get(theme)
+        when = _entry_date(e)
+        if since is not None and when is not None and when < since:
+            continue  # 청산된 옛 포지션의 점검이다 — 확정 상태는 되돌아가지 않아 새 포지션을 막는다
+        last[theme] = e
     out: dict[str, PriorStatuses] = {}
     for theme, e in last.items():
         prior: PriorStatuses = {}
@@ -1160,7 +1176,10 @@ def run_check(
             {pos.ticker for pos, _ in todo} | {t for _, th in todo for t in dsl_tickers(th)}, asof
         )
     # 4) 점검 — 저널의 이전 상태는 한 번만 읽는다
-    prior_by_theme = prior_statuses_by_theme(journal_dir)
+    opened: dict[str, date] = {}
+    for pos, _ in todo:
+        opened[pos.theme] = min(pos.opened_at, opened.get(pos.theme, pos.opened_at))
+    prior_by_theme = prior_statuses_by_theme(journal_dir, opened)
     checks = [
         check_position(pos, thesis, prior_by_theme.get(pos.theme, {}), prices, asof)
         for pos, thesis in todo

@@ -784,6 +784,9 @@ class ExitRecord(_Record):
             missing.append("triggers_met/triggers_total (트리거 충족률)")
         if self.invalidations_fired < 0:
             missing.append("invalidations_fired")
+        if self.exit_via == "tier1" and self.invalidations_fired == 0:
+            # Tier-1 은 무효화 관측이다 (docs/07 §4). 0 으로 두면 캘리브레이션이 적중(o=1)으로 센다
+            missing.append("invalidations_fired ≥ 1 (tier1 청산은 무효화 관측이다)")
         if _blank(self.mechanism_assessment):
             missing.append("mechanism_assessment")
         if _blank(self.confidence_assessment):
@@ -1043,6 +1046,21 @@ class Written:
     diff_text: str | None = None
 
 
+_NUMBERED = re.compile(r"^(.*?)(?:-(\d+))?$")
+
+
+def _entry_order(path: Path) -> tuple[str, int, str]:
+    """저널 파일의 시간 순 정렬 키 — 같은 날 정정본(`-2`·`-10`)이 원본 뒤에 온다.
+
+    파일명을 그대로 정렬하면 `check-2.md` 가 `check.md` 앞이다(`-` < `.`). 그러면 정정이
+    "이전 항목" 이 되고, 사람이 `fired` 로 고친 무효화가 무시된다.
+    """
+    stem = path.name.removesuffix(THESIS_SUFFIX).removesuffix(".md")
+    m = _NUMBERED.match(stem)
+    assert m is not None  # 빈 문자열도 맞는 식이다
+    return m[1], int(m[2] or 0), path.name
+
+
 def list_snapshots(jdir: Path, theme: str) -> list[Path]:
     """테마의 thesis 스냅샷을 날짜 순으로 (파일명 앞의 날짜로 정렬).
 
@@ -1053,7 +1071,7 @@ def list_snapshots(jdir: Path, theme: str) -> list[Path]:
     Returns:
         스냅샷 경로 목록 (파일명 오름차순).
     """
-    return sorted(jdir.glob(f"*-{_theme_tag(theme)}-*{THESIS_SUFFIX}"))
+    return sorted(jdir.glob(f"*-{_theme_tag(theme)}-*{THESIS_SUFFIX}"), key=_entry_order)
 
 
 def load_snapshot(path: Path) -> dict[str, Any]:
@@ -1188,7 +1206,7 @@ def load_entries(jdir: Path, type_: str | None = None) -> list[dict[str, Any]]:
         front matter dict 목록 (파일명 오름차순 = 날짜 순).
     """
     out: list[dict[str, Any]] = []
-    for p in sorted(jdir.glob("*.md")):
+    for p in sorted(jdir.glob("*.md"), key=_entry_order):
         if p.name.upper().startswith("README"):
             continue
         try:
@@ -1509,7 +1527,7 @@ realized_return: 0.0
 holding_days: 0
 triggers_met: 0
 triggers_total: 3
-invalidations_fired: 0
+invalidations_fired: 1              # tier1 이면 1 이상
 horizon_elapsed: false
 mechanism_assessment: "..."
 confidence_assessment: "..."
