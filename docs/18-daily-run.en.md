@@ -174,14 +174,13 @@ verdict without calling the agents again.** This is the normal way to fix the sc
 
 ## 4. Several themes at once
 
-Launching a separate process per theme makes them run in parallel. Several finish in the time one
-takes.
+**Run one at a time.** On 2026-08-29 two batches at once killed all 4 runs on the rate limit
+(exit code 3); run in sequence, they passed (`CLAUDE.md`).
 
 ```bash
 for t in retail_department health_it home_improvement; do
-  uv run msa research $t --record state/fixtures > /tmp/msa_$t.log 2>&1 &
+  uv run msa research $t --record state/fixtures > /tmp/msa_$t.log 2>&1
 done
-wait
 grep -H "편입 가능\|cycle_confidence" /tmp/msa_*.log
 ```
 
@@ -190,8 +189,6 @@ read → modify → write. Without a lock, the theme that finishes later deletes
 the theme that finished earlier, **with no error**. `io.dir_lock()` (`fcntl.flock`) locks the round
 directory. `contested.json` is a round-level aggregate, so it keeps the view of whichever process
 wrote last — it does not get torn, but it may not be the latest.
-
-**Start with 2–3.** If you hit the subscription limit, only that theme fails and the rest survive.
 
 **Some time does not shrink with parallelism.** Within one theme `supply`, `catalyst` and `bear` run
 concurrently, but `referee` starts only after all three finish. Measured 2026-08-25 (6 themes at
@@ -239,14 +236,18 @@ usually **a store that has fallen behind**, not a bug in this repository.
 
 Data comes in four ways.
 
+> **The Sharadar subscription ended on 2026-09-14.** The store on this machine is frozen at
+> 2026-09-10 and the DAG that downloaded ① and ② is off. The steps in ① and ② below work **only with
+> an active Sharadar subscription**.
+
 | | What | How | How often | Without it |
 |---|---|---|---|---|
-| **①** | Prices, financials, listings → `~/data/us_micro.duckdb` | `opt-factor ingest` (**the `portfolio-research` repository** — formerly `opt_portfolio`) | **Daily** | The scan ranks on stale prices |
-| **②** | ETF prices (`funds.csv.zip`) | An Airflow DAG downloads it **daily** (287 MB) | Automatic | Only ETF proxy validation gets blurry |
+| **①** | Prices, financials, listings → `~/data/us_micro.duckdb` | `opt-factor ingest` (**the `portfolio-research` repository** — formerly `opt_portfolio`) | Daily while subscribed | The scan ranks on stale prices |
+| **②** | ETF prices (`funds.csv.zip`) | An Airflow DAG downloaded it while subscribed (287 MB) | Stopped | ETF proxy validation is empty; the scan stops if `prices` lacks SPY |
 | **③** | Physical demand indicators · CPI | `msa data fred-fetch` | **Monthly** | Axis 1 is `data_missing` |
 | **④** | Agent evidence | Automatic at screening (web search) | Every run | — |
 
-### ① Sharadar daily increment — daily
+### ① Sharadar daily increment — daily, with a subscription
 
 ```bash
 cd ~/git/portfolio-research   # formerly opt_portfolio
@@ -275,8 +276,8 @@ Downloading 3 overlapping days catches the vendor's after-the-fact corrections. 
 > **2026-08-27 — the loading side decided: ETFs do not go into `prices`.** The bulk fallback is not
 > a stopgap but **the official path**. The reason is that putting ETF rows into `prices` changes the
 > universe of **every** consumer that reads that table — not a change worth making for one
-> consumer's convenience. `funds.csv.zip` is downloaded daily by the DAG, so the fallback will not go
-> stale.
+> consumer's convenience. Since the subscription ended, `funds.csv.zip` is no
+> longer updated either.
 >
 > That is why the bulk-fallback log in `Store.close_series` is **INFO**, not WARNING — it is design,
 > not an anomaly. When the fallback **fails**, then there is a warning.
@@ -303,15 +304,15 @@ freshness.
 **To check the current state**, use `msa data status` — the `end` of `prices` and `fundamentals` is
 the last day in the store.
 
-### ② Sharadar bulk CSV — **an Airflow DAG downloads it daily** (corrected 2026-08-27)
+### ② Sharadar bulk CSV — downloaded daily by an Airflow DAG while subscribed
 
 `~/data/sharadar/*.csv.zip` (3.4 GB). `msa` reads `funds.csv.zip` from these directly as daily ETF
 prices (`store.etf_prices()`) — the store's `prices` contains no ETFs.
 
 > **The previous version said "by hand with a browser login, once a quarter"; that was not true.**
-> quant-airflow's daily DAG downloads `funds.csv.zip` (287 MB) every day. There is nothing for a
-> person to do. **Do not delete it** — the DAG will fetch it again, but ETF proxy validation is
-> empty in the meantime.
+> quant-airflow's daily DAG downloaded `funds.csv.zip` (287 MB) every day (it is off now that the
+> subscription has ended). **Do not delete it — without a subscription it cannot be downloaded
+> again.** The scan reads it when `prices` lacks SPY.
 
 So the bulk fallback in `Store.close_series` is not a stopgap but **the official path** (quoted
 under §6 above).
@@ -335,10 +336,7 @@ comment right there).
 
 ```bash
 # ── Daily (after market close) ─────────────────────────
-cd ~/git/portfolio-research   # formerly opt_portfolio
-uv run opt-factor ingest --store ~/data/us_micro.duckdb \
-    --provider sharadar --tables sf1,sep,daily --since $(date -d '-3 day' +%F)
-
+# with a Sharadar subscription, run the load in §6 ① first
 cd ~/git/macro-sector-agent
 uv run msa scan --top 20        # theme ranking
 uv run msa check --daily        # only while holding — invalidation and stop checks
@@ -351,7 +349,7 @@ uv run msa picks <theme>
 uv run msa data fred-fetch
 
 # ── Quarterly ──────────────────────────────────────────
-# re-download Sharadar bulk zips (browser) · msa ops calibration · msa ops rejections-update
+# msa ops calibration · msa ops rejections-update
 ```
 
 **There is no reason to run screening daily.** Theme cycles move over months, and a thesis that

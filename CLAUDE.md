@@ -58,8 +58,7 @@ uv run msa <cmd> --help
 ## 운영 흐름과 함정
 
 - **`msa research` 는 한 번에 하나씩 돌린다.** 2026-08-29 두 배치를 동시에 돌리자 4건이 전부
-  ProviderError(종료코드 3, 속도 제한)로 죽었고 순차로 돌리니 통과했다(3956883). `docs/18` §4 의
-  병렬 예시보다 이 규칙이 우선. 종료코드 2=스키마 거부(저장 안 함) · 3=제공자 오류(재시도하면 대개 된다).
+  ProviderError(종료코드 3, 속도 제한)로 죽었고 순차로 돌리니 통과했다(3956883). 종료코드 2=스키마 거부(저장 안 함) · 3=제공자 오류(재시도하면 대개 된다).
 - LLM 단계 기본 제공자는 `--provider claude_code`(로컬 `claude` CLI 하위 프로세스, API 크레딧 0). 키 없는
   운영이 기본이라 새 LLM 단계도 이 제공자로 맞춘다(ed9f92f — 증거 트리아지만 API 직행이라 매번 기계 순서로 떨어졌다).
   하위 프로세스는 중립 작업 디렉터리에서 돈다 — 저장소에서 돌리면 이 CLAUDE.md 가 실려 역할이 오염된다(`src/msa/l3/claude_code.py`).
@@ -69,9 +68,9 @@ uv run msa <cmd> --help
   기록이라 커밋한다.
 - **스토어 `~/data/us_micro.duckdb`(`MSA_DUCKDB`)는 읽기 전용이고 2026-09-10 에서 멈춰 있다.** Sharadar
   구독을 2026-09-14 해지했고 quant-airflow `dags/daily_sharadar.py` 가 꺼졌다(quant-airflow 86885b8).
-  `docs/18` §6 의 `opt-factor ingest` 일간 적재 안내는 그 이전 서술이다. 리포트의 낙폭·가격은 스토어
+  `docs/18` §6 의 적재 절차는 구독이 있을 때만 쓸 수 있다. 리포트의 낙폭·가격은 스토어
   기준일 기준이라고 적는다 — 오늘 기준인 척하지 않는다.
-- **daily 리포트 커밋은 main 에 직접 들어간다.** `msa run daily` 는 `docs/guide.md` 의
+- **daily 리포트 커밋도 `chore/` 브랜치 → `develop` PR 로 들어간다** (직접 푸시는 ruleset 이 거부한다). `msa run daily` 는 `docs/guide.md` 의
   `<!-- MSA:LATEST -->` … `<!-- /MSA:LATEST -->` 블록을 다시 쓴다(`--no-readme` 로 끔, 커밋은 사람이).
   블록은 decaa58 의 README 재구성 때 README 에서 `docs/guide.md` 로 옮겨졌다(`pipeline.daily.LATEST_BLOCK_PATH`).
   그 블록은 손으로 고치지 않고, 커밋 메시지는 영어로 `chore(daily): refresh report <실행일> (store <날짜>)`

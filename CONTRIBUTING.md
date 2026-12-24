@@ -49,6 +49,7 @@ uv run pytest -m "not data and not net"
 
 ## PR
 
-- 브랜치를 만들어 PR을 엽니다. CI(린트·포맷·타입·테스트)를 통과해야 머지합니다.
+- `develop`에서 브랜치를 만들어 `develop`으로 PR을 엽니다(GitHub 기본값은 `main`이니 바꿔 주세요). CI(린트·포맷·타입·테스트)를 통과해야 머지합니다.
+- `Commit Identity Guard` 검사는 저장소 소유자의 이메일만 허용하므로 외부 기여자의 PR에서는 실패합니다. 커밋 이메일을 바꾸지 말고 그대로 두세요.
 - 새 동작에는 테스트를 붙입니다.
 - 커밋 메시지는 영어 [Conventional Commits](https://www.conventionalcommits.org/)(`fix(l4): ...`)로 쓰고, 본문에 **왜** 바꿨는지 적습니다.

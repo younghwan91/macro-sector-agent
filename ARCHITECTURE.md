@@ -130,7 +130,7 @@ reason, outputs, seconds}` 를 `RunReport` 에 남긴다. **스캔 실패만 중
  scan ──▶ select ──▶ picks ──▶ diff ──▶ check ──▶ digest ──▶ research ──▶ audit ──▶ triage ──▶ readme ──▶ (telegram)
   │         │          │         │        │         │           │            │          │           │
   │         │          │         │        │         │           │            │          │           └ --send 일 때만 deliver()
-  │         │          │         │        │         │           │            │          └ README.md 의 MSA:LATEST 블록
+  │         │          │         │        │         │           │            │          └ docs/guide.md 의 MSA:LATEST 블록
   │         │          │         │        │         │           │            └ triage.csv + 레짐·노트·수급·리스크·섹터 블록
   │         │          │         │        │         │           └ 편입 가능 테마 증거 실사(HTTP) + 증거 트리아지(LLM)
   │         │          │         │        │         └ 편입 가능이 나올 때까지 위에서부터 L3 (claude_code)
@@ -154,7 +154,7 @@ reason, outputs, seconds}` 를 `RunReport` 에 남긴다. **스캔 실패만 중
   `_stock_notes_block`(`state/stock_notes/`) · `_risk_block`(`themes.yaml` 의 `correlation_cluster`) ·
   `_sector_block`(관문 체인)을 다이제스트에 붙인다. 이 블록들은 **이미 저장된 LLM 산출물을 읽기만** 한다 —
   레짐·노트·수급을 새로 부르지 않는다.
-- **readme** — `ops.readme_block.update_readme` 가 `REPO_ROOT/README.md` 의 `<!-- MSA:LATEST -->` …
+- **readme** — `ops.readme_block.update_readme` 가 `docs/guide.md`(`LATEST_BLOCK_PATH`)의 `<!-- MSA:LATEST -->` …
   `<!-- /MSA:LATEST -->` 블록을 다시 쓴다. 마커가 없으면 `MarkerMissing` → `skipped`. 커밋은 사람이 한다.
 - **telegram** — `--send` 이고 `write` 일 때만 `ops.alerts.deliver` 로 `AlertKind.DAILY_DIGEST` 를 보낸다.
   `--send` 가 없으면 보유 점검 알림까지 포함해 아무것도 나가지 않는다(`suppressed`).
@@ -330,7 +330,7 @@ LLM 모델 배치(`msa.l3.providers`): 구독 경로 `SUBSCRIPTION_MODELS` = 전
 | `state/fixtures/<theme>/<role>.json` | L3 녹화 응답 (`--record`) → `--provider fixture` 재현 | `research --record` | 커밋 |
 | `state/evidence_resolutions/<theme>.yaml` | 증거 처리 대장 (append-only, `ops.resolutions.append`) | 사람 | **일부러 커밋**(`.gitignore` 주석) |
 | `state/audits/<date>/` | `ops audit-evidence` 산출 | 명령 | 커밋(무시 목록에 없다) |
-| `state/positions.yaml` · `watchlist.yaml` · `rejections.yaml` · `rejections-summary.md` | 보유·관찰 목록·기각 대장 | 사람 · `ops ingest-theses` · `ops rejections-update` | 무시 목록에 **없다** |
+| `state/positions.yaml` · `watchlist.yaml` · `rejections.yaml` · `rejections-summary.md` | 보유·관찰 목록·기각 대장 | 사람 · `ops ingest-theses` · `ops rejections-update` | `positions.yaml` 만 gitignore |
 | `state/cache/` | L1 패널·재무·지표 parquet(`FingerprintCache`) · ETF 벌크 사이드 캐시 | scan | gitignore |
 | `state/scans/` · `theses/` · `picks/` · `portfolio/` · `portfolio_inputs/` · `checks/` · `daily/` · `runs/` · `calibration/` · `logs/` · `backtests/` · `regime/` · `stock_notes/` · `balance/` | 실행·LLM 산출 | 각 명령 | gitignore |
 | `journal/` (저장소 루트, `MSA_STATE` 와 무관) | 결정 저널 `.md` + thesis 스냅샷 | `msa journal new` · `ops ingest-theses` | 커밋 (append-only) |
@@ -379,42 +379,16 @@ LLM 모델 배치(`msa.l3.providers`): 구독 경로 `SUBSCRIPTION_MODELS` = 전
 | 3 | 출처 없는 에이전트 주장은 저장 안 됨 | `l3.schema` `R_EVIDENCE_EMPTY`·`R_EVIDENCE_FUTURE`, 축 판정의 `evidence_refs` 필수. P2·L3.5·P3 의 `validate()` 도 같은 계약 |
 | 4 | 에이전트는 테마만, 종목은 코드가 | L4 전 과정 결정론(`l4.picks`·`axes`). P3 는 `l4.analyst.candidates()` 가 정한 구획 I-A 종목만 받는다. L3 역할은 `WebSearch`·`WebFetch` 외 도구 금지(`claude_code.DENIED_TOOLS`) |
 | 5 | 무효화 조건 없는 논지는 저장 불가 | `l3.schema` `R_INVALIDATIONS_EMPTY`, 관측 가능성·`action ∈ exit|halve|freeze_ladder` 검사 |
-| 6 | 저널 append-only | `ops.journal.write_record` 가 기존 파일 덮어쓰기 거부 · `verify_append_only`(`msa journal verify`, `scripts/journal-precommit.sh`, `.pre-commit-config.yaml`) · Claude Code PreToolUse 훅 `.claude/hooks/journal-guard.sh`. `ops.resolutions.append` 도 같은 규약. CI 는 이 검사를 돌리지 않는다 |
+| 6 | 저널 append-only | `ops.journal.write_record` 가 기존 파일 덮어쓰기 거부 · `verify_append_only`(`msa journal verify`, `scripts/journal-precommit.sh`, `.pre-commit-config.yaml`) · Claude Code PreToolUse 훅 `.claude/hooks/journal-guard.sh`. `ops.resolutions.append` 도 같은 규약. CI 는 PR 에서 기존 저널 파일의 수정·삭제를 막는다(`ci.yml`) |
 | 7 | 성과 수치 광고 금지 | 백테스트 산출은 rank-IC·스프레드·DSR·PBO(`l1.backtest`·`l4.backtest`). 다이제스트 머리 `HONESTY_HEADER`(`pipeline.daily`) |
 | 8 | 투자 조언 아님, 자동 주문 없음 | 주문 코드 없음. 알림 문구는 `ops.alerts.assert_wording_ok`(`FORBIDDEN_WORDING`) + `FOOTER`. L5 는 `positions.yaml` 을 쓰지 않는다(`--emit-positions` 는 제안 파일만). 월간은 진입 **초안**에서 멈춘다(`ops.ingest`) |
 | PIT | 백테스트 경로는 PIT 전부 | `msa.data.pit` 단일 구현(최초 보고분 · TTM 4분기 전부 · 신선도). L1·L4 는 두 경로 모두 엄격한 PIT 로 통일했다(`l4/features.py` 머리말). 생존 편향 스토어로는 백테스트 거부(`require_backtest_store`) |
 
 ---
 
-## 8. 문서와 코드가 어긋나는 지점 (2026-12-07 확인)
+## 8. 문서와 코드가 어긋나는 지점
 
-이 목록은 이 문서를 쓰며 코드와 대조해 찾은 것이다. 고칠 때는 코드가 아니라 문서가 틀린 경우가 대부분이다.
-
-1. **README 블록 갱신이 매번 건너뛰어진다.** `CLAUDE.md` 는 `msa run daily` 가 `README.md` 의
-   `<!-- MSA:LATEST -->` 블록을 다시 쓴다고 적지만, 마커는 지금 `docs/guide.md`·`docs/guide.en.md` 에만 있고
-   `README.md` 에는 없다. `pipeline.daily._update_readme` 의 기본 대상은 `REPO_ROOT/README.md` 라서
-   `MarkerMissing` → readme 단계 `skipped` 다. 결과적으로 guide 의 블록도 자동 갱신되지 않는다.
-2. **일간 실행에 LLM 단계가 있다.** `docs/00` §3 개정 절은 "`msa run daily` 에는 research 단계가 아예 없다"
-   고, `pipeline/daily.py` 머리말은 "LLM 은 부르지 않는다 — 전 단계가 결정론이다" 라고 적는다. 코드의
-   `DAILY_STEPS` 에는 `research`(기본 켜짐, `claude_code`)와 `audit`(증거 트리아지 LLM)이 있다.
-3. `msa.l4` 패키지 머리말 "전 과정 결정론. LLM 없음" — 같은 패키지의 `l4/analyst.py` 는 P3 LLM 분석가다.
-4. `msa.ops` 머리말 "L3~L5 패키지를 import 하지 않는다" — `ops/check.py` 가 `msa.l5.ladders.tier2_rules` 를
-   임포트한다. `msa.pipeline` 머리말 "계층 패키지(l4·l5·l3)는 서로 임포트하지 않는다" — `l5/optimize.py` 가
-   `msa.l3.gates.PORTFOLIO_MIN_CONFIDENCE` 를 임포트한다.
-5. `docs/08` §1 "ETF 프록시 — SFP 우선, 없으면 yfinance": yfinance 는 의존성에도 코드에도 없다. `docs/08` §5 의
-   vendoring 목록(`sharadar.py`·`store.py`·`schema.py`·`provider.py`)도 `src/msa/vendor/` 에 없다.
-6. `docs/18` §6·§7 과 `cli.py` `_echo_store_lag`·`_echo_required_tickers` 는 Sharadar 일간 증분
-   (`opt-factor ingest`)을 안내한다 — 구독은 2026-09-14 에 해지됐다(`CLAUDE.md`).
-7. `docs/28` §3 은 `MSA_SEC_USER_AGENT` 가 없으면 `msa doctor` 가 알려 준다고 적지만 `doctor.diagnose` 에는
-   그 점검이 없다(적재 명령이 아직 없으므로 계획 단계의 서술이다).
-8. `CLAUDE.md` PIT 절은 "각 지표가 어느 쪽인지·어느 경로에서 호출됐는지를 `src/msa/data/pit.py` 가 명시한다"
-   고 적지만, `pit.py` 는 규칙 하나(최초 보고분·TTM)만 구현하고 지표·경로별 선언은 없다. L1·L4 는 분기를 두지
-   않고 양쪽 경로 모두 엄격한 PIT 를 쓴다.
-9. `ops/scheduler.py` 월간 Job 설명은 "L0 적재 → …" 로 시작하지만 `run_monthly` 는 스캔부터다. 같은 파일은
-   월간 cron 에 `--provider anthropic` 을 붙이라고 안내하는데, `CLAUDE.md` 는 LLM 단계 기본을 `claude_code` 로 둔다.
-10. `docs/cli-reference.md` 에 없는 것: `msa version` · `ops why` · `ops audit-evidence` · `journal template` ·
-    `run daily --no-audit/--no-readme/--no-research` · `run weekly --send` · `scan --no-fetch` · `picks --no-fetch` ·
-    `research --record/--decision-date/--no-store/--fixtures`. `run monthly --provider` 목록에 `claude_code` 가 빠졌다.
-11. 사소한 것: `run_quarterly` 독스트링 "세 명령"(실제 둘) · `msa.l3` 머리말의 `contracts` "거시 상태"(L2 제거 뒤
-    없음) · `state/audits/` 경로를 `Paths` 가 아니라 `cli.py` 가 직접 만든다 · `.gitignore` 의 `state/macro/` 는
-    쓰는 코드가 없다 · 보유 내역인 `state/positions.yaml` 이 무시 목록에 없다.
+- `docs/28` §3 은 `MSA_SEC_USER_AGENT` 가 없으면 `msa doctor` 가 알려 준다고 적지만 `doctor.diagnose` 에는
+  그 점검이 없다(적재 명령이 아직 없으므로 계획 단계의 서술이다).
+- `CLAUDE.md` PIT 절은 "각 지표가 어느 쪽인지·어느 경로에서 호출됐는지" 를 명시하라고 하지만, `pit.py` 는
+  규칙 하나(최초 보고분·TTM)만 구현한다. L1·L4 는 분기를 두지 않고 양쪽 경로 모두 엄격한 PIT 를 쓴다.

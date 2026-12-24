@@ -36,10 +36,9 @@
 | **월간** | `MONTHLY_STEPS = (scan, select, research, ingest, picks, assemble, portfolio, report)` — `src/msa/pipeline/run.py` | **있다** (셋째 단계) |
 | **주간** | `WEEKLY_STEPS = (scan, check, report)` | 없다 |
 
-**일간에는 LLM 이 한 번도 안 돈다.** 전 단계가 결정론이다 (`CLAUDE.md` §4). 그것은 설계이지
-결함이 아니다 — 일간은 **읽기 전용 후보 뷰**이고 결정 케이던스는 월간 그대로다.
+일간은 **읽기 전용 후보 뷰**이고 결정 케이던스는 월간 그대로다.
 
-> **정정 (2026-11-19).** 위 문단은 2026-08-24 의 사실이다. 2026-08-29(`afc00ee`)부터 일간은
+> **일간에도 LLM 단계가 있다.** 2026-08-29(`afc00ee`)부터 일간은
 > `research` 단계에서 **편입 가능 테마보다 위에 있는 미판별 테마**를 구독 CLI(`claude_code`)로
 > 판별하고, 첫 편입 가능에서 멈춘다. 그때 오늘 스캔을 `state/scans/<date>/` 에 저장해 L3 입력으로
 > 쓴다 — 저장하지 않으면 L3 가 지난 주간 스캔의 scorecard 를 읽었다. `--no-research`·`--no-write`
@@ -49,9 +48,9 @@
 
 | | |
 |---|---|
-| 가치함정 판별(`docs/04` 5축·하드 게이트)이 도는 곳 | **월간의 `research` 단계 하나뿐** |
-| 그것도 도는 대상 | **상위 K=8 테마에만** (비용 통제, `docs/05` §5). 134 개 전부를 판정하는 경로는 설계상 없다 |
-| 게다가 오늘의 기본값 | `--provider none` — `ANTHROPIC_API_KEY` 가 없어 **L3 를 부르지 않고** 사람 논지·직전 thesis 를 찾기만 한다 (이 문서 끝 "케이던스 오케스트레이터") |
+| 가치함정 판별(`docs/04` 5축·하드 게이트)이 도는 곳 | 월간의 `research` 단계, 그리고 일간의 `research`(첫 편입 가능에서 멈춘다) |
+| 도는 대상 | **상위 K=8 테마에만** (비용 통제, `docs/05` §5). 134 개 전부를 판정하는 경로는 설계상 없다 |
+| 월간의 기본값 | `--provider none` — `ANTHROPIC_API_KEY` 가 없어 **L3 를 부르지 않고** 사람 논지·직전 thesis 를 찾기만 한다 (이 문서 끝 "케이던스 오케스트레이터") |
 | 그래서 명단 머리에 적히는 것 | `논지 없음 — L3 미실행 (msa research <theme> 또는 사람 논지 yaml)` (`src/msa/thesis.py` `NO_THESIS_NOTE`) |
 
 > **명단에 올랐다는 것은 "함정이 아니라고 판정됨" 이 아니라 "판정 절차를 거치지 않음" 이다.**
@@ -313,7 +312,7 @@ upsert (기존 `added_at` 유지). 스코어보드 순위는 `--scan` 의 `score
 |---|---|---|
 | `scan` | `run_scan` | **중단** (exit 1). 데이터·커버리지 관문 실패면 뒤 단계 전부 `skipped` |
 | `select` | 스코어보드 상위 K **자격** 테마(S2 `eligible`) + `--themes` 지정 | 자격이 K 미만이면 그만큼만 — 풀 미달로 채우지 않는다 (`02` §7.1). SECULAR·소표본은 플래그만, 제외하지 않는다 (게이트는 L3 몫) |
-| `research` | `--provider none`: 사람 논지(`--human-theses <dir>/<theme>.yaml`) → 직전 `state/theses/<date≤asof>/` 순으로 **찾기만**; `mock\|fixture\|anthropic`: 테마별 L3 | 테마별 격리 — 스키마 기각은 그 테마 제외 + 사유, 제공자 오류는 보고, 라운드는 계속. `none` 에서 논지가 없는 테마는 "thesis 없음 → 관찰" (오류가 아니다) |
+| `research` | `--provider none`: 사람 논지(`--human-theses <dir>/<theme>.yaml`) → 직전 `state/theses/<date≤asof>/` 순으로 **찾기만**; `claude_code\|mock\|fixture\|anthropic`: 테마별 L3 | 테마별 격리 — 스키마 기각은 그 테마 제외 + 사유, 제공자 오류는 보고, 라운드는 계속. `none` 에서 논지가 없는 테마는 "thesis 없음 → 관찰" (오류가 아니다) |
 | `ingest` | 이번 실행이 쓴 L3 라운드 → `ingest_round` (기각→저널+대장 · contested→관찰 · 통과→진입 초안) | `none` 이면 새 라운드가 없어 `skipped` |
 | `picks` | 게이트 편입 가능(`portfolio_eligible`) thesis 가 있는 테마만 `run_picks` | 테마별 격리 |
 | `assemble` · `portfolio` | `assemble_inputs` → `run_portfolio(emit_positions=True)` → `plan.md` · `positions-proposal.yaml` | 묶을 테마가 0 이면 `skipped` (오류가 아니다) |
@@ -322,15 +321,15 @@ upsert (기존 `added_at` 유지). 스코어보드 순위는 `--scan` 의 `score
 **오늘 `--provider none` 이 뜻하는 것.** `ANTHROPIC_API_KEY` 가 없는 현재 기본값이다. L3 를 부르지 않으므로
 새 thesis 는 생기지 않고, 사람이 쓴 논지 디렉터리나 직전 라운드의 thesis 가 있는 테마만 L4·L5 로 간다.
 둘 다 없으면 그 달의 월간 실행은 스코어보드·선정 목록과 "thesis 없음 → 관찰" 목록에서 끝난다 —
-그것이 키 없이 기계가 할 수 있는 전부이고, 그렇게 **보고한다.** 키가 생기면 cron 행에 `--provider anthropic`
-을 사람이 붙인다 (비용이 드는 호출을 기본값으로 두지 않는다).
+그렇게 **보고한다.** L3 까지 돌리려면 cron 행에 `--provider claude_code`(로컬 CLI, API 크레딧 0)를 사람이
+붙인다. `--provider anthropic` 은 API 크레딧을 쓴다.
 
 `--no-write` 는 `state/` 에 아무것도 쓰지 않는다. 계층들이 파일 계약으로 이어지므로 중간 산출물은 임시
 샌드박스 디렉터리에 쓰고 끝나면 지우며, 저널·기각 대장·관찰 목록은 `ingest_round(write=False)` 로 판정만
-한다. 종료 코드는 스캔 중단일 때만 1 — 테마별 실패·편입 가능 테마 0 은 0 + 리포트다.
+한다. 종료 코드는 스캔 중단 또는 묶음 입력 계약 위반일 때만 1 — 테마별 실패·편입 가능 테마 0 은 0 + 리포트다.
 
-`msa run weekly` = `run_scan` + `run_check(mode="weekly")` (알림 파일·텔레그램·`last_run.json` 은
-`msa check --weekly` 와 같다) + `weekly-report.md`. 점검의 문제(스냅샷 없음 등)는 리포트의 "사람이 할 것" 에
+`msa run weekly` = `run_scan` + `run_check(mode="weekly")` (알림 파일·`last_run.json` 은
+`msa check --weekly` 와 같다. 텔레그램은 `--send` 를 줄 때만 나간다) + `weekly-report.md`. 점검의 문제(스냅샷 없음 등)는 리포트의 "사람이 할 것" 에
 들어가고 종료 코드에는 넣지 않는다. `state/runs/` 는 `.gitignore`.
 
 ### 구현 노트 — 일간 후보 다이제스트 (`msa run daily`, `src/msa/pipeline/daily.py`)
@@ -348,7 +347,7 @@ positions.yaml 이 있으면 `run_cadence_check(mode="daily")`(= `msa check --da
 `state/daily/<asof>/digest.json`(기계) + `digest.md` = `report.txt`(사람).
 
 새 임계값은 없다 — `--top-k`(기본 8)와 `--per-theme`(기본 5)뿐이고 **5 는 표시 개수이지 선정 규칙이
-아니다** (랭킹 전체는 `msa picks`). LLM 도 부르지 않는다 — 전 단계 결정론 (`CLAUDE.md` §4). 다이제스트
+아니다** (랭킹 전체는 `msa picks`). LLM 은 `research`(판별)와 `audit`(증거 트리아지)에서만 부르고 종목은 결정론 계층이 고른다 (`CLAUDE.md` §4). 다이제스트
 머리에는 정직성 한 줄이 붙는다: "측정값·후보 목록 — 투자 조언 아님; L1 점수 예측력 약함(docs/02 §7.1)"
 (`docs/backtest-l1.md` §12) — 같은 고지가 `daily_digest` 알림 본문의 머리와 꼬리에도 붙는다(알림만 보는
 사람이 종합·순위를 선정 규칙으로 읽지 않게). 소표본이라 뒤로 밀려 상위 K 에서 빠진 테마는 파일과 알림

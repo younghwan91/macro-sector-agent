@@ -50,7 +50,8 @@ def _set_env_hint(name: str) -> str:
 
 #: 스토어가 없을 때 다음 행동. 무료 데이터 적재는 아직 없다 — 있는 척하지 않는다.
 _NO_STORE_HINT = (
-    "스토어는 지금 Sharadar(유료) 벌크로만 만들 수 있다 — docs/08-data-contract.md §6. "
+    "스토어는 지금 Sharadar(유료) 벌크로만 만들 수 있다 — 적재는 "
+    "https://github.com/younghwan91/portfolio-research 의 opt-factor ingest. "
     "무료 데이터 적재는 준비 중이다 "
     "(docs/superpowers/plans/2026-12-06-accessibility-roadmap.md P2). "
     "그 전까지는 데모로 산출물 형식을 본다. 경로가 다르면 MSA_DUCKDB 로 지정한다."
