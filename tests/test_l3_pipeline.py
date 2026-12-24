@@ -166,6 +166,15 @@ def test_schema_failure_is_not_saved(tmp_path: Path) -> None:
     assert not (tmp_path / "theses").exists()
 
 
+def test_unknown_axis_verdict_is_a_rejection_not_a_crash(tmp_path: Path) -> None:
+    """어휘 밖 판정은 스키마 거부(종료 코드 2)다 — 역추적이 아니라."""
+    bad = _referee_override(axes={"substitution": {"verdict": "probably_fine"}})
+    prov = MockProvider({"referee": bad})
+    with pytest.raises(ThesisRejected) as ei:
+        run_research(inputs(), prov, theses_root=tmp_path, write=False)
+    assert any("R_AXIS_VERDICT" in e and "substitution" in e for e in ei.value.result.errors)
+
+
 def test_schema_failure_on_correlation_mechanism(tmp_path: Path) -> None:
     prov = MockProvider({"referee": _referee_override(mechanism="역사적으로 함께 움직였다.")})
     with pytest.raises(ThesisRejected):
