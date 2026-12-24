@@ -20,6 +20,7 @@ state/positions.yaml.*
 dist/
 build/
 state/cache/
+state/*.lock
 state/scans/
 state/macro/
 state/portfolio/

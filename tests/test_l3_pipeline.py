@@ -513,8 +513,8 @@ def test_cli_research_dry_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv("MSA_STATE", str(tmp_path))
     r = CliRunner().invoke(app, ["research", "uranium", "--dry-run", "--no-store"])
     assert r.exit_code == 0, r.output
-    assert (tmp_path / "theses" / ASOF / "uranium.thesis.yaml").exists()
-    assert "합성/녹화 산출물" in r.output
+    assert not (tmp_path / "theses").exists()  # 같은 날짜 폴더의 실제 논지를 덮는다
+    assert "합성/녹화 산출물" in r.output and "쓰지 않았다" in r.output
 
 
 def test_cli_research_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

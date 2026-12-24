@@ -30,6 +30,7 @@ import pandas as pd
 import yaml
 
 from msa.config import ENV_DUCKDB, ENV_FRED_API_KEY, ENV_SHARADAR_RAW, ENV_STATE
+from msa.errors import RefusedInput
 
 DEMO_START = date(2008, 1, 2)
 DEMO_END = date(2026, 6, 30)
@@ -277,6 +278,39 @@ def _frames() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, list[dict[str, 
     return pd.DataFrame(tickers), pd.concat(prices, ignore_index=True), pd.DataFrame(fund), themes
 
 
+def _refuse_foreign(db: Path, themes: Path) -> None:
+    """데모가 만든 것이 아닌 스토어·테마 파일이 있으면 거부한다 — 둘 다 지우고 다시 쓰는 파일이다.
+
+    Args:
+        db: 덮어쓸 스토어 경로.
+        themes: 덮어쓸 테마 파일 경로.
+
+    Raises:
+        RefusedInput: 앞선 데모의 산출물이라고 확인되지 않을 때.
+    """
+    import duckdb
+
+    from msa.data.schema import STORE_META_TABLE
+
+    if not db.exists() and not themes.exists():
+        return
+    source = None
+    if db.exists():
+        try:
+            with duckdb.connect(str(db), read_only=True) as con:
+                row = con.execute(
+                    f"select value from {STORE_META_TABLE} where key = 'source'"
+                ).fetchone()
+            source = row[0] if row else None
+        except duckdb.Error:
+            source = None
+    if source != "synthetic":
+        raise RefusedInput(
+            f"{db.parent} 에 데모가 만들지 않은 store.duckdb 나 state/themes.yaml 이 있다 — "
+            "덮어쓰지 않는다. 빈 디렉터리를 --out 으로 준다"
+        )
+
+
 def build_store(root: Path) -> tuple[Path, Path]:
     """`root/store.duckdb` 와 `root/state/themes.yaml` 을 만든다 → (스토어, state 디렉터리).
 
@@ -294,6 +328,7 @@ def build_store(root: Path) -> tuple[Path, Path]:
 
     root.mkdir(parents=True, exist_ok=True)
     db = root / "store.duckdb"
+    _refuse_foreign(db, root / "state" / "themes.yaml")
     db.unlink(missing_ok=True)
     tickers, prices, fund, themes = _frames()
     con = duckdb.connect(str(db))

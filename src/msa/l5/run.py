@@ -28,7 +28,7 @@ from msa import __version__
 from msa.config import paths
 from msa.dates import asof_or_today
 from msa.io import write_snapshot
-from msa.l5.inputs import Pick, PortfolioInputs, ThesisInput, load_inputs
+from msa.l5.inputs import InputError, Pick, PortfolioInputs, ThesisInput, load_inputs
 from msa.l5.ladders import (
     THEME_CAP_FOR_LOSS,
     TIER2_FROM_AVG,
@@ -863,15 +863,18 @@ def cluster_caps_from_args(raw: Sequence[str]) -> dict[str, float]:
         군집 이름 → 상한 (0,1].
 
     Raises:
-        ValueError: `=` 가 없거나, 상한이 숫자가 아니거나 (0,1] 밖일 때.
+        InputError: `=` 가 없거나, 상한이 숫자가 아니거나 (0,1] 밖일 때.
     """
     out: dict[str, float] = {}
     for item in raw:
         if "=" not in item:
-            raise ValueError(f"--cluster-cap 형식은 name=cap: {item!r}")
+            raise InputError(f"--cluster-cap 형식은 name=cap: {item!r}")
         name, cap = item.split("=", 1)
-        v = float(cap)
+        try:
+            v = float(cap)
+        except ValueError as e:
+            raise InputError(f"--cluster-cap {name}: 숫자가 아니다: {cap!r}") from e
         if not 0.0 < v <= 1.0:
-            raise ValueError(f"--cluster-cap {name}: 상한은 (0,1]: {v}")
+            raise InputError(f"--cluster-cap {name}: 상한은 (0,1]: {v}")
         out[name.strip()] = v
     return out

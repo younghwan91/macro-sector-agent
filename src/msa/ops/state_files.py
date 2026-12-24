@@ -525,12 +525,17 @@ def load_watchlist(path: Path) -> list[WatchItem]:
 
 
 def save_watchlist(path: Path, items: list[WatchItem]) -> None:
-    """CLI 가 아직 쓰지 않는다 — docs/09 §4 의 "로드/저장" 계약으로 남긴다 (L3/L4 연결 시 호출).
+    """관찰 목록을 쓴다. 다시 읽지 못할 행이 있으면 **쓰지 않는다.**
 
     Args:
         path: 쓸 경로.
-        items: 쓸 관찰 항목. 검증은 하지 않는다.
+        items: 쓸 관찰 항목.
+
+    Raises:
+        StateFileError: 행이 `load_watchlist` 의 스키마를 어길 때.
     """
+    for item in items:
+        watch_from_dict(to_plain(item))
     dump_yaml(path, {"watchlist": items})
 
 
