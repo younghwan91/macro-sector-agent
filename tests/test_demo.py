@@ -6,10 +6,10 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 from pathlib import Path
 
+import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
@@ -18,10 +18,9 @@ from msa.data.store import Store
 from msa.demo import BANNER, DEMO_END, build_store
 
 
-def _prices_digest(db: Path) -> str:
+def _prices(db: Path) -> pd.DataFrame:
     with Store(db) as s:
-        df = s.query("select * from prices order by ticker, date")
-    return hashlib.sha256(df.to_csv(index=False).encode()).hexdigest()
+        return s.query("select * from prices order by ticker, date")
 
 
 def test_synthetic_store_declares_itself(tmp_path: Path) -> None:
@@ -38,7 +37,7 @@ def test_synthetic_store_declares_itself(tmp_path: Path) -> None:
 def test_synthetic_store_is_deterministic(tmp_path: Path) -> None:
     a, _ = build_store(tmp_path / "a")
     b, _ = build_store(tmp_path / "b")
-    assert _prices_digest(a) == _prices_digest(b)
+    pd.testing.assert_frame_equal(_prices(a), _prices(b), check_exact=True)
 
 
 @pytest.fixture

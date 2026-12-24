@@ -15,7 +15,7 @@ permissions:
 # 같은 PR 에 새 커밋이 오면 앞 실행을 취소한다.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
@@ -33,7 +33,9 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          bad=$(git diff --name-status --no-renames "$BASE...HEAD" -- journal | grep -v '^A' || true)
+          # git 의 실패가 `|| true` 에 묻히지 않게 따로 받는다
+          changed=$(git diff --name-status --no-renames "$BASE...HEAD" -- journal)
+          bad=$(grep -v '^A' <<< "$changed" || true)
           if [ -n "$bad" ]; then
             echo "::error::journal/ 의 기존 파일이 바뀌거나 지워졌다"
             echo "$bad"
@@ -46,7 +48,7 @@ jobs:
           enable-cache: true
 
       - name: sync
-        run: uv sync --frozen
+        run: uv sync --locked # pyproject 와 어긋난 uv.lock 이면 실패한다
 
       - name: ruff
         run: uv run ruff check src tests
@@ -87,7 +89,7 @@ jobs:
 
       - name: uv sync
         id: sync
-        run: uv sync --frozen
+        run: uv sync --locked # pyproject 와 어긋난 uv.lock 이면 실패한다
 
       # 앞 단계가 실패해도 나머지를 돌려 한 번에 전부 보이게 한다 — job 결과는 그대로 실패다.
       - name: msa doctor
