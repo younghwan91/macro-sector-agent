@@ -116,7 +116,6 @@ def test_unevaluable_survival_is_shown_not_excluded() -> None:
     assert bool(uj.loc["NOFUND", "E5"])
     assert not uj.loc["OK"].any()
     # 재무가 아예 없으면(E5) 개별 판정 불가를 따로 세지 않는다 — E5 하나로 끝난다
-    assert not bool(uj.loc["NOFUND", "E4"]) or True  # 런웨이도 NaN 이라 함께 뜰 수 있다
     assert not bool(uj.loc["NOFUND", "E6"])
 
 

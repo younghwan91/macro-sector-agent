@@ -1057,7 +1057,7 @@ def test_optimal_shrinkage_is_estimated_not_declared() -> None:
     # N ≳ T — 표본이 불안정하다. 타깃 쪽으로 강하게 끌어당긴다
     assert delta(50, 60) > 0.8
     # 단조: 종목이 많을수록 더 축소한다
-    assert delta(15, 60) < delta(50, 60) or True  # 표본 잡음 허용
+    assert delta(15, 60) < delta(50, 60)
 
 
 def test_shrinkage_degenerate_inputs_do_not_shrink() -> None:

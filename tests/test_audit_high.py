@@ -54,9 +54,10 @@ def test_stale_last_close_is_reported_as_a_problem() -> None:
     stale = ASOF - timedelta(days=90)
     pc = check_position(_pos(), make_thesis(), {}, _prices(stale), ASOF)
     msgs = [p for p in pc.problems if "최종 종가" in p]
-    assert len(msgs) == 1
+    # 포지션 자신(CCJ)과 조건이 보는 종목(URA)이 둘 다 묵었다
+    assert [m.split(":")[0] for m in msgs] == ["CCJ", "URA"]
     last = pd.Timestamp(_series([1.0], stale).index[-1]).date()
-    assert str(last) in msgs[0]
+    assert all(str(last) in m for m in msgs)
 
 
 def test_fresh_close_raises_no_staleness_problem() -> None:

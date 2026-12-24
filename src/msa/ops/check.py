@@ -339,12 +339,43 @@ def prior_statuses_by_theme(jdir: Path) -> dict[str, PriorStatuses]:
     return out
 
 
+def _last_close_date(ticker: str, prices: PriceSource, asof: date) -> date | None:
+    """`asof` 까지의 마지막 종가 날짜. 가격이 없으면 None."""
+    s = prices.closes(ticker, asof)
+    return None if s.empty else pd.Timestamp(s.index[-1]).date()
+
+
+def _stale_condition_tickers(
+    thesis: dict[str, Any], own: str, prices: PriceSource, asof: date
+) -> list[str]:
+    """가격 조건이 보는 종목 중 최종 종가가 `PRICE_STALE_DAYS` 넘게 묵은 것의 설명.
+
+    Args:
+        thesis: thesis 스냅샷 dict.
+        own: 포지션 자신의 종목 — `check_position` 이 따로 적으므로 뺀다.
+        prices: 가격 소스.
+        asof: 기준일.
+    """
+    checks = [x.get("check") for k in ("triggers", "invalidations") for x in thesis.get(k) or []]
+    tickers = {str(c["ticker"]) for c in checks if isinstance(c, dict) and c.get("ticker")}
+    out = []
+    for t in sorted(tickers - {own}):
+        last = _last_close_date(t, prices, asof)
+        if last is not None and (asof - last).days > PRICE_STALE_DAYS:
+            out.append(
+                f"{t}: 최종 종가가 {last} 이다 — 기준일 {asof} 보다 {(asof - last).days}일 앞. "
+                f"이 종목의 트리거·무효화 판정은 {last} 종가 기준이다"
+            )
+    return out
+
+
 def _judge(
     kind: str, item: dict[str, Any], prior: str, prices: PriceSource, asof: date, fired_word: str
 ) -> tuple[str, bool, str]:
     """(status, machine, detail). 확정 → 유지 · DSL 없음/평가 불가 → manual · 아니면 기계 판정.
 
-    트리거가 미충족이고 `by` 가 ISO 날짜이며 기준일 전이면 `missed` 로 본다.
+    트리거가 미충족이고 `by` 가 ISO 날짜이며 기준일 전이면 `missed` 로 본다. 다만 가격이 기한까지
+    닿지 않으면 `pending` 으로 둔다.
 
     Args:
         kind: `trigger` 또는 `invalidation`.
@@ -375,7 +406,14 @@ def _judge(
         # 기한 경과 + 미충족 → missed. `by` 는 "2026-Q4" 같은 자유 문자열이라
         # ISO 날짜일 때만 본다
         try:
-            if date.fromisoformat(str(item["by"])) < asof:
+            by = date.fromisoformat(str(item["by"]))
+            last_px = _last_close_date(str(check.get("ticker", "")), prices, asof)
+            if by < asof and last_px is not None and last_px < by:
+                # `missed` 는 확정 상태라 되돌리지 않는다 — 기한까지의 가격을 못 본 채 굳히지 않는다
+                detail += (
+                    f" · 기한 {by} 까지의 가격이 없다(최종 {last_px}) — missed 로 확정하지 않는다"
+                )
+            elif by < asof:
                 status = "missed"
         except ValueError:
             pass
@@ -678,6 +716,7 @@ def check_position(
                 f"{pos.ticker}: 최종 종가가 {last_px} 이다 — 기준일 {asof} 보다 "
                 f"{(asof - last_px).days}일 앞. 스탑·사다리·TP 판정은 {last_px} 종가 기준이다"
             )
+    problems += _stale_condition_tickers(thesis, pos.ticker, prices, asof)
     conds = evaluate_conditions(thesis, prior, prices, asof)
     trig = [c for c in conds if c.kind == "trigger"]
     inv = [c for c in conds if c.kind == "invalidation"]
