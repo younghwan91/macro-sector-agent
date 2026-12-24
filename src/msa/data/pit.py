@@ -157,8 +157,8 @@ def reporting_fx_sql(window: str = "partition by ticker order by calendardate") 
         `debt`·`debtc`·`debtnc` 열이 있는 CTE 에서 쓰는 SQL 식. 유도할 수 없으면 1.
     """
     return (
-        "coalesce(last_value(case when debt > 0 and coalesce(debtc, 0) + coalesce(debtnc, 0) > 0 "
-        "then (coalesce(debtc, 0) + coalesce(debtnc, 0)) / debt end ignore nulls) "
+        "coalesce(last_value(case when debt > 0 and debtc + debtnc > 0 "
+        "then (debtc + debtnc) / debt end ignore nulls) "
         f"over ({window} rows between unbounded preceding and current row), 1.0)"
     )
 
@@ -171,7 +171,7 @@ def reporting_fx(q: pd.DataFrame) -> pd.DataFrame:
 
     스토어에는 통화 열도 환율 열도 없다. 대신 같은 공시의 총차입금이 두 통화로 실려 있다 —
     `debt` 는 USD, `debtc + debtnc` 는 보고통화 — 그 비가 공시 시점 환율이다. USD 보고 기업은
-    정확히 1 이다. 차입금이 없거나 유동·비유동이 나뉘지 않은 분기는 같은 종목의 **앞** 분기
+    정확히 1 이다. 차입금이 없거나 유동·비유동 중 하나라도 빈 분기는 같은 종목의 **앞** 분기
     환율을 잇는다 (뒤 분기를 쓰면 look-ahead 다).
 
     Args:
@@ -183,7 +183,7 @@ def reporting_fx(q: pd.DataFrame) -> pd.DataFrame:
     """
     if not {"debt", "debtc", "debtnc"} <= set(q.columns):
         return pd.DataFrame({"fx": 1.0, "fx_basis": "assumed"}, index=q.index)
-    local = q["debtc"].fillna(0.0) + q["debtnc"].fillna(0.0)
+    local = q["debtc"] + q["debtnc"]  # 한쪽이 비면 NaN — 나머지 한쪽의 비율은 환율이 아니다
     own = (local / q["debt"]).where((q["debt"] > 0) & (local > 0)).astype(float)
     carried = own.groupby(q["ticker"], sort=False).ffill()
     basis = np.where(own.notna(), "derived", np.where(carried.notna(), "carried", "assumed"))

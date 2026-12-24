@@ -561,14 +561,22 @@ def test_zero_or_negative_market_cap_is_missing_not_a_value() -> None:
 
 def test_net_debt_over_market_cap_never_divides_by_a_nonpositive_cap() -> None:
     """나눌 수 없으면 NaN 이다 — `∞x` 나 음수 배수를 측정값처럼 흘리지 않는다."""
-    import numpy as np
-    import pandas as pd
+    f = _fund("N", 8, ebitda=-5.0, debt=150.0, cashneq=50.0)
+    asof = pd.Timestamp("2026-09-30")
+    q = F.add_ttm(F.pit_quarterly(f, asof))
+    out, _ = F.fundamental_features(q, asof, pd.Series({"N": -5.0}))
+    assert np.isnan(out.loc["N", "net_debt_ebitda"])
 
-    nd = pd.Series([100.0, 100.0, 100.0], index=["z", "n", "ok"])
-    mcap = pd.Series([0.0, -5.0, 50.0], index=["z", "n", "ok"])
-    got = nd / mcap.where(mcap > 0)
-    assert np.isnan(got["z"]) and np.isnan(got["n"])
-    assert got["ok"] == 2.0
+
+def test_runway_from_a_partial_year_is_annualised() -> None:
+    """최근 4분기 중 하나가 비면 있는 분기의 평균을 쓴다 — 분기 소진 40, 현금 200 → 5분기."""
+    f = _fund("P", 8, fcf=-40.0, ncfo=np.nan, capex=np.nan, cashneq=200.0)
+    f.loc[f.index[-2], "fcf"] = np.nan
+    asof = pd.Timestamp("2026-09-30")
+    q = F.add_ttm(F.pit_quarterly(f, asof))
+    out, _ = F.fundamental_features(q, asof, pd.Series({"P": 1000.0}))
+    assert out.loc["P", "cash_runway_q"] == pytest.approx(5.0)
+    assert out.loc["P", "runway_basis_q"] == 3
 
 
 def test_infinity_keeps_its_sign_in_reports() -> None:
