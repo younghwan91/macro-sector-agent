@@ -7,6 +7,7 @@ __pycache__/
 !.env.example
 credentials.json
 state/positions.yaml
+state/positions.yaml.*
 *.duckdb
 *.duckdb.wal
 /data/

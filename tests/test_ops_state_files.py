@@ -186,3 +186,11 @@ def test_hand_edited_top_level_key_is_a_clean_error_not_a_keyerror(tmp_path: Pat
     r.write_text("{}\n", encoding="utf-8")
     with pytest.raises(StateFileError, match="rejections"):
         load_rejections(r)
+
+
+def test_pasted_second_positions_block_is_refused(tmp_path: Path) -> None:
+    """제안 파일을 머리까지 붙여 넣으면 앞의 보유 종목이 말없이 사라졌다 — 스탑 점검에서도."""
+    p = tmp_path / "positions.yaml"
+    p.write_text("asof: 2026-08-14\npositions: []\npositions: []\n", encoding="utf-8")
+    with pytest.raises(StateFileError, match="positions"):
+        load_positions(p)

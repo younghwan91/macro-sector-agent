@@ -67,6 +67,21 @@ class _NoDuplicateKeyLoader(NoDuplicateKeys, yaml.SafeLoader):
     """중복 키를 거부하는 안전 로더."""
 
 
+def load_yaml(path: Path | str) -> Any:
+    """사람이 고치는 상태 파일을 읽는다 — 중복 키를 거부하는 안전 로더.
+
+    Args:
+        path: YAML 파일 경로.
+
+    Returns:
+        파싱한 객체. 빈 파일이면 None.
+
+    Raises:
+        yaml.YAMLError: 문법이 깨졌거나 같은 키가 두 번 있을 때.
+    """
+    return yaml.load(Path(path).read_text(encoding="utf-8"), Loader=_NoDuplicateKeyLoader)
+
+
 def load_yaml_mapping(
     path: Path | str,
     *,

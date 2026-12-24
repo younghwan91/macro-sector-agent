@@ -26,7 +26,7 @@ import yaml
 
 from msa.coerce import opt_date, require
 from msa.errors import Immutable, RefusedInput
-from msa.io import dump_yaml, to_plain
+from msa.io import dump_yaml, load_yaml, to_plain
 from msa.thesis import REJECTION_PATHS
 
 # 열거형은 `Literal` 타입 한 곳에만 적고, 런타임 검사는 `get_args` 로 같은 값을 본다.
@@ -390,10 +390,18 @@ def _load_yaml(path: Path) -> Any:
 
     Returns:
         파싱한 객체. 파일이 없으면(또는 비면) None.
+
+    Raises:
+        StateFileError: YAML 문법이 깨졌거나 같은 키가 두 번 있을 때.
     """
     if not path.exists():
         return None
-    return yaml.safe_load(path.read_text(encoding="utf-8"))
+    # 제안 파일을 `positions:` 머리까지 붙여 넣으면 같은 키가 둘이 된다. 기본 로더는 앞의
+    # 보유 종목을 말없이 지운다 — 그러면 그 종목의 스탑이 점검되지 않는다.
+    try:
+        return load_yaml(path)
+    except yaml.YAMLError as e:
+        raise StateFileError(f"{path}: YAML 을 읽지 못했다 — {e}") from e
 
 
 def load_positions(path: Path) -> PositionsFile:

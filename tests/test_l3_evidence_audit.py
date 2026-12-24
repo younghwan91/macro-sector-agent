@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from msa.l3.evidence_audit import (
     NO_NUMBERS,
     PARTIAL,
@@ -359,5 +361,22 @@ def test_comma_grouped_quantity_is_not_a_year() -> None:
 
 def test_every_number_is_checked_even_past_the_display_limit() -> None:
     nums = [str(n) for n in range(110, 130)]
-    c = check_one(_ev(1, " ".join(nums)), lambda _u: " ".join(nums[:-1]))
+    c = check_one(_ev(1, " ".join(nums)), lambda _u: " units; ".join(nums[:-1]))
     assert c.status == PARTIAL and c.missing == ("129",) and c.truncated == 0
+
+
+def test_document_past_the_size_limit_is_unread_not_missing_numbers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """앞부분만 읽고 "숫자가 없다" 고 하면 멀쩡한 근거를 의심하게 된다."""
+    import httpx
+
+    from msa.l3 import evidence_audit as ea
+
+    body = "x" * 5000 + " 12.5%"
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, text=body))
+    real = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **k: real(transport=transport, **k))
+    assert ea.http_fetch("https://example.com/a") == body
+    monkeypatch.setattr(ea, "MAX_BYTES", 1000)
+    assert ea.http_fetch("https://example.com/a") is None

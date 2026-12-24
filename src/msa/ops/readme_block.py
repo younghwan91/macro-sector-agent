@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from msa.dates import last_possible_us_session
+from msa.io import atomic_write_text
 
 BEGIN = "<!-- MSA:LATEST -->"
 END = "<!-- /MSA:LATEST -->"
@@ -574,5 +575,5 @@ def update_readme(readme: Path | str, block: str) -> bool:
     new = text[:i] + block + text[j + len(END) :]
     if new == text:
         return False
-    p.write_text(new, encoding="utf-8")
+    atomic_write_text(p, new)  # 커밋된 문서다 — 쓰다 끊겨 잘린 판을 남기지 않는다
     return True

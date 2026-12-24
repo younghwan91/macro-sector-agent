@@ -35,6 +35,7 @@ import pandas as pd
 from msa.config import paths
 from msa.data.store import StoreError, etf_prices, etf_series
 from msa.dates import to_month_end
+from msa.io import atomic_write_text, dump_json
 from msa.status import Axis1Status, SeriesStatus
 from msa.themes import PhysicalRef, Theme, ThemeSet
 
@@ -166,14 +167,14 @@ def write_fred_cache(symbol: str, series: pd.Series, meta: Mapping[str, Any] | N
     cache.parent.mkdir(parents=True, exist_ok=True)
     s = series.dropna().sort_index()
     dates = pd.DatetimeIndex(s.index).strftime("%Y-%m-%d")
-    pd.DataFrame({"date": dates, "value": s.to_numpy()}).to_csv(cache, index=False)
+    # 원자적으로 — 쓰다 끊긴 CSV 는 몇 년 일찍 끝난 멀쩡한 시리즈로 읽힌다
+    text = pd.DataFrame({"date": dates, "value": s.to_numpy()}).to_csv(index=False)
+    atomic_write_text(cache, text, newline="")
     if meta is not None:
         meta_d: dict[str, Any] = dict(meta)
         meta_d["fetched_at"] = pd.Timestamp.now().isoformat(timespec="seconds")
         meta_d["n_obs"] = len(s)
-        cache.with_suffix(".meta.json").write_text(
-            json.dumps(meta_d, ensure_ascii=False, indent=1), encoding="utf-8"
-        )
+        dump_json(cache.with_suffix(".meta.json"), meta_d)
     return cache
 
 
