@@ -264,3 +264,19 @@ def test_stock_notes_cli_recalls_a_ticker_whose_note_is_synthetic(
     assert r.exit_code == 0, r.output
     called = [ln.split()[0] for ln in r.output.splitlines() if ln.startswith("  ")]
     assert called == ["FAKE"], r.output
+
+
+def test_one_corrupt_note_keeps_the_others(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from msa.l4 import analyst
+    from msa.pipeline import daily as D
+
+    def load(root: Path, tickers: list[str]) -> dict[str, float]:
+        if "BAD" in tickers:
+            raise ValueError("broken yaml")
+        return {t: 0.2 for t in tickers}
+
+    monkeypatch.setattr(analyst, "load_all", load)
+    monkeypatch.setattr(analyst, "skipped_synthetic", lambda root, tickers: [])
+    digest = {"themes": [{"picks": [{"ticker": "BAD"}, {"ticker": "AAA"}]}]}
+    assert D._stock_notes_block(digest) == {"AAA": 0.2}
+    assert digest["stock_notes_unreadable"] == ["BAD"]  # type: ignore[comparison-overlap]

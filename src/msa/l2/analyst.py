@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from msa.l2.regime import CYCLE_CLASSES, VERDICTS
+from msa.l2.regime import CYCLE_CLASSES, VERDICTS, RegimeRejected
 from msa.l3 import roles as _roles
 from msa.l3.providers import CompletionRequest, LLMProvider
 
@@ -159,10 +159,14 @@ def run(provider: LLMProvider, *, week: str, asof: str) -> dict[str, Any]:
 
     Raises:
         ProviderError: 프로바이더 호출이나 JSON 해석이 실패할 때 (잡지 않고 그대로 올린다).
+        RegimeRejected: 응답이 `CYCLE_CLASSES` 중 일부 칸을 빠뜨렸을 때.
     """
     result = provider.complete(build_request(week, asof))
     obj = result.json()
     out: dict[str, Any] = {"asof": asof, "week": week, "classes": obj.get("classes") or {}}
+    # 빠진 칸은 계수 1.0 이 되어 순풍과 구분되지 않는다 — 프롬프트가 약속한 대로 거부한다
+    if missing := [c for c in CYCLE_CLASSES if c not in out["classes"]]:
+        raise RegimeRejected(f"응답에 빠진 칸이 있다: {', '.join(missing)}")
     if obj.get("synthetic"):
         # 합성 표시는 프로바이더가 낸 그대로 보존한다 — 지우면 실제 판정과 구분되지 않는다.
         out["synthetic"] = True

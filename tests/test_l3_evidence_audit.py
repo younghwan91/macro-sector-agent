@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from msa.l3.evidence_audit import (
     NO_NUMBERS,
     PARTIAL,
@@ -342,3 +344,39 @@ def test_korean_year_month_is_a_date_not_a_measurement() -> None:
     # 달이 붙지 않은 숫자는 그대로 남는다
     got3, _ = numbers_in("2025년 대비 12% 올랐다")
     assert "12" in got3
+
+
+def test_shifted_single_digit_is_not_verified_by_a_stray_digit() -> None:
+    """`400만` → `4` 는 어느 문서에나 있다 — 배수가 붙은 표기만 인정한다."""
+    claim = _ev(1, "가입자 400만 명")
+    assert check_one(claim, lambda _u: "chapter 4 lists four options").status == PARTIAL
+    for doc in ("4 million members", "four million members", "4,000,000 members"):
+        assert check_one(claim, lambda _u, d=doc: d).status == VERIFIED, doc
+
+
+def test_comma_grouped_quantity_is_not_a_year() -> None:
+    assert check_one(_ev(1, "재고 2,000톤"), lambda _u: "nothing here").status == PARTIAL
+    assert check_one(_ev(1, "2000년 이후"), lambda _u: "nothing here").status == NO_NUMBERS
+
+
+def test_every_number_is_checked_even_past_the_display_limit() -> None:
+    nums = [str(n) for n in range(110, 130)]
+    c = check_one(_ev(1, " ".join(nums)), lambda _u: " units; ".join(nums[:-1]))
+    assert c.status == PARTIAL and c.missing == ("129",) and c.truncated == 0
+
+
+def test_document_past_the_size_limit_is_unread_not_missing_numbers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """앞부분만 읽고 "숫자가 없다" 고 하면 멀쩡한 근거를 의심하게 된다."""
+    import httpx
+
+    from msa.l3 import evidence_audit as ea
+
+    body = "x" * 5000 + " 12.5%"
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, text=body))
+    real = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **k: real(transport=transport, **k))
+    assert ea.http_fetch("https://example.com/a") == body
+    monkeypatch.setattr(ea, "MAX_BYTES", 1000)
+    assert ea.http_fetch("https://example.com/a") is None

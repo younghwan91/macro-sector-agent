@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from msa.dates import last_possible_us_session
+from msa.io import atomic_write_text
 
 BEGIN = "<!-- MSA:LATEST -->"
 END = "<!-- /MSA:LATEST -->"
@@ -249,6 +250,7 @@ def _audit_line(digest: dict[str, Any]) -> str:
         if ids:
             by_theme.append((th, sorted(ids)))
     first = [i for _, ids in by_theme for i in ids]
+    classified = sum(len(v.get("triage") or []) for v in audit.values())
     fell_back = any(v.get("triage_fallback") for v in audit.values())
     bit = (
         f" ⚠ **판정을 만든 근거 {total}건 중 {partial}건은 원문에서 못 찾은 숫자가 있고 "
@@ -264,9 +266,13 @@ def _audit_line(digest: dict[str, Any]) -> str:
         )
     else:
         bit += (
-            " 먼저 열 것으로 분류된 것은 없다 — 전부 반올림·곁가지다 "
+            " 먼저 열 것으로 분류된 것은 없다 — 숫자를 못 찾은 근거는 전부 반올림·곁가지다 "
             "(`msa ops audit-evidence <theme>` 로 전문)."
+            if classified >= partial and partial
+            else " 먼저 열 것으로 분류된 것은 없다."
         )
+        if unread:
+            bit += f" 읽지 못한 {unread}건은 분류하지 않았다 — 사람이 열어야 한다."
     if resolved_n:
         bit += f" (사람이 원문 대조를 끝낸 {resolved_n}건은 목록에서 뺐다.)"
     if axes:
@@ -569,5 +575,5 @@ def update_readme(readme: Path | str, block: str) -> bool:
     new = text[:i] + block + text[j + len(END) :]
     if new == text:
         return False
-    p.write_text(new, encoding="utf-8")
+    atomic_write_text(p, new)  # 커밋된 문서다 — 쓰다 끊겨 잘린 판을 남기지 않는다
     return True

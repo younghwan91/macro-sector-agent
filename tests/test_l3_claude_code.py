@@ -53,7 +53,9 @@ class _Recorder:
         self.calls: list[dict[str, Any]] = []
 
     def __call__(self, argv: list[str], **kw: Any) -> subprocess.CompletedProcess[str]:
-        self.calls.append({"argv": argv, "env": kw.get("env"), "cwd": kw.get("cwd")})
+        self.calls.append(
+            {"argv": argv, "env": kw.get("env"), "cwd": kw.get("cwd"), "input": kw.get("input")}
+        )
         out = self.outs.pop(0) if self.outs else _envelope("{}")
         return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
 
@@ -148,7 +150,7 @@ def test_prompt_carries_schema_and_date_rule(
 ) -> None:
     prov, rec = _provider(monkeypatch, [_envelope('{"verdict":"x","evidence":[]}')])
     prov.complete(req)
-    prompt = rec.calls[0]["argv"][2]
+    prompt = rec.calls[0]["input"]
     assert "이 테마를 반박하라" in prompt
     assert '"verdict"' in prompt  # 스키마가 프롬프트에 실렸다 (CLI 에 구조화 출력이 없다)
     assert "발행일" in prompt and "검색한 날짜가 아니다" in prompt
@@ -173,7 +175,7 @@ def test_retries_once_when_required_key_is_missing(
     )
     res = prov.complete(req)
     assert len(rec.calls) == 2
-    assert "evidence" in rec.calls[1]["argv"][2]  # 무엇이 틀렸는지 알려주고 다시 부른다
+    assert "evidence" in rec.calls[1]["input"]  # 무엇이 틀렸는지 알려주고 다시 부른다
     assert res.json() == {"verdict": "x", "evidence": []}
     assert res.usage.input_tokens == 2 * 35_015  # 두 호출의 토큰이 모두 장부에 실린다
 
@@ -414,3 +416,31 @@ def test_two_providers_get_different_work_dirs() -> None:
     a = ClaudeCodeProvider(theme_id="a")._work_dir()
     b = ClaudeCodeProvider(theme_id="b")._work_dir()
     assert a != b
+
+
+def test_prompt_goes_through_stdin_and_only_web_tools_exist(
+    monkeypatch: pytest.MonkeyPatch, req: CompletionRequest
+) -> None:
+    """리눅스는 인자 하나를 128KiB 로 막는다. 역할은 웹 문서를 읽으므로 파일 도구를 주지 않는다."""
+    monkeypatch.setenv("FRED_API_KEY", "x")
+    monkeypatch.setenv("MSA_TELEGRAM_TOKEN", "x")
+    prov, rec = _provider(monkeypatch, [_envelope('{"verdict":"x","evidence":[]}')])
+    prov.complete(req)
+    call = rec.calls[0]
+    assert "이 테마를 반박하라" in call["input"]
+    assert not any("이 테마를 반박하라" in a for a in call["argv"])
+    argv = call["argv"]
+    assert argv[argv.index("--tools") + 1] == "WebSearch,WebFetch"
+    assert "--strict-mcp-config" in argv
+    assert not {"FRED_API_KEY", "MSA_TELEGRAM_TOKEN"} & set(call["env"])
+
+
+def test_launch_failure_is_a_provider_error(
+    monkeypatch: pytest.MonkeyPatch, req: CompletionRequest
+) -> None:
+    def boom(*a: Any, **k: Any) -> None:
+        raise OSError(7, "Argument list too long")
+
+    monkeypatch.setattr(cc.subprocess, "run", boom)
+    with pytest.raises(ProviderError, match="실행하지 못했다"):
+        cc.ClaudeCodeProvider().complete(req)

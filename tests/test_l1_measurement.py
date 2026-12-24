@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import duckdb
 import pandas as pd
 
@@ -46,3 +48,17 @@ def test_physical_signature_changes_with_values_and_symbol() -> None:
     assert base == _bundle(2.0).status_signature()
     assert base != _bundle(3.0).status_signature()
     assert base["t"] != _bundle(2.0, symbol="Y").status_signature()["t"]
+
+
+def test_fred_cache_reports_when_it_was_fetched(tmp_path: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from datetime import date
+
+    from msa.l1 import physical
+
+    monkeypatch.setenv("MSA_STATE", str(tmp_path))
+    s = pd.Series([1.0, 2.0], index=pd.to_datetime(["2024-01-31", "2024-02-29"]))
+    path = physical.write_fred_cache("CPIAUCSL", s, {"series_id": "CPIAUCSL"})
+    assert physical.fred_fetched_on("CPIAUCSL") == date.today()
+    assert str(date.today()) in physical.load_fred_series("CPIAUCSL", allow_fetch=False).note
+    path.with_suffix(".meta.json").unlink()
+    assert physical.fred_fetched_on("CPIAUCSL") is None

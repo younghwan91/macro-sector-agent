@@ -356,3 +356,33 @@ def test_non_mapping_axis_value_is_a_validation_error_not_attributeerror() -> No
     t["value_trap_axes"] = {k: None for k in t["value_trap_axes"]}
     with pytest.raises(ThesisInvalid, match="value_trap_axes"):
         validate_thesis(t)
+
+
+def test_verify_raises_when_git_itself_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """git 이 거부하면(dubious ownership 등) 검사하지 못한 것이다 — "위반 없음" 이 아니다."""
+    import subprocess
+
+    from msa.ops import journal as J
+
+    (tmp_path / ".git").mkdir()
+
+    def refuse(*a: object, **k: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess([], 128, "", "fatal: detected dubious ownership")
+
+    monkeypatch.setattr(J.subprocess, "run", refuse)
+    with pytest.raises(RuntimeError, match="dubious"):
+        J.verify_append_only(tmp_path)
+
+
+def test_one_broken_entry_does_not_hide_the_others(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from msa.ops.journal import load_entries
+
+    (tmp_path / "2026-01-01-a.md").write_text("---\ntype: check\n---\n", encoding="utf-8")
+    (tmp_path / "2026-01-02-b.md").write_text("---\ntype: [check\n---\n", encoding="utf-8")
+    (tmp_path / "2026-01-03-c.md").write_text("# prose only\n", encoding="utf-8")
+    assert [e["type"] for e in load_entries(tmp_path)] == ["check"]
+    assert "2026-01-02-b.md" in caplog.text and "2026-01-03-c.md" not in caplog.text

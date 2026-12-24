@@ -56,6 +56,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from msa.config import ENV_FRED_API_KEY
 from msa.l3.providers import (
     HAIKU_ONLY,
     SUBSCRIPTION_MODELS,
@@ -68,7 +69,14 @@ from msa.l3.providers import (
     _parse_json,
     enforce_api_credit_models,
 )
-from msa.settings import ANTHROPIC_KEY_ENVS, ENV_L3_MODEL_STANDARD, ENV_L3_MODEL_TOP, env_value
+from msa.settings import (
+    ANTHROPIC_KEY_ENVS,
+    ENV_L3_MODEL_STANDARD,
+    ENV_L3_MODEL_TOP,
+    ENV_TELEGRAM_CHAT_ID,
+    ENV_TELEGRAM_TOKEN,
+    env_value,
+)
 
 log = logging.getLogger(__name__)
 
@@ -83,8 +91,17 @@ DENIED_TOOLS: tuple[str, ...] = ("Bash", "Edit", "Write", "NotebookEdit", "Task"
 DEFAULT_TIMEOUT_S = 900
 
 
+#: 하위 프로세스가 쓸 일이 없는 이 저장소의 비밀. 역할은 웹 문서를 읽으므로 넘기지 않는다.
+UNRELATED_SECRET_ENVS: tuple[str, ...] = (
+    ENV_FRED_API_KEY,
+    ENV_TELEGRAM_TOKEN,
+    ENV_TELEGRAM_CHAT_ID,
+)
+
+
 def _child_env(*, use_api_key: bool) -> dict[str, str]:
     """하위 `claude` 프로세스의 환경. 기본은 API 키를 **지운다** (모듈 docstring 참조).
+    `UNRELATED_SECRET_ENVS` 는 언제나 지운다.
 
     Args:
         use_api_key: 참이면 현재 환경을 그대로 넘긴다(크레딧 경로). 거짓이면
@@ -93,7 +110,7 @@ def _child_env(*, use_api_key: bool) -> dict[str, str]:
     Returns:
         `os.environ` 의 사본.
     """
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if k not in UNRELATED_SECRET_ENVS}
     if not use_api_key:
         for k in ANTHROPIC_KEY_ENVS:
             env.pop(k, None)
@@ -346,13 +363,13 @@ class ClaudeCodeProvider:
             d.mkdir(parents=True, exist_ok=True)
         return d
 
-    def _argv(self, request: CompletionRequest, prompt: str) -> list[str]:
+    def _argv(self, request: CompletionRequest) -> list[str]:
         """`claude` 하위 프로세스의 인자 목록을 만든다.
 
         Args:
             request: 완성 요청. 역할이 모델·effort 를, `system` 이 추가 시스템 프롬프트를,
-                `allow_search` 가 검색 도구 허용 여부를 정한다.
-            prompt: `-p` 로 넘길 프롬프트 본문.
+                `allow_search` 가 검색 도구 허용 여부를 정한다. 프롬프트는 여기 싣지 않는다 —
+                리눅스는 인자 하나를 128KiB 로 막고 referee 프롬프트가 그 근처다. stdin 으로 준다.
 
         Returns:
             실행 파일부터 시작하는 argv. 세션 기록은 남기지 않게 한다.
@@ -360,7 +377,6 @@ class ClaudeCodeProvider:
         argv = [
             self.binary,
             "-p",
-            prompt,
             "--output-format",
             "json",
             "--model",
@@ -369,6 +385,11 @@ class ClaudeCodeProvider:
             self.models.effort_for(request.role),
             "--disallowed-tools",
             " ".join(DENIED_TOOLS),
+            # `--allowed-tools` 는 묻지 않고 쓰게 할 뿐 나머지를 없애지 않는다. 역할은 LLM 이 고른
+            # 웹 문서를 읽으므로 파일을 읽는 도구와 사용자의 MCP 서버를 아예 주지 않는다.
+            "--tools",
+            ",".join(ALLOWED_TOOLS) if request.allow_search else "",
+            "--strict-mcp-config",
             # 판별 한 번이 세션 기록 하나다. 끄지 않으면 중립 작업 디렉터리마다
             # ~/.claude/projects/-tmp-msa-l3-* 가 남는다(2026-10-12 실측 16개 · 8MB).
             # 이 호출은 이어서 재개할 일이 없다 — 결과는 stdout 의 JSON 이 전부다.
@@ -391,14 +412,15 @@ class ClaudeCodeProvider:
             읽은 봉투.
 
         Raises:
-            ProviderError: 제한 시간 초과, 0 이 아닌 종료코드에 stdout 이 빈 경우,
+            ProviderError: 제한 시간 초과, 실행 실패, 0 이 아닌 종료코드에 stdout 이 빈 경우,
                 봉투를 읽지 못한 경우, CLI 가 오류를 보고한 경우, 응답이 `max_tokens`
                 에서 잘린 경우.
         """
-        argv = self._argv(request, prompt)
+        argv = self._argv(request)
         try:
             proc = subprocess.run(
                 argv,
+                input=prompt,
                 capture_output=True,
                 text=True,
                 timeout=self.timeout_s,
@@ -411,6 +433,8 @@ class ClaudeCodeProvider:
             raise ProviderError(
                 f"{request.role}: claude CLI 가 {self.timeout_s}s 안에 끝나지 않았다"
             ) from e
+        except OSError as e:
+            raise ProviderError(f"{request.role}: claude CLI 를 실행하지 못했다 — {e}") from e
         if proc.returncode != 0 and not proc.stdout.strip():
             raise ProviderError(
                 f"{request.role}: claude CLI 종료코드 {proc.returncode} — {proc.stderr[:400]!r}"

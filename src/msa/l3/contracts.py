@@ -247,6 +247,7 @@ class ResearchInputs:
         scan_dir: 쓴 스캔의 라벨(`state/scans/<date>`).
         warnings: 입력 조립 중 남긴 경고. 리포트에 실린다.
         decision_date: 판정을 내리는 날. 증거의 미래 여부를 이 날짜로 잰다.
+        data_asof: 실제로 쓴 스캔의 날짜.
     """
 
     theme_id: str
@@ -266,6 +267,14 @@ class ResearchInputs:
     #: (2026-08-25 실측: 6테마 중 6테마). 비면 `run_research` 가 오늘로 채운다.
     #: 되돌려 재현할 때는 반드시 명시한다.
     decision_date: str = ""
+    #: **실제로 쓴 스캔의 날짜.** 일간·월간 실행은 `asof` 로 오늘을 넘기므로 `asof` 로 지연을
+    #: 재면 늘 0 이다 — 스토어가 멈춰도 경고가 나가지 않았다. 비면 `asof` 로 본다.
+    data_asof: str = ""
+
+    @property
+    def snapshot_date(self) -> str:
+        """가격·재무 스냅샷의 날짜 — 지연 경고와 thesis 의 `data_asof` 가 쓴다."""
+        return min(self.data_asof or self.asof, self.asof)
 
     @property
     def member_tickers(self) -> tuple[str, ...]:
@@ -641,6 +650,7 @@ def assemble_inputs(
         theme_name=theme.name_ko,
         asof=asof_s,
         decision_date=decision_date or date.today().isoformat(),
+        data_asof=scan_dir.name,
         industries=tuple(theme.industry_match),
         scorecard=card,
         members=tuple(members),

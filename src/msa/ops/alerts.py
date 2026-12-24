@@ -25,6 +25,7 @@ from typing import Any, Protocol
 
 from msa.errors import RefusedInput
 from msa.fmt import pct
+from msa.io import atomic_write_text
 from msa.io_schemas import AlertJson
 from msa.status import DeliveryStatus
 from msa.vendor.scheduler import RunTracker
@@ -423,9 +424,7 @@ def deliver(
     # **파일을 먼저 쓴다.** 문구 검사가 걸리면 예외가 나가는데, 그게 검사 뒤였을 때는
     # `alerts.json` 자체가 안 남아 "무엇이 걸렸는지" 를 볼 물건이 사라졌다 (docstring 위반).
     path = out_dir / "alerts.json"
-    path.write_text(
-        json.dumps([a.to_json() for a in alerts], ensure_ascii=False, indent=1), encoding="utf-8"
-    )
+    atomic_write_text(path, json.dumps([a.to_json() for a in alerts], ensure_ascii=False, indent=1))
     for a in alerts:
         assert_wording_ok(a.text, passthrough=agent_prose(a))
     if not alerts:

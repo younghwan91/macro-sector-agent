@@ -705,3 +705,28 @@ def test_common_rules_forbid_live_dashboard_citations() -> None:
 
     for system in (SUPPLY_SYSTEM, CATALYST_SYSTEM, BEAR_SYSTEM):
         assert "라이브 대시보드" in system, "공통 규약에서 라이브 대시보드 규칙이 사라졌다"
+
+
+def test_lag_is_measured_from_the_scan_and_reaches_the_report(tmp_path: Path) -> None:
+    """일간 실행은 `asof` 로 오늘을 넘긴다 — 지연은 실제 스캔 날짜로 재고 리포트에 싣는다."""
+    inp = dataclasses.replace(
+        inputs(), asof="2026-10-05", decision_date="2026-10-05", data_asof="2026-09-03"
+    )
+    res = run_research(inp, FixtureProvider(FIXTURES, "uranium"), theses_root=tmp_path / "t")
+    assert res.thesis["inputs"]["data_asof"] == "2026-09-03"
+    assert res.thesis["inputs"]["data_lag_days"] == 32
+    assert any("뒤처져" in w for w in res.thesis["inputs"]["warnings"])
+    assert "뒤처져" in res.report_md
+
+
+def test_rerun_that_passes_removes_the_earlier_rejection_row(tmp_path: Path) -> None:
+    root = tmp_path / "theses"
+    ref = _referee_override(axes={"substitution": {"verdict": "warning", "evidence_refs": [9]}})
+    first = run_research(
+        inputs(a1=axis1("death")), MockProvider({"referee": ref}), theses_root=root
+    )
+    assert first.gate.status == "rejected" and first.thesis_path is not None
+    again = run_research(inputs(), FixtureProvider(FIXTURES, "uranium"), theses_root=root)
+    assert again.gate.status != "rejected"
+    pending = first.thesis_path.parent / "rejections-pending.yaml"
+    assert yaml.safe_load(pending.read_text(encoding="utf-8")) == []

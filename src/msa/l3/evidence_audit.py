@@ -195,7 +195,8 @@ def numbers_in(text: str, *, limit: int = MAX_NUMBERS) -> tuple[tuple[str, ...],
     for m in _NUM.finditer(_DATE_LIKE.sub(" ", text or "")):
         raw = m.group(0).rstrip(".,")
         bare = raw.replace(",", "")
-        if _YEAR.match(bare) or len(bare.replace(".", "")) < 2:
+        # 쉼표가 있으면 연도가 아니라 수량이다 (`2,000톤`)
+        if (_YEAR.match(bare) and "," not in raw) or len(bare.replace(".", "")) < 2:
             continue
         if raw not in seen:
             seen.append(raw)
@@ -470,10 +471,23 @@ def _found(loose: str, w: str, unit: str) -> bool:
     Returns:
         후보 중 하나라도 본문에 있으면 `True`.
     """
-    cands = [_norm(w), _plain(w), *_alternates(w, unit)]
+    # 자리수를 옮겨 **한 자리가 된 후보**(`400만` → `4`)는 맨 숫자로 찾지 않는다 — 한 자리 수는
+    # 어느 문서에나 있다. `4 million` 은 `_expanded_units` 가 이미 `4000000` 으로 펴 두었고,
+    # 낱말은 배수가 붙은 꼴(`four million`)만 본다.
+    shifted = _alternates(w, unit)
+    cands = [_norm(w), _plain(w), *(c for c in shifted if len(c.replace(".", "")) > 1)]
     if any(_has_number(loose, c) for c in cands):
         return True
-    return any(_has_word(loose, word) for c in cands for word in _word_forms(c))
+    if any(_has_word(loose, word) for c in cands for word in _word_forms(c)):
+        return True
+    full = shifted[0] if shifted else ""
+    return any(
+        full == _fmt_num(int(c) * mult) and _has_word(loose, f"{word} {name}")
+        for c in shifted
+        if len(c) == 1
+        for word in _word_forms(c)
+        for name, mult in (("thousand", 1e3), ("million", 1e6), ("billion", 1e9))
+    )
 
 
 def strip_html(raw: str) -> str:
@@ -553,7 +567,9 @@ def check_one(item: Mapping[str, Any], fetch: Callable[[str], str | None]) -> Ev
     eid = int(item.get("id", -1))
     url = str(item.get("source_url", ""))
     claim = str(item.get("claim", ""))
-    wanted, cut = numbers_in(claim)
+    # **전부 검사한다.** `MAX_NUMBERS` 는 표시 상한인데 여기서 자르면 검사하지 않은 숫자가
+    # 있는 근거가 `verified` 로 나간다 (`CLAUDE.md` §2).
+    wanted, cut = numbers_in(claim, limit=len(claim))
 
     early = _early_verdict(eid, url, wanted, cut)
     if early is not None:
@@ -659,6 +675,9 @@ RETRY_STATUSES = (403, 429, 500, 502, 503, 504)
 RETRY_ATTEMPTS = 3
 RETRY_BACKOFF_S = 2.0
 
+#: 본문 전체를 받는 시간 한도 = 요청 제한 시간의 이 배수.
+BODY_TIMEOUT_FACTOR = 3
+
 #: 동시에 받는 문서 수. 서로 다른 호스트라 한 사이트를 두드리는 것이 아니다.
 MAX_WORKERS = 8
 
@@ -676,7 +695,8 @@ def http_fetch(url: str, *, timeout_s: int = FETCH_TIMEOUT_S) -> str | None:
         timeout_s: 요청 한 번의 제한 시간(초).
 
     Returns:
-        HTTP 200 본문 앞 `MAX_BYTES` 글자. 실패하면 `None`.
+        HTTP 200 본문 전체. 실패했거나, `MAX_BYTES` 글자 또는 전체 시간 한도를 넘어 끝까지
+        읽지 못했으면 `None`.
     """
     import time
 
@@ -690,10 +710,25 @@ def http_fetch(url: str, *, timeout_s: int = FETCH_TIMEOUT_S) -> str | None:
     last = ""
     for attempt in range(RETRY_ATTEMPTS):
         try:
-            with httpx.Client(follow_redirects=True, timeout=timeout_s) as c:
-                r = c.get(url, headers=headers)
-            if r.status_code == 200:
-                return r.text[:MAX_BYTES]
+            with (
+                httpx.Client(follow_redirects=True, timeout=timeout_s) as c,
+                c.stream("GET", url, headers=headers) as r,
+            ):
+                if r.status_code == 200:
+                    # httpx 의 timeout 은 읽기 한 번마다 걸린다 — 조금씩 흘리는 서버는 끝없이
+                    # 붙잡을 수 있어 전체 시간도 센다.
+                    deadline = time.monotonic() + BODY_TIMEOUT_FACTOR * timeout_s
+                    chunks: list[str] = []
+                    size = 0
+                    for chunk in r.iter_text():
+                        chunks.append(chunk)
+                        size += len(chunk)
+                        if size > MAX_BYTES or time.monotonic() > deadline:
+                            # 앞부분만 보고 "숫자가 없다" 고 하면 멀쩡한 근거를 의심하게 된다.
+                            # 다 못 읽은 것은 못 읽은 것이다.
+                            log.info("실사: %s → 본문을 끝까지 읽지 못했다 (%d자)", url[:70], size)
+                            return None
+                    return "".join(chunks)
             last = f"HTTP {r.status_code}"
             if r.status_code not in RETRY_STATUSES:
                 break

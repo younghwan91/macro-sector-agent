@@ -32,8 +32,9 @@ import pandas as pd
 import yaml
 
 
-class _NoDuplicateKeyLoader(yaml.SafeLoader):
-    """중복 키를 마지막 값으로 조용히 덮어쓰지 않는다 — `yaml.safe_load` 의 기본 동작이다.
+class NoDuplicateKeys:
+    """안전 로더에 섞는 믹스인 — 중복 키를 마지막 값으로 조용히 덮어쓰지 않는다
+    (`yaml.safe_load` 의 기본 동작이다).
 
     설정 파일에 같은 키가 두 번 있으면 앞의 값은 아무 말 없이 사라진다 (`CLAUDE.md` §2).
     """
@@ -53,13 +54,32 @@ class _NoDuplicateKeyLoader(yaml.SafeLoader):
         """
         seen: list[Any] = []
         for key_node, _ in node.value:
-            key = self.construct_object(key_node, deep=deep)
+            key = self.construct_object(key_node, deep=deep)  # type: ignore[attr-defined]
             if key in seen:
                 raise yaml.constructor.ConstructorError(
                     "매핑을 만드는 중", node.start_mark, f"중복 키 {key!r}", key_node.start_mark
                 )
             seen.append(key)
-        return super().construct_mapping(node, deep=deep)
+        return super().construct_mapping(node, deep=deep)  # type: ignore[misc, no-any-return]
+
+
+class _NoDuplicateKeyLoader(NoDuplicateKeys, yaml.SafeLoader):
+    """중복 키를 거부하는 안전 로더."""
+
+
+def load_yaml(path: Path | str) -> Any:
+    """사람이 고치는 상태 파일을 읽는다 — 중복 키를 거부하는 안전 로더.
+
+    Args:
+        path: YAML 파일 경로.
+
+    Returns:
+        파싱한 객체. 빈 파일이면 None.
+
+    Raises:
+        yaml.YAMLError: 문법이 깨졌거나 같은 키가 두 번 있을 때.
+    """
+    return yaml.load(Path(path).read_text(encoding="utf-8"), Loader=_NoDuplicateKeyLoader)
 
 
 def load_yaml_mapping(

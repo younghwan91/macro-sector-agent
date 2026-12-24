@@ -462,3 +462,33 @@ def test_regime_show_skips_synthetic_and_says_so(tmp_path: Path, monkeypatch) ->
     r = CliRunner().invoke(app, ["regime", "--show"])
     assert r.exit_code == 0, r.output
     assert "2026-W35.yaml" in r.output and "합성" in r.output
+
+
+def test_analyst_refuses_a_partial_answer() -> None:
+    """빠진 칸은 계수 1.0 이라 순풍과 구분되지 않는다."""
+    from msa.l2 import analyst
+
+    class _P:
+        name = "x"
+
+        def complete(self, req: object) -> object:
+            class _R:
+                @staticmethod
+                def json() -> dict[str, object]:
+                    return {"classes": {regime.CYCLE_CLASSES[0]: _cls()}}
+
+            return _R()
+
+    with pytest.raises(regime.RegimeRejected, match="빠진 칸"):
+        analyst.run(_P(), week="2026-W35", asof="2026-08-29")  # type: ignore[arg-type]
+
+
+def test_corrupt_regime_file_is_a_failure_not_a_neutral_macro(tmp_path: Path, monkeypatch) -> None:
+    """삼키면 관문⑤ 가 전 테마를 "막지 않는다" 로 통과시킨다."""
+    from msa.pipeline import daily as D
+
+    monkeypatch.setenv("MSA_STATE", str(tmp_path))
+    (tmp_path / "regime").mkdir()
+    (tmp_path / "regime" / "2026-W35.yaml").write_text("a: [1\n", encoding="utf-8")
+    with pytest.raises(Exception, match=r"2026-W35|flow sequence"):
+        D._regime_block({"asof": "2026-09-02", "themes": []})

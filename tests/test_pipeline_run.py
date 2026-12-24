@@ -146,6 +146,7 @@ class _Asm:
     picks: _PA
     out_dir: Path | None
     report_text: str = "(묶음)"
+    report: dict[str, Any] = field(default_factory=lambda: {"sources": {}})
 
 
 @dataclass

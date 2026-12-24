@@ -26,6 +26,7 @@ import json
 import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,7 @@ import pandas as pd
 from msa.config import paths
 from msa.data.store import StoreError, etf_prices, etf_series
 from msa.dates import to_month_end
+from msa.io import atomic_write_text, dump_json
 from msa.status import Axis1Status, SeriesStatus
 from msa.themes import PhysicalRef, Theme, ThemeSet
 
@@ -131,6 +133,24 @@ def read_fred_cache(symbol: str) -> pd.Series | None:
     return _read_csv_series(cache)
 
 
+def fred_fetched_on(symbol: str) -> date | None:
+    """캐시를 받은 날 (`<SYMBOL>.meta.json` 의 `fetched_at`).
+
+    Args:
+        symbol: FRED 시리즈 ID.
+
+    Returns:
+        받은 날. 메타 파일이 없거나 읽을 수 없으면 None — 언제 것인지 모른다.
+    """
+    meta = fred_cache_path(symbol).with_suffix(".meta.json")
+    try:
+        return date.fromisoformat(
+            str(json.loads(meta.read_text(encoding="utf-8"))["fetched_at"])[:10]
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def write_fred_cache(symbol: str, series: pd.Series, meta: Mapping[str, Any] | None = None) -> Path:
     """시리즈를 `state/physical/fred/<SYMBOL>.csv` (`date,value`) 로 쓰고, `meta` 가 있으면 옆에
     `<SYMBOL>.meta.json` 을 남긴다 (`fetched_at`·`n_obs` 는 여기서 붙인다).
@@ -147,14 +167,14 @@ def write_fred_cache(symbol: str, series: pd.Series, meta: Mapping[str, Any] | N
     cache.parent.mkdir(parents=True, exist_ok=True)
     s = series.dropna().sort_index()
     dates = pd.DatetimeIndex(s.index).strftime("%Y-%m-%d")
-    pd.DataFrame({"date": dates, "value": s.to_numpy()}).to_csv(cache, index=False)
+    # 원자적으로 — 쓰다 끊긴 CSV 는 몇 년 일찍 끝난 멀쩡한 시리즈로 읽힌다
+    text = pd.DataFrame({"date": dates, "value": s.to_numpy()}).to_csv(index=False)
+    atomic_write_text(cache, text, newline="")
     if meta is not None:
         meta_d: dict[str, Any] = dict(meta)
         meta_d["fetched_at"] = pd.Timestamp.now().isoformat(timespec="seconds")
         meta_d["n_obs"] = len(s)
-        cache.with_suffix(".meta.json").write_text(
-            json.dumps(meta_d, ensure_ascii=False, indent=1), encoding="utf-8"
-        )
+        dump_json(cache.with_suffix(".meta.json"), meta_d)
     return cache
 
 
@@ -245,7 +265,8 @@ def load_fred_series(symbol: str, *, allow_fetch: bool = True) -> PhysicalSeries
     cache = fred_cache_path(symbol)
     cached = read_fred_cache(symbol)
     if cached is not None:
-        return _ok(symbol, "fred", cached, f"cache {cache.name}")
+        got = fred_fetched_on(symbol)
+        return _ok(symbol, "fred", cached, f"cache {cache.name} (받은 날 {got or '모름'})")
     if not allow_fetch:
         return _missing(symbol, "fred", f"캐시 없음 {cache}")
     try:

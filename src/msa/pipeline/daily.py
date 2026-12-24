@@ -811,6 +811,13 @@ def triage_section_md(digest: dict[str, Any]) -> list[str]:
             + " — 지우거나 `msa stock-notes --refresh` 로 다시 돌린다.",
             "",
         ]
+    broken = digest.get("stock_notes_unreadable") or []
+    if broken:
+        out += [
+            f"- **읽지 못한 종목 노트 {len(broken)}건 — J 에 반영되지 않았다**: "
+            + " · ".join(f"`{t}`" for t in broken),
+            "",
+        ]
     for part in triage_mod.PARTITION_ORDER:
         group = [r for r in rows if r.get("partition") == part]
         if not group:
@@ -1570,24 +1577,14 @@ def _regime_block(digest: dict[str, Any]) -> dict[str, Any]:
     from msa.l2 import regime as regime_mod
     from msa.themes import load_themes
 
+    # 읽다 실패하면 **여기서 삼키지 않는다** — `_guarded_block` 이 받아 `regime` 을 실패로
+    # 적어야 관문⑤ 가 "계수 없음 — 막지 않는다" 로 전 테마를 통과시키지 않는다 (`CLAUDE.md` §2).
     asof_raw = digest.get("asof")
-    try:
-        asof = date.fromisoformat(str(asof_raw)) if asof_raw else None
-        got = regime_mod.pick(paths().regime, asof)
-        classes = regime_analyst.theme_classes(load_themes())
-    except Exception as e:
-        # 레짐은 **선택 사항**이다 — 없으면 계수 1.0 이고 다이제스트는 그대로 나간다.
-        # 그러나 조용히 넘기지 않는다: 왜 못 읽었는지를 리포트가 든다 (`CLAUDE.md` §2).
-        return {
-            "week": None,
-            "age_weeks": None,
-            "stale": False,
-            "synthetic_skipped": [],
-            "note": f"매크로 레짐을 읽지 못했다 ({type(e).__name__}: {e}) — R 계수 전부 1.0",
-            "declared": regime_mod.declared_constants(),
-            "tilts": {},
-        }
+    asof = date.fromisoformat(str(asof_raw)) if asof_raw else None
+    got = regime_mod.pick(paths().regime, asof)
     doc = got.doc
+    # 레짐이 아예 없으면 펼 계수도 없다 — 그것은 실패가 아니라 "아직 안 돌렸다" 이다
+    classes = regime_analyst.theme_classes(load_themes()) if doc else {}
     # **관문⑤(`sector._macro`)가 평가하는 모집단과 같아야 한다** — `sector.evaluate` 는
     # 상위 K 밖이라도 수급 조사(L3.5)를 돌린 테마를 체인에 끌어들인다(§우주). 여기서
     # top-K 만 계수를 만들면 그 바깥 테마는 "레짐 계수 없음 — 막지 않는다" 로 읽히는데,
@@ -1689,13 +1686,19 @@ def _stock_notes_block(digest: dict[str, Any]) -> dict[str, float]:
     tickers = [
         str(p.get("ticker")) for e in (digest.get("themes") or []) for p in (e.get("picks") or [])
     ]
-    try:
-        root = paths().stock_notes
-        got = stock_analyst.load_all(root, tickers)
-        skipped = stock_analyst.skipped_synthetic(root, tickers)
-    except Exception:  # 노트 디렉터리 사고가 다이제스트를 죽이지 않게
-        log.warning("종목 노트를 읽지 못했다 — J 는 테마 성분만으로 간다", exc_info=True)
-        return {}
+    root = paths().stock_notes
+    # 티커마다 따로 읽는다 — 깨진 노트 하나가 다른 종목의 `breaking` 판정까지 지우면 안 된다.
+    got: dict[str, float] = {}
+    skipped: list[str] = []
+    unreadable: list[str] = []
+    for t in dict.fromkeys(tickers):
+        try:
+            got |= stock_analyst.load_all(root, [t])
+            skipped += stock_analyst.skipped_synthetic(root, [t])
+        except Exception as e:
+            log.warning("종목 노트 %s 를 읽지 못했다 — J 는 테마 성분만으로 간다: %s", t, _err(e))
+            unreadable.append(t)
+    digest["stock_notes_unreadable"] = sorted(unreadable)
     if skipped:
         # **조용히 버리지 않는다** (`CLAUDE.md` §2). --dry-run 산출이 스토어에 남아 있다는
         # 사실을 사람이 알아야 지울지 다시 돌릴지 정한다.

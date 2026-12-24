@@ -2042,7 +2042,8 @@ def _exclusion_lines(res: L4BacktestResult) -> list[str]:
         # 항상 False 라 언제나 0 이 찍히는데, 읽는 사람은 "걸었는데 아무도 안 걸렸다" 로
         # 읽는다 (2026-08-26 코드 리뷰) — `HARD_REASON_CODES` 주석이 E7 을 코드에서 뺀
         # 이유와 같은 거짓말이다. 코드는 시도 수 정산에 쓰이므로 남기고, **표시를 고친다.**
-        unapplied = set(axes.FILTER_UNAPPLIED_CODES) | set(axes.SURVIVAL_UNJUDGED_CODES)
+        # E2 는 금융섹터 밖에서 실제로 자른다 — 건수를 적는다.
+        unapplied = {"E3", *axes.SURVIVAL_UNJUDGED_CODES}
         out.append(
             "  하드 제외 사유별: "
             + " · ".join(
@@ -2052,7 +2053,8 @@ def _exclusion_lines(res: L4BacktestResult) -> list[str]:
         )
         out.append(
             "  (미적용 = 이 사유로 자르지 않는다. 0 종목이 걸렸다는 뜻이 아니다 —"
-            " E2·E3 은 금융섹터 미적용, E4~E6 은 판정 불가로 따로 표시한다.)"
+            " E3 은 2026-08-26 부터, E4~E6 은 판정 불가로 따로 표시한다."
+            " E2 는 금융섹터에 걸지 않는다.)"
         )
         out.append(
             f"  축 결측: composite_partial {sm.get('n_composite_partial', 0):,}"

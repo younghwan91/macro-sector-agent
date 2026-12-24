@@ -1599,6 +1599,12 @@ def _portfolio_step(
             {"skipped": asm.themes_skipped, "text": asm.report_text},
         )
     )
+    for th, src in asm.report["sources"].items():
+        if not roots.sandbox and result.picks and th not in result.picks:
+            report.notes.append(
+                f"assemble {th}: 이번 실행의 명단이 없어 {src['picks_date']} 명단을 썼다 — "
+                "가격과 순위가 그날 것이다"
+            )
     for th, why in asm.themes_skipped.items():
         report.notes.append(f"assemble {th}: {why}")
 

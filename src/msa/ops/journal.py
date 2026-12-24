@@ -15,6 +15,7 @@ append-only 강제는 git 으로 한다: `verify_append_only()` 는 HEAD 에 들
 
 from __future__ import annotations
 
+import logging
 import re
 import subprocess
 from dataclasses import dataclass, field
@@ -49,6 +50,8 @@ LadderStepNo = Literal[2, 3]
 EXIT_VIAS: tuple[str, ...] = get_args(ExitVia)
 CHECK_CADENCES: tuple[str, ...] = get_args(CheckCadence)
 LADDER_STEPS: tuple[int, ...] = get_args(LadderStepNo)
+
+log = logging.getLogger(__name__)
 
 #: libyaml 이 있으면 C 로더 — 평문 로더와 결과가 같다 (템플릿·스냅샷·front matter 로 대조했다).
 _Loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
@@ -1174,7 +1177,8 @@ def read_front_matter(path: Path) -> dict[str, Any]:
 def load_entries(jdir: Path, type_: str | None = None) -> list[dict[str, Any]]:
     """저널 항목의 front matter 를 날짜 순으로. `type_` 로 거른다.
 
-    `README*` 와 front matter 를 읽을 수 없는 파일은 건너뛴다.
+    `README*` 와 front matter 가 없는 서술 항목은 건너뛴다. front matter 가 깨진 파일도
+    건너뛰되 경고를 남긴다 — 한 파일이 저널 전체를 못 읽게 하지 않는다.
 
     Args:
         jdir: 저널 디렉터리.
@@ -1190,6 +1194,12 @@ def load_entries(jdir: Path, type_: str | None = None) -> list[dict[str, Any]]:
         try:
             fm = read_front_matter(p)
         except ValueError:
+            # 자유 서술 항목 — 정상이다. 다만 여는 `---` 이 있는데 못 읽으면 기록이 깨진 것이다
+            if p.read_text(encoding="utf-8").startswith("---"):
+                log.warning("저널 %s 의 front matter 를 읽지 못해 건너뛴다", p.name)
+            continue
+        except yaml.YAMLError as e:
+            log.warning("저널 %s 의 front matter 가 깨져 건너뛴다: %s", p.name, e)
             continue
         if type_ is None or fm.get("type") == type_:
             out.append(fm)
@@ -1300,6 +1310,9 @@ def verify_append_only(
     if not (repo / ".git").exists():
         raise RuntimeError(f"{repo} 는 git 저장소가 아니다")
     if _git(repo, "rev-parse", "--verify", "-q", "HEAD", check=False).returncode != 0:
+        # 빈 저장소만 통과시킨다. git 자체가 거부하면(예: dubious ownership) 여기서 던진다 —
+        # 검사하지 못한 것을 "위반 없음" 으로 읽으면 안 된다.
+        _git(repo, "rev-parse", "--git-dir")
         return []
     args = ["diff", "--name-status", "--no-renames", "-M0"]
     args += ["--cached", "HEAD", "--", rel] if staged_only else ["HEAD", "--", rel]

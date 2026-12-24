@@ -93,12 +93,22 @@ def load(root: Path, theme: str) -> list[Resolution]:
 
     Returns:
         파일에 적힌 순서의 `Resolution` 목록. 파일이 없거나 비면 빈 리스트.
+
+    Raises:
+        ValueError: `verdict` 가 `VERDICTS` 밖이거나 `evidence_id` 가 정수가 아닐 때.
     """
     p = path_for(root, theme)
     if not p.exists():
         return []
     raw: Any = yaml.safe_load(p.read_text(encoding="utf-8")) or []
-    return [Resolution(**dict(r)) for r in raw]
+    out = [Resolution(**dict(r)) for r in raw]
+    for e in out:
+        # 손으로 고친 대장의 오타(`Refuted`)는 어느 판정으로도 세어지지 않아 반박이 사라진다
+        if e.verdict not in VERDICTS:
+            raise ValueError(f"{p}: verdict 는 {VERDICTS} 중 하나여야 한다: {e.verdict!r}")
+        if not isinstance(e.evidence_id, int):
+            raise ValueError(f"{p}: evidence_id 는 정수여야 한다: {e.evidence_id!r}")
+    return out
 
 
 def effective(root: Path, theme: str) -> list[Resolution]:
