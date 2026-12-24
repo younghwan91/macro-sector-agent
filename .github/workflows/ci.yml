@@ -1,10 +1,10 @@
 name: ci
 
-# PR 과 main 푸시에서만 돈다. 예전에는 모든 브랜치 푸시 + pull_request 로 같은 커밋을 두 번 돌렸다
+# PR 과 main·develop 푸시에서만 돈다. 예전에는 모든 브랜치 푸시 + pull_request 로 같은 커밋을 두 번 돌렸다
 # (PR 하나에 check 가 둘씩 떴다). 머지 규칙(ruleset)이 보는 것은 PR 의 검사다.
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
   pull_request:
   workflow_dispatch:
 
@@ -23,6 +23,22 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # journal 검사가 base 커밋을 본다
+
+      # journal/ 은 append-only (CLAUDE.md §6). 로컬 훅은 설치하지 않은 사람에게 돌지 않고,
+      # 한 번 커밋되면 `msa journal verify`(HEAD 와 비교)는 위반을 보지 못한다.
+      - name: journal append-only
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          bad=$(git diff --name-status --no-renames "$BASE...HEAD" -- journal | grep -v '^A' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::journal/ 의 기존 파일이 바뀌거나 지워졌다"
+            echo "$bad"
+            exit 1
+          fi
 
       - name: install uv
         uses: astral-sh/setup-uv@v10.0.1
