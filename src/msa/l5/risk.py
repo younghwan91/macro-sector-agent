@@ -714,9 +714,9 @@ def further_loss_from(case_drawdown: float, entry_drawdown: float) -> float:
         entry_drawdown: 지금 고점 대비 낙폭 e (양수 비율).
 
     Returns:
-        남은 하락폭 (≥ 0). 둘 중 하나라도 [0,1) 밖이면 0.0.
+        남은 하락폭 (≥ 0). 전손 사례(c = 1)는 1.0. e 가 [0,1) 밖이거나 c 가 [0,1] 밖이면 0.0.
     """
-    if not 0.0 <= entry_drawdown < 1.0 or not 0.0 <= case_drawdown < 1.0:
+    if not 0.0 <= entry_drawdown < 1.0 or not 0.0 <= case_drawdown <= 1.0:
         return 0.0
     return max(0.0, 1.0 - (1.0 - case_drawdown) / (1.0 - entry_drawdown))
 

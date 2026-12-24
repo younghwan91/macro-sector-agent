@@ -21,6 +21,7 @@ CPI(`CPIAUCSL`)는 `dd_real`(A 블록)과 `nominal` 종류 참조의 실질화�
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from collections.abc import Iterable, Mapping
@@ -370,6 +371,22 @@ def load_ref(
     return replace(base, kind=ref.kind)
 
 
+def _series_signature(ps: PhysicalSeries) -> str:
+    """시리즈 하나의 캐시 서명.
+
+    Args:
+        ps: 참조 시계열.
+
+    Returns:
+        `상태|출처:심볼|종류|값 해시`. 시리즈가 없으면 해시 자리가 `-`.
+    """
+    digest = "-"
+    if ps.series is not None:
+        hashed = pd.util.hash_pandas_object(ps.series, index=True).to_numpy()
+        digest = hashlib.sha256(hashed.tobytes()).hexdigest()[:12]
+    return f"{ps.status}|{ps.source}:{ps.symbol}|{ps.kind}|{digest}"
+
+
 @dataclass(frozen=True)
 class PhysicalBundle:
     """전 테마의 실물 참조와 CPI 묶음.
@@ -383,12 +400,17 @@ class PhysicalBundle:
     cpi: PhysicalSeries
 
     def status_signature(self) -> dict[str, str]:
-        """테마별 상태 + CPI — 지표 캐시의 유효성 열쇠 (`scan`·`backtest` 가 메타에 적는다).
+        """테마별 상태·출처·값 해시 + CPI — 지표 캐시의 유효성 열쇠 (`scan` 이 메타에 적는다).
+
+        상태만 적으면 수동 CSV·FRED 캐시의 값이나 `physical_ref` 선언이 바뀌어도 옛 지표를
+        그대로 읽는다.
 
         Returns:
-            테마 id → 상태 문자열, 그리고 `_cpi` → CPI 상태.
+            테마 id → `상태|출처:심볼|종류|값 해시`, 그리고 `_cpi` → CPI 의 같은 꼴.
         """
-        return {k: v.status for k, v in self.refs.items()} | {"_cpi": self.cpi.status}
+        return {k: _series_signature(v) for k, v in self.refs.items()} | {
+            "_cpi": _series_signature(self.cpi)
+        }
 
     def status_table(self, themes: ThemeSet) -> pd.DataFrame:
         """테마별 실물 참조 선언과 로드 상태 표.

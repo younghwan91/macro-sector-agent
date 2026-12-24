@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import duckdb
 import numpy as np
 import pandas as pd
 import pytest
@@ -185,3 +186,59 @@ def test_freshness_is_per_ticker() -> None:
     fresh = pit.latest_fresh_rows(q, "2025-01-15", stale_months=6)
     assert list(fresh.index) == ["NEW"]
     assert fresh.loc["NEW", "revenue"] == 2.0
+
+
+# ---------------------------------------------------------------- reporting_fx
+
+
+def _fx_frame() -> pd.DataFrame:
+    cd = pd.to_datetime(["2025-06-30", "2025-09-30", "2025-12-31"])
+    return pd.concat(
+        [
+            # KRW filer: no usable split in the middle quarter, so the earlier rate carries on
+            pd.DataFrame(
+                {
+                    "ticker": "KR",
+                    "calendardate": cd,
+                    "debt": [2.0, 2.0, 2.0],
+                    "debtc": [1000.0, np.nan, 1500.0],
+                    "debtnc": [1000.0, np.nan, 1500.0],
+                }
+            ),
+            pd.DataFrame(
+                {
+                    "ticker": "US",
+                    "calendardate": cd,
+                    "debt": 10.0,
+                    "debtc": 4.0,
+                    "debtnc": 6.0,
+                }
+            ),
+            pd.DataFrame(
+                {"ticker": "NODEBT", "calendardate": cd, "debt": 0.0, "debtc": 0.0, "debtnc": 0.0}
+            ),
+        ],
+        ignore_index=True,
+    )
+
+
+def test_reporting_fx_derives_carries_forward_and_never_looks_ahead() -> None:
+    q = _fx_frame()
+    got = pit.reporting_fx(q)
+    assert list(got["fx"]) == [1000.0, 1000.0, 1500.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    assert (
+        list(got["fx_basis"])
+        == ["derived", "carried", "derived"] + ["derived"] * 3 + ["assumed"] * 3
+    )
+    # a first quarter without a split must not borrow the later rate
+    late = q.loc[q["ticker"] == "KR"].iloc[1:].reset_index(drop=True)
+    assert list(pit.reporting_fx(late)["fx"]) == [1.0, 1500.0]
+
+
+def test_reporting_fx_sql_matches_pandas() -> None:
+    q = _fx_frame()
+    con = duckdb.connect()
+    con.register("q", q)
+    sql = f"select {pit.reporting_fx_sql()} as fx from q order by ticker, calendardate"
+    want = pit.reporting_fx(q).assign(t=q["ticker"], c=q["calendardate"]).sort_values(["t", "c"])
+    assert con.execute(sql).df()["fx"].tolist() == want["fx"].tolist()

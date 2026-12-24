@@ -513,7 +513,15 @@ def hard_filters(frame: pd.DataFrame) -> pd.DataFrame:
     flags = hard_filter_flags(frame)
     runway = _num(frame["cash_runway_q"])
     nd = _num(frame["net_debt_ebitda"])
-    nd_unit = (frame["nd_basis"] == "ebitda").map({True: "EBITDA", False: "시총(EBITDA≤0 대체)"})
+    nd_unit = frame["nd_basis"].map(
+        lambda b: (
+            "EBITDA"
+            if b == "ebitda"
+            else "시총(EBITDA 결측 대체)"
+            if b == "mcap_missing"
+            else "시총(EBITDA≤0 대체)"
+        )
+    )
 
     runway_low = _tagged(
         flags["E1"],

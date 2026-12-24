@@ -71,7 +71,7 @@ def test_judgment_table_shows_the_material_a_person_reads_first() -> None:
             rank=2,
             mcap=3e8,
             net_debt_ebitda=0.4,
-            nd_basis="mcap",
+            nd_basis="mcap_nonpos",
             cash_runway_q=float("inf"),
             from_52w_high=-0.51,
             rs_rating=31.0,

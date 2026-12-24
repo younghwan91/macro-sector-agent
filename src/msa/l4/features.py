@@ -137,6 +137,7 @@ FUND_FIELDS = (
     "cashneq",
     "debt",
     "debtc",
+    "debtnc",
     "equity",
     "sharesbas",
 )
@@ -537,6 +538,15 @@ def fundamental_features(
     f["intexp_ttm"] = latest["intexp_ttm"]
     f["debtc"] = latest["debtc"]
 
+    # 통화 — `cashneq`·`debt`·시총은 USD, 나머지 재무 열은 보고통화다 (`msa.data.pit` 규칙 4).
+    # 섞으면 원화·엔화 보고 기업의 런웨이가 천분의 일로 줄어 E1 이 멀쩡한 회사를 자르고
+    # (PKX 0.009분기 → 14분기), 순부채/EBITDA 는 거꾸로 작아져 E2 를 통과한다 (HMC 0.05× → 7.6×).
+    fxt = pit.reporting_fx(qt).join(qt["ticker"]).groupby("ticker", sort=False).tail(1)
+    fxt = fxt.set_index("ticker").reindex(f.index)
+    fx = fxt["fx"]
+    stats["n_fx_converted"] = int(((fx - 1.0).abs() > 0.01).sum())
+    stats["n_fx_assumed"] = int((fxt["fx_basis"] == "assumed").sum())
+
     # 런웨이 — TTM FCF / 4, 4분기 미만이면 있는 분기 평균
     fcf_ttm = latest["fcf_q_ttm"].copy()
     basis = pd.Series(4.0, index=f.index).where(fcf_ttm.notna(), np.nan)
@@ -549,7 +559,7 @@ def fundamental_features(
         basis.loc[fill] = n_q.reindex(f.index).loc[fill].where(lambda s: s > 0, np.nan)
     f["fcf_ttm"] = fcf_ttm
     f["runway_basis_q"] = basis
-    burn_q = (-fcf_ttm / 4).clip(lower=0)
+    burn_q = (-fcf_ttm / fx / 4).clip(lower=0)
     runway = pd.Series(np.inf, index=f.index)
     runway = runway.where(burn_q <= 0, f["cash"] / burn_q)
     runway = runway.where(f["cash"].notna() & fcf_ttm.notna(), np.nan)
@@ -572,13 +582,13 @@ def fundamental_features(
     # 나눌 수 없으면 NaN 이고, NaN 은 E6(판정 불가)로 세어 명단에 실린다 — 사라지지 않는다
     # (`CLAUDE.md` §2). `nd_basis` 는 그대로 `mcap_nonpos` 라 사유도 남는다.
     mcap_pos = f["mcap"].where(f["mcap"] > 0)
-    f["net_debt_ebitda"] = (nd / eb).where(eb_pos, nd / mcap_pos)
+    f["net_debt_ebitda"] = (nd / (eb / fx)).where(eb_pos, nd / mcap_pos)
     f["nd_basis"] = pd.Series(
         np.where(eb_pos, "ebitda", np.where(eb_missing, "mcap_missing", "mcap_nonpos")),
         index=f.index,
     )
     f.loc[f["net_debt_ebitda"].isna(), "nd_basis"] = "n/a"
-    f["maturity_wall_12m"] = latest["debtc"] / mcap_pos  # 같은 이유로 양수 시총만
+    f["maturity_wall_12m"] = latest["debtc"] / fx / mcap_pos  # 같은 이유로 양수 시총만
     ic = latest["ebit_ttm"] / latest["intexp_ttm"]
     f["interest_coverage"] = ic.where(latest["intexp_ttm"] > 0, np.nan)
 
@@ -802,7 +812,9 @@ def price_features(px: pd.DataFrame, asof: pd.Timestamp) -> pd.DataFrame:
                 and from_low >= 0.30
                 and from_high >= -0.25
             )
-            if n >= 221
+            # 52주 고점·저점 조건이 들어 있으므로 252봉이 필요하다. 221~251봉에서는 둘이 NaN 이라
+            # 비교가 조용히 False 가 돼 "모른다" 가 "아니다" 로 찍혔다.
+            if full
             else None
         )
         v50 = _nanmean(v[-50:]) if n >= 50 else np.nan

@@ -345,10 +345,12 @@ def _ss_sql(years: int) -> str:
     """
 
 
+# 행이 아니라 **종목**을 센다. 인수·파산으로 나간 회사는 같은 날 `acquisitionby`(또는
+# `bankruptcyliquidation` 등)와 `delisted` 두 행을 가져, 행을 세면 퇴출이 두 번 잡혔다.
 _ACTIONS_SQL = """
 select m.theme, last_day(a.date) as date,
-       count(case when a.action in ({exits}) then 1 end) as exits,
-       count(case when a.action in ({entries}) then 1 end) as entries
+       count(distinct case when a.action in ({exits}) then a.ticker end) as exits,
+       count(distinct case when a.action in ({entries}) then a.ticker end) as entries
 from actions a join members m using (ticker)
 where a.action in ({exits}, {entries})
 group by m.theme, last_day(a.date)
