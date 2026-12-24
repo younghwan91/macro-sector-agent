@@ -26,6 +26,7 @@ import json
 import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -129,6 +130,24 @@ def read_fred_cache(symbol: str) -> pd.Series | None:
     if not cache.exists():
         return None
     return _read_csv_series(cache)
+
+
+def fred_fetched_on(symbol: str) -> date | None:
+    """캐시를 받은 날 (`<SYMBOL>.meta.json` 의 `fetched_at`).
+
+    Args:
+        symbol: FRED 시리즈 ID.
+
+    Returns:
+        받은 날. 메타 파일이 없거나 읽을 수 없으면 None — 언제 것인지 모른다.
+    """
+    meta = fred_cache_path(symbol).with_suffix(".meta.json")
+    try:
+        return date.fromisoformat(
+            str(json.loads(meta.read_text(encoding="utf-8"))["fetched_at"])[:10]
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def write_fred_cache(symbol: str, series: pd.Series, meta: Mapping[str, Any] | None = None) -> Path:
@@ -245,7 +264,8 @@ def load_fred_series(symbol: str, *, allow_fetch: bool = True) -> PhysicalSeries
     cache = fred_cache_path(symbol)
     cached = read_fred_cache(symbol)
     if cached is not None:
-        return _ok(symbol, "fred", cached, f"cache {cache.name}")
+        got = fred_fetched_on(symbol)
+        return _ok(symbol, "fred", cached, f"cache {cache.name} (받은 날 {got or '모름'})")
     if not allow_fetch:
         return _missing(symbol, "fred", f"캐시 없음 {cache}")
     try:

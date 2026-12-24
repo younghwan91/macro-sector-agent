@@ -107,6 +107,10 @@ def load_axis1_monthly(cache_dir: Path) -> pd.DataFrame | None:
 
 ThemeSeries = Mapping[str, pd.Series]
 
+#: "그 날짜 이후 첫 거래일" 로 인정하는 최대 간격 (달력일). 미국 시장의 가장 긴 휴장은 2001-09
+#: 의 7일이다 — 그보다 멀면 휴장이 아니라 데이터가 끊긴 것이다.
+ENDPOINT_MAX_GAP_DAYS = 10
+
 
 def theme_series(index: pd.DataFrame) -> dict[str, pd.Series]:
     """테마별 `dropna()` 된 지수 시리즈 — `forward_return` 을 많이 부를 때 한 번만 만든다.
@@ -148,7 +152,8 @@ def forward_return(
         months: horizon (개월).
 
     Returns:
-        수익률. 테마가 없거나, 시작점·끝점이 없거나, 시작값이 0 이하이면 None.
+        수익률. 테마가 없거나, 시작점·끝점이 없거나 `ENDPOINT_MAX_GAP_DAYS` 보다 멀거나,
+        시작값이 0 이하이면 None.
     """
     if isinstance(index, pd.DataFrame):
         if theme not in index.columns:
@@ -164,6 +169,10 @@ def forward_return(
     t1 = pd.Timestamp(t0) + pd.DateOffset(months=months)
     end = s.loc[t1:]
     if end.empty:
+        return None
+    # 긴 휴장보다 먼 관측은 그 날짜의 값이 아니다 — 12개월 수익률 칸에 18개월 값이 들어간다
+    tol = pd.Timedelta(days=ENDPOINT_MAX_GAP_DAYS)
+    if start.index[0] - pd.Timestamp(t0) > tol or end.index[0] - t1 > tol:
         return None
     a, b = float(start.iloc[0]), float(end.iloc[0])
     return b / a - 1.0 if a > 0 else None
@@ -469,7 +478,8 @@ def summarize(
 def theme_index_from_returns(ret: pd.DataFrame) -> pd.DataFrame:
     """테스트·합성용: date × theme 일별 수익률 → 누적 지수.
 
-    결측 수익률은 0 으로 누적하되, 테마의 첫 관측 이전은 NaN 으로 둔다.
+    결측 수익률은 0 으로 누적하되, 테마의 첫 관측 이전과 마지막 관측 이후는 NaN 으로 둔다 —
+    끝난 테마의 지수를 평평하게 늘리면 대장에 있지도 않은 수익률이 영구히 적힌다.
 
     Args:
         ret: date × theme 일별 수익률.
@@ -477,7 +487,9 @@ def theme_index_from_returns(ret: pd.DataFrame) -> pd.DataFrame:
     Returns:
         누적 지수 프레임 (첫 관측일 값 = 1 + 그날 수익률).
     """
-    return (1.0 + ret.fillna(0.0)).cumprod().where(ret.notna().cummax())
+    seen = ret.notna()
+    alive = seen.cummax() & seen[::-1].cummax()[::-1]
+    return (1.0 + ret.fillna(0.0)).cumprod().where(alive)
 
 
 def as_dict(rows: list[Rejection]) -> list[dict[str, Any]]:

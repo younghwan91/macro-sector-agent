@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -576,9 +576,9 @@ def build_thesis(
         "inputs": {
             "scan_dir": inputs.scan_dir,
             # 두 날짜를 모두 남긴다 — 하나로 합치면 어느 쪽 기준인지 다시 알 수 없다
-            "data_asof": inputs.asof,
+            "data_asof": inputs.snapshot_date,
             "decision_date": generated_at,
-            "data_lag_days": _days_between(inputs.asof, generated_at),
+            "data_lag_days": _days_between(inputs.snapshot_date, generated_at),
             "scoreboard_rank": card.rank,
             "cycle_class": card.cycle_class,
             "members_summarized": len(inputs.members),
@@ -872,12 +872,12 @@ def _write_round_files(out_dir: Path, inputs: ResearchInputs, res: ResearchResul
             }
         },
     )
+    # 이 테마의 앞 행은 **판정과 무관하게** 뺀다 — 같은 날 다시 돌려 통과했는데 앞 실행의
+    # 기각 행이 남으면 대장이 기각하지 않은 테마를 기각으로 받는다.
+    rp = out_dir / "rejections-pending.yaml"
+    loaded = (yaml.safe_load(rp.read_text(encoding="utf-8")) or []) if rp.exists() else []
+    rows: list[dict[str, Any]] = [r for r in loaded if r.get("theme") != res.theme_id]
     if res.gate.status == "rejected":
-        rp = out_dir / "rejections-pending.yaml"
-        rows: list[dict[str, Any]] = []
-        if rp.exists():
-            loaded = yaml.safe_load(rp.read_text(encoding="utf-8")) or []
-            rows = [r for r in loaded if r.get("theme") != res.theme_id]
         rows.append(
             rejection_row(
                 theme_id=res.theme_id,
@@ -888,6 +888,7 @@ def _write_round_files(out_dir: Path, inputs: ResearchInputs, res: ResearchResul
                 scan_dir=inputs.scan_dir,
             )
         )
+    if rows != loaded:
         dump_yaml(rp, rows)
 
 
@@ -932,15 +933,16 @@ def run_research(
             f"판정일 {gen} 이 데이터 스냅샷일 {inputs.asof} 보다 앞선다 — "
             "존재하지 않는 데이터로 판정할 수 없다"
         )
-    lag = _days_between(inputs.asof, gen)
-    stale_note: list[str] = []
+    lag = _days_between(inputs.snapshot_date, gen)
     if lag is not None and lag > DATA_LAG_WARN_DAYS:
         # §2 — 오래된 가격으로 판단하고 있다는 사실이 보이지 않으면 나중에 원인을 못 찾는다.
-        stale_note.append(
+        # 리포트와 thesis 가 읽는 것은 `inputs.warnings` 다 — 거기 넣어야 사람이 본다.
+        note = (
             f"가격·재무 스냅샷이 판정일보다 {lag}일 뒤처져 있다 "
-            f"({inputs.asof} → {gen}, 경고 기준 {DATA_LAG_WARN_DAYS}일). "
+            f"({inputs.snapshot_date} → {gen}, 경고 기준 {DATA_LAG_WARN_DAYS}일). "
             "증거는 판정일 기준으로 검증되지만 스코어카드는 스냅샷 시점 값이다"
         )
+        inputs = replace(inputs, warnings=(note, *inputs.warnings))
     roles, evidence = run_roles(inputs, provider, ledger)
     thesis, gate, conf = build_thesis(inputs, roles, evidence, generated_at=gen)
     val = validate_thesis(
@@ -978,7 +980,7 @@ def run_research(
         ledger=ledger,
         report_md=report,
         roles=roles,
-        warnings=stale_note + list(inputs.warnings) + list(val.warnings),
+        warnings=list(inputs.warnings) + list(val.warnings),
     )
     if write:
         res.out_dir, res.thesis_path = write_outputs(theses_root, inputs, res)

@@ -33,6 +33,7 @@ import yaml
 
 from msa.config import REPO_ROOT, paths, rel
 from msa.dates import parse_date
+from msa.io import NoDuplicateKeys, atomic_write_text
 
 # ---------------------------------------------------------------- enum (스키마 파일과 같은 순서)
 
@@ -89,7 +90,13 @@ def load_spec(path: Path = SPEC_PATH) -> dict[str, Any]:
 
 THESIS_SUFFIX = ".thesis.yaml"
 
-_Loader: Any = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+_SafeLoader: Any = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+class _Loader(NoDuplicateKeys, _SafeLoader):  # type: ignore[misc]
+    """논지 로더 — 사람이 쓴 논지의 중복 키(`invalidations:` 두 번)를 거부한다."""
+
+
 _Dumper: Any = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
 
 
@@ -116,7 +123,7 @@ def read_thesis_yaml(path: Path | str) -> dict[str, Any]:
 
     Raises:
         ValueError: 최상위가 매핑이 아닐 때.
-        yaml.YAMLError: YAML 문법이 깨졌을 때.
+        yaml.YAMLError: YAML 문법이 깨졌거나 같은 키가 두 번 있을 때.
         OSError: 파일을 읽지 못했을 때.
     """
     p = Path(path)
@@ -221,11 +228,10 @@ def dump_thesis_yaml(path: Path | str, thesis: Mapping[str, Any]) -> Path:
     """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(
-        yaml.dump(dict(thesis), Dumper=_Dumper, allow_unicode=True, sort_keys=False, width=110),
-        encoding="utf-8",
+    # 원자적으로 — 쓰다 끊긴 논지는 잘린 채로도 YAML 로 읽혀 조건이 빠진 논지가 된다
+    return atomic_write_text(
+        p, yaml.dump(dict(thesis), Dumper=_Dumper, allow_unicode=True, sort_keys=False, width=110)
     )
-    return p
 
 
 # ---------------------------------------------------------------- 논지 머리 (명단 위에 붙는 것)

@@ -147,3 +147,15 @@ def test_summary_of_effective_does_not_double_count(tmp_path: Path) -> None:
         "refuted": 1,
         "unresolvable": 0,
     }
+
+
+@pytest.mark.parametrize("bad", ["verdict: Refuted", "evidence_id: seventeen"])
+def test_hand_edited_typo_is_refused_not_ignored(tmp_path: Path, bad: str) -> None:
+    """`Refuted` 는 어느 판정으로도 세어지지 않아 사람의 반박이 사라졌다."""
+    p = res.append(tmp_path, "t", _entry(verdict="refuted"))
+    key = bad.split(":")[0]
+    lines = p.read_text(encoding="utf-8").splitlines()
+    fixed = [f"{ln[:2]}{bad}" if ln[2:].startswith(f"{key}:") else ln for ln in lines]
+    p.write_text("\n".join(fixed), encoding="utf-8")
+    with pytest.raises(ValueError, match=key):
+        res.effective(tmp_path, "t")

@@ -554,24 +554,26 @@ _TICKER_COUNT_SQL = "select count(*) from prices where ticker = '{t}'"
 @data_app.command("fred-fetch")
 @cli_guard
 def data_fred_fetch(
-    force: bool = typer.Option(False, "--force", help="이미 캐시된 시리즈도 다시 받는다"),
+    force: bool = typer.Option(False, "--force", help="이번 달에 받은 시리즈도 다시 받는다"),
     verbose: bool = OPT_VERBOSE,
 ) -> None:
     """L1 이 쓰는 FRED 시리즈(CPIAUCSL + 테마 physical_ref 심볼)를 state/physical/fred/ 에 캐시.
+
+    이번 달에 이미 받은 시리즈는 건너뛴다 — 월간 통계라 한 달에 한 번이면 된다 (docs/18 §6).
 
     키(`FRED_API_KEY`)가 없으면 첫 시리즈에서 던진다. 실패한 시리즈는 이름을 전부 찍고 종료코드 1.
     (L2 드라이버 24종은 2026-08-23 L2 제거와 함께 받지 않는다 — docs/13 §9.)
     \f
 
     Args:
-        force: 참이면 이미 캐시된 시리즈도 다시 받는다.
+        force: 참이면 이번 달에 받은 시리즈도 다시 받는다.
         verbose: 참이면 DEBUG 로그를 켠다.
 
     Raises:
         typer.Exit: 실패한 시리즈가 하나라도 있으면 종료 코드 1.
     """
     from msa.data.fred import L1_SERIES, l1_series
-    from msa.l1.physical import fetch_fred_to_cache, read_fred_cache
+    from msa.l1.physical import fetch_fred_to_cache, fred_fetched_on, read_fred_cache
 
     _setup_logging(verbose)
     try:
@@ -582,8 +584,11 @@ def data_fred_fetch(
     ok: list[str] = []
     skipped: list[str] = []
     failed: list[str] = []
+    today = date.today()
     for sym in symbols:
-        if not force and read_fred_cache(sym) is not None:
+        got = fred_fetched_on(sym)
+        fresh = got is not None and (got.year, got.month) == (today.year, today.month)
+        if not force and fresh and read_fred_cache(sym) is not None:
             skipped.append(sym)
             continue
         try:
@@ -597,7 +602,7 @@ def data_fred_fetch(
                 break
     typer.echo("")
     typer.echo(
-        f"받음 {len(ok)} · 캐시 있어 건너뜀 {len(skipped)} · 실패 {len(failed)} "
+        f"받음 {len(ok)} · 이번 달 캐시 있어 건너뜀 {len(skipped)} · 실패 {len(failed)} "
         f"/ 대상 {len(symbols)}"
     )
     if failed:
@@ -1758,13 +1763,11 @@ def journal_new(
         JournalImmutable: 기존 파일을 덮어쓰려 할 때
             (`cli_guard` 가 종료 코드 1 로 바꾼다).
     """
-    import yaml
-
+    from msa.io import load_yaml_mapping
     from msa.ops.journal import journal_dir, record_from_dict, write_record
 
-    d = yaml.safe_load(Path(from_).read_text(encoding="utf-8"))
-    if not isinstance(d, dict):
-        raise typer.BadParameter("YAML 최상위가 dict 여야 한다")
+    # 중복 키도 거부한다 — 앞 값이 말없이 사라진 채 append-only 기록이 되면 되돌릴 수 없다
+    d = load_yaml_mapping(Path(from_), err=typer.BadParameter)
     jdir = Path(journal) if journal else journal_dir(REPO_ROOT)
     # IncompleteEntry · JournalImmutable 은 `cli_guard` 가 메시지 + 종료 코드 1 로 바꾼다
     w = write_record(record_from_dict(d), jdir, suffix=suffix)

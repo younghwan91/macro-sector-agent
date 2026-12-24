@@ -433,3 +433,38 @@ def test_issue43_store_window_widens_for_dsl_lookback(tmp_path: Path) -> None:
     )
     c = next(c for c in rep.positions[0].conditions if c.observable.startswith("CCJ 504일"))
     assert c.machine and c.status == "fired", c.detail
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        {"kind": "price_below", "ticker": "URA", "level": "$70"},
+        {"kind": "price_below", "ticker": "URA"},
+        {"kind": "drawdown_from_high", "ticker": "URA", "pct": 0.2, "lookback_days": "63d"},
+    ],
+)
+def test_malformed_price_condition_goes_to_a_human_not_a_crash(check: dict[str, Any]) -> None:
+    thesis = make_thesis()
+    thesis["invalidations"] = [{"observable": "오타", "action": "exit", "check": check}]
+    pc = check_position(_pos(), thesis, {}, _prices([50.0] * 60, [30.0] * 60), ASOF)
+    (bad,) = [c for c in pc.conditions if c.observable == "오타"]
+    assert bad.status == "manual" and "읽을 수 없다" in bad.detail
+
+
+def test_run_check_survives_a_corrupt_snapshot(tmp_path: Path) -> None:
+    pos = _pos()
+    snap = tmp_path / str(pos.thesis_snapshot)
+    snap.parent.mkdir(parents=True, exist_ok=True)
+    snap.write_text("a: [1\n", encoding="utf-8")
+    ppath = tmp_path / "positions.yaml"
+    save_positions(ppath, PositionsFile(ASOF, [pos]))
+    rep = run_check(
+        asof=ASOF,
+        mode="weekly",
+        prices=_prices([50.0] * 60, [30.0] * 60),
+        positions_path=ppath,
+        journal_dir=tmp_path / "journal",
+        repo_root=tmp_path,
+        out_root=None,
+    )
+    assert rep.positions == [] and any("읽지 못했다" in p for p in rep.problems)

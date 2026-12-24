@@ -102,3 +102,16 @@ def test_summarize_writes_three_questions_and_respects_immutability(tmp_path: Pa
 def test_question_c_without_scans_dir_says_so(tmp_path: Path) -> None:
     lines = question_c(tmp_path / "none", _index(), date(2028, 1, 1))
     assert any("없음" in ln for ln in lines)
+
+
+def test_index_ends_with_the_theme_and_far_endpoints_are_unknown() -> None:
+    """끝난 테마를 0% 로 늘리거나 먼 관측을 끝점으로 쓰면 틀린 수익률이 영구히 적힌다."""
+    idx = pd.bdate_range("2025-01-01", "2027-06-30")
+    ret = pd.DataFrame({"dead": 0.01, "live": 0.0}, index=idx)
+    ret.loc[idx > "2025-01-15", "dead"] = np.nan
+    index = theme_index_from_returns(ret)
+    assert index["dead"].last_valid_index() == pd.Timestamp("2025-01-15")
+    assert forward_return(index, "dead", date(2025, 1, 6), 12) is None
+    assert forward_return(index, "live", date(2025, 1, 6), 12) == pytest.approx(0.0)
+    gapped = index.loc[(index.index < "2025-12-01") | (index.index > "2026-06-01")]
+    assert forward_return(gapped, "live", date(2025, 1, 6), 12) is None

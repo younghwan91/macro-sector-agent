@@ -46,8 +46,10 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import pandas as pd
+import yaml
 
 from msa.doctor import STORE_LAG_WARN_DAYS
+from msa.errors import RefusedInput
 from msa.fmt import pct
 from msa.io import dump_yaml, to_plain, write_snapshot
 from msa.l5.ladders import tier2_rules
@@ -361,7 +363,11 @@ def _judge(
     check = item.get("check")
     if not isinstance(check, dict) or check.get("kind", "manual") == "manual":
         return "manual", False, "기계 판정 불가 — 사람이 본다"
-    ok, detail = _eval_check(check, prices, asof)
+    try:
+        ok, detail = _eval_check(check, prices, asof)
+    except (KeyError, TypeError, ValueError) as e:
+        # 조건 하나의 오타(`level: "$70"`)가 다른 포지션의 알림까지 지우면 안 된다
+        return "manual", False, f"가격 조건을 읽을 수 없다 ({type(e).__name__}: {e}) — 사람이 본다"
     if ok is None:
         return "manual", False, detail
     status = fired_word if ok else "pending"
@@ -1096,7 +1102,13 @@ def run_check(
                 "이 포지션은 점검하지 않았다"
             )
             continue
-        todo.append((pos, load_snapshot(snap)))
+        try:
+            todo.append((pos, load_snapshot(snap)))
+        except (RefusedInput, yaml.YAMLError, OSError) as e:
+            problems.append(
+                f"{pos.ticker}: thesis 스냅샷을 읽지 못했다 {pos.thesis_snapshot} "
+                f"({type(e).__name__}) — 이 포지션은 점검하지 않았다"
+            )
     # 2) 가격 창을 포지션에 맞춘다 (소스가 지원하면) — 진입일·러너 이동평균·DSL 최대 이력.
     #    고정 400일 창이 오래된 포지션의 고점과 긴 `drawdown_from_high` 를 잘랐다 (#43)
     ensure = getattr(prices, "ensure_lookback", None)

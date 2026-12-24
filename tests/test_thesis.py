@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from msa.thesis import all_theses, dump_thesis_yaml, find_thesis, thesis_head
 
 
@@ -52,3 +54,15 @@ def test_all_theses_skips_non_date_round_directories(tmp_path: Path) -> None:
     themes = {h.theme for h in all_theses("2026-08-30", root)}
     assert "only_in_rerun_dir" not in themes
     assert "normal" in themes
+
+
+def test_duplicate_key_in_a_hand_written_thesis_is_refused(tmp_path: Path) -> None:
+    """두 번째 `invalidations:` 가 첫 번째를 말없이 지우면 스탑의 근거가 사라진다."""
+    import yaml
+
+    from msa.thesis import read_thesis_yaml
+
+    p = tmp_path / "t.yaml"
+    p.write_text("invalidations: [a]\ninvalidations: [b]\n", encoding="utf-8")
+    with pytest.raises(yaml.YAMLError, match="invalidations"):
+        read_thesis_yaml(p)

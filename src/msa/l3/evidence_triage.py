@@ -503,9 +503,35 @@ def run_triage(
         log.info("트리아지 폴백: %s", e)
         return deterministic_order(checks, axis_refs), f"{type(e).__name__}: {e}"
 
-    if not items:
-        return deterministic_order(checks, axis_refs), "에이전트가 빈 목록을 냈다"
-    return items, ""
+    return _complete(items, checks, axis_refs)
+
+
+def _complete(
+    items: Sequence[Triage],
+    checks: Sequence[EvidenceCheck],
+    axis_refs: Mapping[str, tuple[int, ...]],
+) -> tuple[tuple[Triage, ...], str]:
+    """에이전트가 낸 목록을 입력과 맞춘다 — 없던 번호는 버리고, 빠뜨린 근거는 채운다.
+
+    Args:
+        items: 에이전트의 분류.
+        checks: 실사 결과.
+        axis_refs: 축 이름 → 그 축이 인용한 증거 번호.
+
+    Returns:
+        `(항목, 사유)`. 빠진 근거가 있으면 기계 순서로 채우고 몇 건인지 사유에 적는다.
+    """
+    machine = deterministic_order(checks, axis_refs)
+    known = {t.evidence_id for t in machine}
+    kept = tuple(t for t in items if t.evidence_id in known)
+    if not kept:
+        return machine, "에이전트가 빈 목록을 냈다"
+    seen = {t.evidence_id for t in kept}
+    missed = tuple(t for t in machine if t.evidence_id not in seen)
+    if not missed:
+        return kept, ""
+    ids = " ".join(f"[{t.evidence_id}]" for t in missed)
+    return (*kept, *missed), f"에이전트가 {len(missed)}건을 빠뜨려 기계 순서로 채웠다: {ids}"
 
 
 def _run_triage_api(
@@ -553,6 +579,4 @@ def _run_triage_api(
         log.info("트리아지 폴백: %s", e)
         return deterministic_order(checks, axis_refs), f"{type(e).__name__}: {e}"
 
-    if not items:
-        return deterministic_order(checks, axis_refs), "에이전트가 빈 목록을 냈다"
-    return items, ""
+    return _complete(items, checks, axis_refs)

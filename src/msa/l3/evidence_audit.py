@@ -195,7 +195,8 @@ def numbers_in(text: str, *, limit: int = MAX_NUMBERS) -> tuple[tuple[str, ...],
     for m in _NUM.finditer(_DATE_LIKE.sub(" ", text or "")):
         raw = m.group(0).rstrip(".,")
         bare = raw.replace(",", "")
-        if _YEAR.match(bare) or len(bare.replace(".", "")) < 2:
+        # 쉼표가 있으면 연도가 아니라 수량이다 (`2,000톤`)
+        if (_YEAR.match(bare) and "," not in raw) or len(bare.replace(".", "")) < 2:
             continue
         if raw not in seen:
             seen.append(raw)
@@ -470,10 +471,23 @@ def _found(loose: str, w: str, unit: str) -> bool:
     Returns:
         후보 중 하나라도 본문에 있으면 `True`.
     """
-    cands = [_norm(w), _plain(w), *_alternates(w, unit)]
+    # 자리수를 옮겨 **한 자리가 된 후보**(`400만` → `4`)는 맨 숫자로 찾지 않는다 — 한 자리 수는
+    # 어느 문서에나 있다. `4 million` 은 `_expanded_units` 가 이미 `4000000` 으로 펴 두었고,
+    # 낱말은 배수가 붙은 꼴(`four million`)만 본다.
+    shifted = _alternates(w, unit)
+    cands = [_norm(w), _plain(w), *(c for c in shifted if len(c.replace(".", "")) > 1)]
     if any(_has_number(loose, c) for c in cands):
         return True
-    return any(_has_word(loose, word) for c in cands for word in _word_forms(c))
+    if any(_has_word(loose, word) for c in cands for word in _word_forms(c)):
+        return True
+    full = shifted[0] if shifted else ""
+    return any(
+        full == _fmt_num(int(c) * mult) and _has_word(loose, f"{word} {name}")
+        for c in shifted
+        if len(c) == 1
+        for word in _word_forms(c)
+        for name, mult in (("thousand", 1e3), ("million", 1e6), ("billion", 1e9))
+    )
 
 
 def strip_html(raw: str) -> str:
@@ -553,7 +567,9 @@ def check_one(item: Mapping[str, Any], fetch: Callable[[str], str | None]) -> Ev
     eid = int(item.get("id", -1))
     url = str(item.get("source_url", ""))
     claim = str(item.get("claim", ""))
-    wanted, cut = numbers_in(claim)
+    # **전부 검사한다.** `MAX_NUMBERS` 는 표시 상한인데 여기서 자르면 검사하지 않은 숫자가
+    # 있는 근거가 `verified` 로 나간다 (`CLAUDE.md` §2).
+    wanted, cut = numbers_in(claim, limit=len(claim))
 
     early = _early_verdict(eid, url, wanted, cut)
     if early is not None:

@@ -150,12 +150,13 @@ def test_provider_path_uses_the_shared_request_contract() -> None:
                         "look_for": "x",
                     },
                     {"evidence_id": 1, "verdict": "minor", "why": "반올림", "look_for": "y"},
+                    {"evidence_id": 8, "verdict": "minor", "why": "반올림", "look_for": "z"},
                 ]
             }
         }
     )
     items, why = run_triage("t", _checks(), _evidence(), AXES, provider=prov)
-    assert why == "" and [t.evidence_id for t in items] == [17, 1]
+    assert why == "" and [t.evidence_id for t in items] == [17, 1, 8]
     assert not any(t.fallback for t in items)
     (req,) = prov.requests
     assert req.role == "triage" and req.allow_search is False and req.json_schema is not None
@@ -261,3 +262,17 @@ def test_urls_sit_next_to_their_item_not_at_the_end() -> None:
     i_rest = next(i for i, x in enumerate(lines) if "나머지" in x)
     assert i_item < i_url < i_rest, "URL 이 항목 바로 아래, '나머지' 앞에 와야 한다"
     assert not any("kff.org" in x for x in lines), "곁가지의 URL 은 찍지 않는다"
+
+
+def test_items_the_agent_omits_are_filled_and_unknown_ids_dropped() -> None:
+    """빠뜨린 근거가 사라지면 "먼저 열 것 없음" 이 거짓이 된다. 없던 번호도 받지 않는다."""
+    from msa.l3.providers import MockProvider
+
+    item = {"verdict": "minor", "why": "반올림", "look_for": "y"}
+    prov = MockProvider(
+        responses={"triage": {"items": [{"evidence_id": 1, **item}, {"evidence_id": 555, **item}]}}
+    )
+    items, why = run_triage("t", _checks(), _evidence(), AXES, provider=prov)
+    assert [t.evidence_id for t in items] == [1, 17, 8]
+    assert "2건" in why and "[17]" in why and "[8]" in why
+    assert [t.fallback for t in items] == [False, True, True]
