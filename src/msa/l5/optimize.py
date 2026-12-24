@@ -424,8 +424,19 @@ def solve(p: Problem, *, relax: bool = True) -> Solution:
         첫 번째로 풀린 해.
 
     Raises:
-        OptimizeError: 솔버가 없거나, 완화를 다 써도 infeasible 일 때.
+        OptimizeError: 솔버가 없거나, 종목 하한이 C4 상한보다 크거나, 완화를 다 써도
+            infeasible 일 때.
     """
+    if c4_active(p.capital_usd) and p.capital_usd:
+        for tk, adv, lo in zip(p.tickers, p.adv20_usd, p.min_weight, strict=True):
+            if adv is None or adv < 0:
+                continue
+            cap = LIQ_FRACTION_OF_ADV * adv / p.capital_usd
+            if lo > cap:  # C4 는 완화하지 않는다 — 풀어 보기 전에 어느 종목인지 말한다
+                raise OptimizeError(
+                    f"{tk}: 하한 min_weight {lo:.2%} 가 유동성 상한(C4) {cap:.2%} 보다 크다 "
+                    f"(ADV20 ${adv:,.0f}) — picks.csv 의 하한을 고쳐라"
+                )
     solver = _pick_solver()
     attempts: list[tuple[int, bool, float, tuple[str, ...]]] = [(0, True, p.mdd_budget, ())]
     if relax:

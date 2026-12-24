@@ -744,6 +744,10 @@ def _ingest_files(
             report.rows.append(Ingested(theme, "unreadable", "unknown_status", f"읽기 실패: {e}"))
             continue
         status = gate_status(thesis)
+        if thesis.get("synthetic"):
+            detail = "mock 제공자의 합성 논지라 적재하지 않았다"
+            report.rows.append(Ingested(theme, str(status), "unknown_status", detail))
+            continue
         sd = resolve_scan_dir(thesis, scan_dir)
         if sd not in sb_cache:
             sb_cache[sd] = load_scoreboard(sd)

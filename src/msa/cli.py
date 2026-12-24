@@ -1201,7 +1201,7 @@ def research(
         )
     try:
         res = run_research(
-            inputs, prov, theses_root=paths().theses, write=not (no_write or dry_run)
+            inputs, prov, theses_root=paths().theses, write=not (no_write or kind == "mock")
         )
     except ThesisRejected as e:
         typer.echo("thesis 스키마 검증 실패 — 저장하지 않는다 (CLAUDE.md §3·§5):", err=True)
@@ -1214,8 +1214,8 @@ def research(
     typer.echo(res.report_md)
     if res.thesis_path:
         typer.echo(f"\n저장: {res.thesis_path}")
-    elif dry_run:
-        typer.echo("\ndry-run — 합성 판정이라 state/theses/ 에 쓰지 않았다")
+    elif kind == "mock":
+        typer.echo("\nmock — 합성 판정이라 state/theses/ 에 쓰지 않았다")
 
 
 @app.command()

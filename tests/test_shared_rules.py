@@ -134,6 +134,13 @@ def test_member_ratios_need_four_quarters_in_a_row(monkeypatch: pytest.MonkeyPat
     )
 
 
+def test_member_amounts_are_converted_to_dollars(monkeypatch: pytest.MonkeyPatch) -> None:
+    """차입금 합 200 이 달러로 20 이면 보고 통화 10 이 1달러다. 시총은 달러라 섞으면 10배 틀린다."""
+    m = _member(monkeypatch, FULL, debt=20.0)
+    assert m.revenue_ttm == pytest.approx(400 / 10)
+    assert m.debt_current_to_mcap == pytest.approx(50 / 10 / 1000)
+
+
 def test_missing_debt_is_not_net_cash(monkeypatch: pytest.MonkeyPatch) -> None:
     m = _member(monkeypatch, FULL, debt=None, debtc=None, debtnc=None)
     assert m.net_debt_to_ebitda is None and m.debt_current_to_mcap is None

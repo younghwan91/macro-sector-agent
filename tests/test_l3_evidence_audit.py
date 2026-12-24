@@ -380,3 +380,17 @@ def test_document_past_the_size_limit_is_unread_not_missing_numbers(
     assert ea.http_fetch("https://example.com/a") == body
     monkeypatch.setattr(ea, "MAX_BYTES", 1000)
     assert ea.http_fetch("https://example.com/a") is None
+
+
+def test_one_digit_billions_match_the_way_filings_write_them() -> None:
+    """`30억` 은 본문에 `$3B` 로 적힌다 — 한 자리 후보를 버린 뒤 이런 근거가 전부 partial 이었다."""
+    for claim, doc in [
+        ("30억 달러", "a $3B program"),
+        ("20억 달러", "about $2 Bn in debt"),
+        ("30억 달러", "a $3-billion facility"),
+        ("60억 달러", "a six-billion-dollar order"),
+        ("20조 달러", "a $20T market"),
+    ]:
+        assert check_one(_ev(1, claim), lambda _u, d=doc: d).status == VERIFIED, doc
+    # 통화 기호가 없는 `3B` 는 항목 번호일 수 있다
+    assert check_one(_ev(1, "30억 달러"), lambda _u: "see Item 3B below").status == PARTIAL

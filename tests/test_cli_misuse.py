@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import duckdb
@@ -13,6 +16,7 @@ import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
+from _l3_synth import write_scan_dir
 from _synth_ops import ASOF
 from _synth_ops import make_position as _pos
 from conftest import make_thesis
@@ -20,14 +24,20 @@ from msa import demo
 from msa.cli import app
 from msa.config import REPO_ROOT
 from msa.errors import RefusedInput
-from msa.io import dump_yaml
+from msa.io import dump_yaml, load_yaml
+from msa.l1 import scan
+from msa.l1.blocks import Indicators
 from msa.l1.cache import FingerprintCache
+from msa.l3.contracts import assemble_inputs
+from msa.l3.pipeline import run_research
+from msa.l3.providers import MockProvider
+from msa.ops import check as check_mod
 from msa.ops import ingest
 from msa.ops.check import DictPriceSource, run_check
-from msa.ops.readme_block import BEGIN, END, OlderBlock, update_readme
+from msa.ops.readme_block import BEGIN, END, OlderBlock, render_block, update_readme
 from msa.ops.state_files import PositionsFile, load_watchlist, save_positions
 from msa.pipeline import daily
-from msa.pipeline.run import RunError, _asof_str
+from msa.pipeline.run import RunError, RunReport, _asof_str
 from msa.thesis import dump_thesis_yaml, is_trusted, thesis_filename
 
 runner = CliRunner()
@@ -67,6 +77,12 @@ def test_an_older_run_does_not_replace_the_published_conclusion(tmp_path: Path) 
     with pytest.raises(OlderBlock):
         update_readme(doc, block.format(BEGIN, "2026-06-29", END))
     assert update_readme(doc, block.format(BEGIN, "2026-09-11", END))
+    # 일간 실행은 그 거부를 단계로 적고, 제목에는 실행의 기준일이 들어간다
+    digest = {"asof": "2026-06-29", "themes": []}
+    assert "## 오늘의 결론 · 2026-06-29" in render_block(digest)
+    rep = RunReport(cadence="daily", asof="2026-06-29", started_at="", write=True, state_root="")
+    daily._update_readme(rep, digest, readme=doc)
+    assert [(x.name, x.status) for x in rep.steps] == [("readme", "skipped")]
 
 
 def _run_check(root: Path, mode: str) -> Any:
@@ -106,12 +122,15 @@ def test_overlapping_ingests_keep_both_watchlist_rows(
     held: list[bool] = []
     real_lock, real_save = ingest.dir_lock, ingest.save_watchlist
 
-    def spy_lock(*a: Any, **k: Any) -> Any:
-        held.append(True)
-        return real_lock(*a, **k)
+    @contextmanager
+    def spy_lock(*a: Any, **k: Any) -> Iterator[None]:
+        with real_lock(*a, **k):
+            held.append(True)
+            yield
+            held.clear()
 
     def spy_save(*a: Any, **k: Any) -> None:
-        assert held
+        assert held, "저장할 때 잠금이 풀려 있다"
         real_save(*a, **k)
 
     monkeypatch.setattr(ingest, "dir_lock", spy_lock)
@@ -129,7 +148,82 @@ def test_overlapping_ingests_keep_both_watchlist_rows(
     assert row.theme == "uranium" and row.scan == ingest.NO_SCAN
 
 
+def test_an_untouched_draft_follows_the_new_judgement(tmp_path: Path) -> None:
+    """고치지 않은 초안을 두면 리포트와 다른 상태가 저널로 확정된다."""
+    path = tmp_path / "journal-draft-x-daily.yaml"
+    assert check_mod._write_draft(path, {"after": "pending"}) is None
+    assert check_mod._write_draft(path, {"after": "fired"}) is None
+    assert "fired" in path.read_text(encoding="utf-8")
+    edited = path.read_text(encoding="utf-8") + "notes: 사람\n"
+    path.write_text(edited, encoding="utf-8")
+    assert check_mod._write_draft(path, {"after": "fired"}) is None  # 판정이 그대로다
+    assert "덮지 않았다" in str(check_mod._write_draft(path, {"after": "met"}))
+    assert path.read_text(encoding="utf-8") == edited
+
+
+def test_mock_research_never_reaches_the_real_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_scan_dir(tmp_path, "2026-08-14", ("uranium",))
+    monkeypatch.setenv("MSA_STATE", str(tmp_path))
+    r = runner.invoke(app, ["research", "uranium", "--provider", "mock", "--no-store"])
+    assert r.exit_code == 0, r.output
+    assert not (tmp_path / "theses").exists()
+    # 예전 실행이 남긴 합성 논지도 적재하지 않는다
+    inp = assemble_inputs("uranium", state_dir=tmp_path, with_store=False)
+    res = run_research(inp, MockProvider(), theses_root=tmp_path / "old", write=True)
+    assert res.thesis["synthetic"] is True and res.thesis_path is not None
+    rep = ingest.ingest_round(
+        res.thesis_path.parent,
+        asof=ASOF,
+        scan_dir=None,
+        journal_dir=tmp_path / "journal",
+        rejections_path=tmp_path / "rejections.yaml",
+        watchlist_path=tmp_path / "watchlist.yaml",
+    )
+    assert [x.action for x in rep.rows] == ["unknown_status"] and "합성" in rep.rows[0].detail
+    assert not list(res.thesis_path.parent.glob("journal-draft-*"))
+
+
 # ---------------------------------------------------------------- 끊긴 실행
+
+
+def test_an_interrupted_demo_can_be_run_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    frames = demo._frames()
+    with monkeypatch.context() as m, pytest.raises(AttributeError):
+        m.setattr(demo, "_frames", lambda: (frames[0], frames[1], None, frames[3]))
+        demo.build_store(tmp_path)
+    demo.build_store(tmp_path)
+
+
+def test_indicator_cache_is_swapped_in_and_knows_the_store_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`store_end` 가 없으면 과거 기준일에 끝나지 않은 달의 값을 내준다."""
+    fc = FingerprintCache.at("abc", tmp_path)
+    written: list[Path] = []
+    real = FingerprintCache.write_frame
+
+    def spy(path: Path, frame: pd.DataFrame) -> None:
+        written.append(path)
+        real(path, frame)
+
+    monkeypatch.setattr(FingerprintCache, "write_frame", staticmethod(spy))
+    made = Indicators(monthly=pd.DataFrame({"x": [1.0]}), meta={"vcp_computed": False})
+    monkeypatch.setattr(scan, "compute_indicators", lambda *_, **__: made)
+    ind = scan.load_or_build_indicators(
+        SimpleNamespace(built_from={"store_end": "2026-09-10"}),  # type: ignore[arg-type]
+        None,  # type: ignore[arg-type]
+        SimpleNamespace(status_signature=lambda: "s"),  # type: ignore[arg-type]
+        None,  # type: ignore[arg-type]
+        fc,
+        force=False,
+        compute_vcp=False,
+    )
+    assert written == [fc.indicators]
+    assert ind.meta["store_end"] == fc.read_meta(fc.indicators_meta)["store_end"] == "2026-09-10"
 
 
 def test_an_interrupted_cache_write_keeps_the_old_file(
@@ -176,29 +270,32 @@ def test_unpadded_dates_are_normalised() -> None:
         _asof_str("2026-13-01")
 
 
+DATE = "날짜 형식이 아니다"
+
+
 @pytest.mark.parametrize(
-    "args",
+    ("args", "says"),
     [
-        ["scan", "--asof", "bad"],
-        ["picks", "uranium", "--asof", "bad"],
-        ["balance", "uranium", "--asof", "bad"],
-        ["balance", "no_such_theme", "--dry-run"],
-        ["regime", "--asof", "bad", "--dry-run"],
-        ["regime", "--provider", "nope"],
-        ["check", "--asof", "bad"],
-        ["check", "--positions", "no/such/file.yaml"],
-        ["research", "uranium", "--decision-date", "bad", "--dry-run"],
-        ["portfolio", "--inputs", ".", "--cluster-cap", "foo"],
-        ["portfolio", "--inputs", ".", "--cluster-cap", "foo=x"],
-        ["ops", "why", "NOPE"],
-        ["ops", "due", "monthly", "--asof", "bad"],
-        ["journal", "diff", "uranium", "--journal", "no/such/dir"],
-        ["journal", "verify", "--repo", "no/such/dir"],
+        (["scan", "--asof", "bad"], DATE),
+        (["picks", "uranium", "--asof", "bad"], DATE),
+        (["balance", "uranium", "--asof", "bad"], DATE),
+        (["balance", "no_such_theme", "--dry-run"], "no_such_theme"),
+        (["regime", "--asof", "bad", "--dry-run"], DATE),
+        (["regime", "--provider", "nope"], "알 수 없는 provider"),
+        (["check", "--asof", "bad"], DATE),
+        (["check", "--positions", "no/such/file.yaml"], "파일이 없다"),
+        (["research", "uranium", "--decision-date", "bad", "--dry-run"], DATE),
+        (["portfolio", "--inputs", ".", "--cluster-cap", "foo"], "name=cap"),
+        (["portfolio", "--inputs", ".", "--cluster-cap", "foo=x"], "숫자가 아니다"),
+        (["ops", "why", "NOPE"], "등록된 상수가 아니다"),
+        (["ops", "due", "monthly", "--asof", "bad"], "bad"),
+        (["stock-notes", "--asof", "bad"], DATE),
+        (["journal", "diff", "uranium", "--journal", "no/such/dir"], "디렉터리가 없다"),
+        (["journal", "verify", "--repo", "no/such/dir"], "디렉터리가 없다"),
     ],
-    ids=" ".join,
 )
 def test_bad_values_are_refused_with_a_message(
-    args: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    args: list[str], says: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("MSA_STATE", str(tmp_path))
     shutil.copy(REPO_ROOT / "state" / "themes.yaml", tmp_path / "themes.yaml")
@@ -207,7 +304,8 @@ def test_bad_values_are_refused_with_a_message(
     assert isinstance(r.exception, SystemExit), r.exception  # 트레이스백이 아니다
     # `ops due` 의 1 은 "실행일이 아니다" 라는 뜻이라 잘못된 날짜는 2 다
     assert r.exit_code == (2 if args[:2] == ["ops", "due"] else 1)
-    assert r.output.strip()
+    # 문구까지 본다 — 스토어가 없어서 난 1 을 값 검사로 착각하지 않게
+    assert says in r.output, r.output
     assert sorted(tmp_path.rglob("*.yaml")) == before
 
 
@@ -217,3 +315,9 @@ def test_unknown_theme_message_has_no_stray_quotes() -> None:
     with pytest.raises(RefusedInput) as e:
         load_themes().get("nope")
     assert str(e.value) == "모르는 테마 id: 'nope'"
+
+
+def test_yaml_merge_keys_still_load(tmp_path: Path) -> None:
+    f = tmp_path / "x.yaml"
+    f.write_text("a: &a {x: 1, y: 2}\nb:\n  <<: *a\n  x: 3\n", encoding="utf-8")
+    assert load_yaml(f)["b"] == {"x": 3, "y": 2}
