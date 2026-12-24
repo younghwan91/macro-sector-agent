@@ -41,5 +41,7 @@ def test_reference_options_exist() -> None:
         for p in c.params
         for o in (*p.opts, *p.secondary_opts)
     }
-    written = set(re.findall(r"(?<![\w-])--[a-z][a-z-]*[a-z]", REFERENCE.read_text("utf-8")))
+    written = set(
+        re.findall(r"(?<![\w-])--[a-z][a-z-]*[a-z]", REFERENCE.read_text(encoding="utf-8"))
+    )
     assert written <= real | {"--help"}
