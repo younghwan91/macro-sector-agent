@@ -300,4 +300,4 @@ make test-all    # data·net 포함 — 실제 DuckDB 스토어·FRED 키 필요
 
 **사전 등록된 설계 질문** `docs/12`~`docs/27`, **결정 저널** `journal/`(append-only — 무엇을 언제 왜 정했는지).
 
-**가져온 코드** — `portfolio-research`(Sharadar 어댑터·DuckDB PIT 스토어) · `momentum`(Minervini Stage·VCP·RS Rating) · `fin-checkup`(재무 레드플래그·텔레그램)을 `src/msa/vendor` 에 복사(vendoring)했다. 릴리스 주기가 다른 저장소를 git 의존으로 묶지 않기 위해서다.
+**가져온 코드** — `portfolio-research`(TAA 신호·과적합 검정) · `momentum`(Minervini Stage·VCP·RS Rating) · `fin-checkup`(재무 레드플래그·텔레그램)을 `src/msa/vendor` 에 복사(vendoring)했다. 릴리스 주기가 다른 저장소를 git 의존으로 묶지 않기 위해서다.

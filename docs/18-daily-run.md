@@ -162,13 +162,13 @@ uv run msa research <theme> --provider fixture --fixtures state/fixtures
 
 ## 4. 여러 테마를 동시에
 
-테마별로 프로세스를 따로 띄우면 병렬이 된다. 한 개 돌리는 시간이면 여러 개가 끝난다.
+**한 번에 하나씩 돌린다.** 2026-08-29 에 두 배치를 동시에 돌리자 4건이 전부 속도 제한으로 죽었고
+(종료코드 3) 순차로 돌리니 통과했다 (`CLAUDE.md`).
 
 ```bash
 for t in retail_department health_it home_improvement; do
-  uv run msa research $t --record state/fixtures > /tmp/msa_$t.log 2>&1 &
+  uv run msa research $t --record state/fixtures > /tmp/msa_$t.log 2>&1
 done
-wait
 grep -H "편입 가능\|cycle_confidence" /tmp/msa_*.log
 ```
 
@@ -177,8 +177,6 @@ grep -H "편입 가능\|cycle_confidence" /tmp/msa_*.log
 지운다. `io.dir_lock()`(`fcntl.flock`)이 라운드 디렉터리를 잠근다.
 `contested.json` 은 라운드 집계라 마지막에 쓴 프로세스의 관점이 남는다 — 찢어지지는 않지만
 최신이 아닐 수 있다.
-
-**처음에는 2~3개로 시작한다.** 구독 한도에 걸리면 그 테마만 실패하고 나머지는 산다.
 
 **병렬로 돌려도 줄지 않는 시간이 있다.** 한 테마 안에서 `supply`·`catalyst`·`bear` 는 동시에
 돌지만 `referee` 는 셋이 끝나야 시작한다. 2026-08-25 실측(6테마 동시, opus 배치):
@@ -221,14 +219,17 @@ grep -H "편입 가능\|cycle_confidence" /tmp/msa_*.log
 
 데이터는 네 갈래로 들어온다.
 
+> **2026-09-14 에 Sharadar 구독을 해지했다.** 이 기계의 스토어는 2026-09-10 에서 멈춰 있고 ①·②를
+> 받던 DAG 도 꺼졌다. 아래 ①·②의 절차는 **유효한 Sharadar 구독이 있을 때만** 쓸 수 있다.
+
 | | 무엇 | 어떻게 | 주기 | 없으면 |
 |---|---|---|---|---|
-| **①** | 주가·재무·상장정보 → `~/data/us_micro.duckdb` | `opt-factor ingest` (**`portfolio-research` 저장소** — 옛 이름 `opt_portfolio`) | **매일** | 스캔이 묵은 가격으로 순위를 낸다 |
-| **②** | ETF 가격 (`funds.csv.zip`) | Airflow DAG 가 **매일** 받는다 (287MB) | 자동 | ETF 프록시 검증만 흐려진다 |
+| **①** | 주가·재무·상장정보 → `~/data/us_micro.duckdb` | `opt-factor ingest` (**`portfolio-research` 저장소** — 옛 이름 `opt_portfolio`) | 구독 중 매일 | 스캔이 묵은 가격으로 순위를 낸다 |
+| **②** | ETF 가격 (`funds.csv.zip`) | 구독 중에는 Airflow DAG 가 받았다 (287MB) | 멈춤 | ETF 프록시 검증이 빈다. `prices` 에 SPY 가 없으면 스캔이 멈춘다 |
 | **③** | 실물 수요 지표 · CPI | `msa data fred-fetch` | **월 1회** | 축 1 이 `data_missing` |
 | **④** | 에이전트 근거 | 판별 시 자동 (웹 검색) | 매번 | — |
 
-### ① Sharadar 일간 증분 — 매일
+### ① Sharadar 일간 증분 — 구독이 있을 때 매일
 
 ```bash
 cd ~/git/portfolio-research   # 옛 이름 opt_portfolio
@@ -256,7 +257,7 @@ uv run opt-factor status --store ~/data/us_micro.duckdb
 > **2026-08-27 — 적재 쪽 결정이 났다: `prices` 에 ETF 를 넣지 않는다.** 벌크 폴백이
 > 임시방편이 아니라 **정식 경로**다. 근거는 ETF 행이 `prices` 에 들어가면 그 테이블을 읽는
 > **모든** 소비자의 유니버스가 바뀌기 때문이고, 한 소비자 편의로 감수할 변경이 아니다.
-> `funds.csv.zip` 은 DAG 가 매일 받으므로 폴백이 낡을 일도 없다.
+> 구독 해지 뒤로는 `funds.csv.zip` 도 갱신되지 않는다.
 >
 > 그래서 `Store.close_series` 의 벌크 폴백 로그는 WARNING 이 아니라 **INFO** 다 — 이상이
 > 아니라 설계다. 폴백이 **실패하면** 그때는 경고가 난다.
@@ -279,14 +280,14 @@ uv run opt-factor status --store ~/data/us_micro.duckdb
 
 **현재 상태 확인**은 `msa data status` — `prices`·`fundamentals` 의 `end` 가 스토어의 마지막 날이다.
 
-### ② Sharadar 벌크 CSV — **Airflow DAG 가 매일 받는다** (2026-08-27 정정)
+### ② Sharadar 벌크 CSV — 구독 중에는 Airflow DAG 가 매일 받았다
 
 `~/data/sharadar/*.csv.zip` (3.4GB). `msa` 는 이 중 `funds.csv.zip` 을 ETF 일별 가격으로 직접
 읽는다 (`store.etf_prices()`) — 스토어의 `prices` 에는 ETF 가 들어 있지 않다.
 
 > **이전 판은 "브라우저 로그인으로 손으로, 분기 1회" 라고 적었는데 사실이 아니었다.**
-> quant-airflow 의 일간 DAG 가 `funds.csv.zip`(287MB)을 매일 받는다. 사람이 할 일은 없다.
-> **지우지 마라** — DAG 가 다시 받지만 그동안 ETF 프록시 검증이 빈다.
+> quant-airflow 의 일간 DAG 가 `funds.csv.zip`(287MB)을 매일 받았다 (구독 해지로 지금은 꺼져 있다).
+> **지우지 마라 — 구독 없이는 다시 받을 수 없다.** SPY 가 `prices` 에 없을 때 스캔이 읽는 파일이다.
 
 그래서 `Store.close_series` 의 벌크 폴백은 임시방편이 아니라 **정식 경로**다 (§6 아래 인용).
 
@@ -308,10 +309,7 @@ uv run msa data fred-fetch          # 실패한 시리즈는 이름을 전부 �
 
 ```bash
 # ── 매일 (장 마감 후) ──────────────────────────────────
-cd ~/git/portfolio-research   # 옛 이름 opt_portfolio
-uv run opt-factor ingest --store ~/data/us_micro.duckdb \
-    --provider sharadar --tables sf1,sep,daily --since $(date -d '-3 day' +%F)
-
+# Sharadar 구독이 있으면 먼저 §6 ① 의 적재를 돌린다
 cd ~/git/macro-sector-agent
 uv run msa scan --top 20        # 테마 순위
 uv run msa check --daily        # 보유 중일 때만 — 무효화·스탑 점검
@@ -324,7 +322,7 @@ uv run msa picks <theme>
 uv run msa data fred-fetch
 
 # ── 분기 ──────────────────────────────────────────────
-# Sharadar 벌크 zip 재다운로드 (브라우저) · msa ops calibration · msa ops rejections-update
+# msa ops calibration · msa ops rejections-update
 ```
 
 **판별을 매일 돌릴 이유는 없다.** 테마 사이클은 몇 달 단위이고, 논지가 하루 만에 바뀌면 그것은

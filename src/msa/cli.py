@@ -493,7 +493,8 @@ def _echo_store_lag(stats: list[Any]) -> None:
     typer.echo(
         f"스토어 최신도: {end} · **{lag}일 전** — 뒤처져 있다 (기준 {STORE_LAG_WARN_DAYS}일).\n"
         "  스캔은 이 시점 가격으로 순위를 내고, 판별은 오늘 날짜 웹을 본다.\n"
-        "  적재는 이 저장소가 하지 않는다 (docs/18 §6) — ~/git/portfolio-research 에서:\n"
+        "  적재는 이 저장소가 하지 않는다 (docs/18 §6) — ~/git/portfolio-research 에서\n"
+        "  (유효한 Sharadar 구독이 있어야 한다):\n"
         "    uv run opt-factor ingest --store ~/data/us_micro.duckdb \\\n"
         "        --provider sharadar --tables sf1,sep,daily --since $(date -d '-3 day' +%F)"
     )
@@ -540,7 +541,8 @@ def _echo_required_tickers(store: Any) -> None:
         tail = "" if lag is None else f" · prices 끝 {px_end} 대비 {lag:+d}일"
         typer.echo(f"  {t}: 벌크 끝 {b_end}{tail}")
     typer.echo(
-        "  prices 에 다시 넣으려면 `sfp`(펀드 가격) 테이블을 적재한다 (~/git/portfolio-research):\n"
+        "  prices 에 다시 넣으려면 `sfp`(펀드 가격) 테이블을 적재한다\n"
+        "  (~/git/portfolio-research, 유효한 Sharadar 구독 필요):\n"
         "    uv run opt-factor ingest --store ~/data/us_micro.duckdb \\\n"
         "        --provider sharadar --tables sfp --since 2020-01-01"
     )

@@ -300,4 +300,4 @@ Configuration consists of environment variables and files under `state/`. Both `
 
 **Pre-registered design questions** `docs/12`–`docs/27`, **Decision journal** `journal/` (append-only — what was decided, when, and why).
 
-**Vendored code** — `portfolio-research` (Sharadar adapter & DuckDB PIT store), `momentum` (Minervini Stage, VCP, RS Rating), and `fin-checkup` (financial red flags & Telegram) are vendored under `src/msa/vendor` to avoid coupling repos with different release cadences via git dependencies.
+**Vendored code** — `portfolio-research` (TAA signals & overfitting tests), `momentum` (Minervini Stage, VCP, RS Rating), and `fin-checkup` (financial red flags & Telegram) are vendored under `src/msa/vendor` to avoid coupling repos with different release cadences via git dependencies.

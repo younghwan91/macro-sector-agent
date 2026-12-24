@@ -1808,7 +1808,7 @@ def run_weekly(
 
 
 def run_quarterly() -> str:
-    """분기 작업 목록 — 실행하지 않는다. 세 명령과 그 뜻을 돌려준다 (`docs/09` §1 분기 행).
+    """분기 작업 목록 — 실행하지 않는다. 명령과 그 뜻을 돌려준다 (`docs/09` §1 분기 행).
 
     Returns:
         `QUARTERLY_COMMANDS` 의 명령과 설명을 나열한 텍스트.

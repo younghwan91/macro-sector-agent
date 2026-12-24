@@ -6,7 +6,7 @@
 |---|---|---|---|
 | **Sharadar** (직판 API + 벌크 CSV) | `SF1` 분기재무 · `SEP` 일별가격 · `DAILY` 시총/EV · `TICKERS` 섹터·산업 메타 · `ACTIONS` 상폐/파산/합병 · `SP500` 편입이력 · `SFP` ETF 가격 | L1 전 블록, L4 전 축 | `SHARADAR_API_KEY` |
 | **FRED** | §3 (CPI + 테마 `physical_ref`) | L1 축 1 실물 참조·CPI — 선택 | `FRED_API_KEY` (무료) |
-| **ETF 프록시** | Sharadar `SFP` 우선, 없으면 yfinance | L1 지수 프록시 검증 | — |
+| **ETF 프록시** | Sharadar `SFP` 벌크(`funds.csv.zip`) | L1 지수 프록시 검증 | — |
 | **웹 검색** | 에이전트 | L3 | (에이전트 런타임) |
 
 **Nasdaq Data Link** 는 Sharadar 직판 장애 시 폴백. `portfolio-research` 어댑터가 이미 처리한다.
@@ -152,7 +152,9 @@ L1 이 쓰는 FRED 시리즈는 두 종류뿐이고, 목록은 코드가 테마 
 
 ## 4. PIT 정책 — `portfolio-research` 와 갈리는 지점
 
-백테스트를 하지 않으므로 look-ahead 개념이 성립하지 않는다. **그러나 완화 범위는 좁다.**
+백테스트 경로(`msa backtest`)는 **전부 PIT** 다. 아래 표는 **오늘의 스캔 경로**에서 어디까지 완화해도
+되는지다(`docs/rules.md` 'PIT 규약'). 지금 코드는 완화를 쓰지 않는다 — L1·L4 의 재무 지표는 두 경로
+모두 PIT 로 읽는다(`l1/fundamentals.py`·`l4/features.py`).
 
 | 지표 | PIT | 이유 |
 |---|---|---|
@@ -162,9 +164,8 @@ L1 이 쓰는 FRED 시리즈는 두 종류뿐이고, 목록은 코드가 테마 
 | 오늘의 스냅샷 (런웨이, 만기벽, 부채비율) | 불필요 | 최신 정정치가 오히려 정확 |
 | FRED 실물 참조·CPI (L1 축 1) | 불필요 — 최신 개정치 | 단위 수요의 10년 CAGR 판정이라 개정 전 값이 더 정확하지 않다. (옛 L2 국면 판정의 "PIT 권장" 은 L2 와 함께 빠졌다) |
 
-> 코드는 각 지표가 어느 쪽인지 **명시**한다. 애매하게 두면 몇 달 뒤 백분위가 조용히 틀어진다.
-> `portfolio-research` 의 `PanelContext` 는 PIT 를 강제하므로, 완화가 필요한 스냅샷 지표는
-> **별도 경로**로 읽는다 — 강제를 우회하는 코드를 `PanelContext` 안에 넣지 않는다.
+> 스냅샷 지표를 최신 정정치로 완화하게 되면 **별도 경로**로 읽고 어느 쪽인지 코드에 명시한다.
+> 애매하게 두면 몇 달 뒤 백분위가 조용히 틀어진다.
 
 ### 4.1 이 스토어에는 재보고 빈티지가 없다 — 2026-08-24 실측
 
@@ -188,7 +189,7 @@ restatement 가 있었다면 그 이전 판은 이 스토어에 없다.
 
 | 원본 | 가져오는 파일 | 방식 |
 |---|---|---|
-| `portfolio-research` | `factor/data/sharadar.py`, `factor/data/store.py`, `factor/data/schema.py`, `factor/data/provider.py`, `taa/signals.py` | **vendoring** — `src/msa/vendor/` 아래. 헤더에 출처 저장소·커밋 해시·복사 일자 기재 |
+| `portfolio-research` | `taa/signals.py`, 과적합 검정(`src/msa/vendor/overfitting.py`) — 스토어 접근은 복사하지 않고 `msa.data.store` 가 새로 구현했다 | **vendoring** — `src/msa/vendor/` 아래. 헤더에 출처 저장소·커밋 해시·복사 일자 기재 |
 | `momentum` | `indicators.py`, `VCP.py`, `filters.py` (Stage/RS/VCP 부분) | vendoring + 지수 레벨 승격 래퍼 |
 | `fin-checkup` | `metrics/redflags.py`, `alerts/telegram.py`, `alerts/scheduler.py` | vendoring |
 
@@ -198,13 +199,14 @@ git 의존으로 묶으면 `portfolio-research` 의 "서브시스템 간 import 
 
 ## 6. 부트스트랩 절차 — Sharadar 스토어가 있는 머신에서
 
-> 이 절차가 M1 의 전부다. 코딩은 여기서 시작한다.
+> 스토어를 **이미 적재한 뒤**의 확인 절차다. 적재 자체는
+> [portfolio-research](https://github.com/younghwan91/portfolio-research) 의 `opt-factor ingest` 가 한다.
 
 ### 6.1 전제 확인
 ```sh
 # 1) 기존 portfolio-research 스토어 위치와 규모 확인
 ls -la ~/data/sharadar/
-python -c "import duckdb; c=duckdb.connect('<store>.duckdb','r'); \
+uv run python -c "import duckdb; c=duckdb.connect('<store>.duckdb', read_only=True); \
   print(c.execute('select count(distinct ticker), min(date), max(date), count(*) from prices').fetchall())"
 
 # 기대: 종목 20,000+ · 1997-12-31 ~ 최근 거래일 · 4,500만 행 내외
@@ -227,7 +229,7 @@ echo "${SHARADAR_API_KEY:+SHARADAR ok}" "${FRED_API_KEY:+FRED ok}"
 | `ACTIONS` 테이블 | 자본 사이클 E 블록의 `exit_count`/`entry_count` | **있다** — 665,817행, `action` 19종 |
 | `SFP` (ETF 가격) | 테마 ETF 프록시 ~60종 | **없다** — `prices` 안의 ETF 는 `SPY` 뿐. 벌크 `funds.csv.zip` 에서 읽는다 (§2.1) |
 | `TICKERS.industry` 전체 | 테마 버킷 매칭 | **있다** — `industry` 152종, `sector` 11종. 다만 결측 51.6% (대부분 `Institutional Investor` 행) |
-| FRED CPI + 축 1 실물 참조 (§3) | L1 | **미해결** — `FRED_API_KEY` 가 환경에 없어 캐시가 비어 있다. 축 1 은 `data_missing` 으로 돈다 (드라이버 24종 요구는 L2 와 함께 빠졌다) |
+| FRED CPI + 축 1 실물 참조 (§3) | L1 | **있다** — `l1_series()` 17종 캐시가 커밋돼 있다(`state/physical/fred/`). 갱신은 `msa data fred-fetch` (드라이버 24종 요구는 L2 와 함께 빠졌다) |
 | 1997년 이전 | 사이클 2바퀴를 보려면 부족할 수 있음 | Sharadar SEP 는 1997-12-31 시작 — **한계로 수용**하고 문서화 |
 
 > **마지막 항목이 이 저장소의 근본적 제약이다.** SEP 가 1998년부터라
@@ -248,8 +250,8 @@ echo "${SHARADAR_API_KEY:+SHARADAR ok}" "${FRED_API_KEY:+FRED ok}"
         스토어 적재는 M2 로 넘긴다
 - [ ] FRED 시리즈 적재 + 발표 지연 실측 — **2026-08-23 개정:** 대상은 §3 의 CPI + 축 1 실물 참조
       (`l1_series()`, 17종)뿐이다. 드라이버 24종·`hyperscaler_capex` 검증은 L2 와 함께 빠졌다
-      (`docs/archive/fred-driver-series.md`). **키 미보유로 미착수.** 어댑터(`msa.data.fred`)와
-      명령(`msa data fred-fetch`·`fred-lag`)은 준비됐다
+      (`docs/archive/fred-driver-series.md`). 캐시 17종은 적재해 커밋했다 (`msa data fred-fetch`).
+      발표 지연 실측(`fred-lag`)의 결과는 이 문서에 없다
 - [ ] 커버리지 감사(`01-theme-universe.md` §5) 전 항목 통과
 
 ## 7. 조용한 절단 금지 (승계)
