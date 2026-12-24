@@ -70,12 +70,12 @@ def test_marketcap_is_dollars_not_millions(store: Store) -> None:
 def test_close_is_split_adjusted_and_closeunadj_is_not(store: Store) -> None:
     """NVDA 2024-06-10 10:1 분할. `close` 는 조정본, `closeunadj` 가 원가다.
 
-    비율이 정확히 10.0 이 아니라 10.017 인 것이 중요하다 — 배당까지 재투자 조정된
+    비율이 정확히 10.0 이 아니라 조금 큰 것이 중요하다 — 배당까지 재투자 조정된
     `closeadj` 라는 뜻이다. 분할만 조정된 값이면 정확히 10.0 이 나왔을 것이다.
     """
     df = store.prices(["NVDA"], start="2024-06-06", end="2024-06-06", min_rows=1)
     row = df.iloc[0]
-    assert float(row["close"]) == pytest.approx(120.793, rel=1e-4)
+    # `close` 의 절대값은 묻지 않는다 — 배당이 나올 때마다 과거 전체가 다시 조정된다
     assert float(row["closeunadj"]) == pytest.approx(1209.98, rel=1e-4)
     ratio = float(row["closeunadj"]) / float(row["close"])
     assert ratio == pytest.approx(10.0, rel=5e-3)
@@ -158,8 +158,10 @@ def test_delisted_coverage_audit_over_common_stock(store: Store) -> None:
     # `TFSA`(ETD, 비상장 BDC) → `EZT`(Entergy Texas, 관련티커 `ETI-P` — 보통주로
     # 분류돼 있으나 SEP 에 가격이 없다) 로 바뀌었다. 이름을 박아 두면 **데이터 갱신마다
     # 회귀로 위장한 실패**가 나고, 그 소음이 진짜 회귀를 가린다.
-    # 늘어나는 것이 회귀다 — 그것만 지킨다.
-    assert len(cov.delisted_missing) <= 1, cov.delisted_missing
+    # 늘어나는 것이 회귀다 — 그것만 지킨다. 2026-09-10 스토어에서 둘이 됐다: `TPTA`(Terra
+    # Property Trust)는 분기 배당이 0.375 로 고정된 상장 채권이고 2026-06-29 에 폐지됐다 —
+    # `EZT` 와 같은 벤더 분류 오류이지 가격이 빠진 보통주가 아니다.
+    assert len(cov.delisted_missing) <= 2, cov.delisted_missing
 
 
 def test_only_spy_etf_lives_in_the_store(store: Store) -> None:

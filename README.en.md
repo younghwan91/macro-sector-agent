@@ -29,7 +29,7 @@ Finds forgotten themes, separates cyclical troughs from structural decay, and or
 
 ## Getting Started
 
-Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). The commands below run without `make`, and CI runs `uv sync`, `msa doctor`, and tests on Windows (PowerShell) on every push.
+Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). The commands below run without `make`, and CI runs `uv sync`, `msa doctor`, and tests on Windows (PowerShell) on every pull request.
 
 ```bash
 git clone https://github.com/younghwan91/macro-sector-agent
