@@ -32,6 +32,7 @@ from typing import Any
 import yaml
 
 from msa.io import dir_lock, dump_yaml, write_snapshot
+from msa.l1.scan import scan_dirs
 from msa.l3.contracts import Axis1Inputs, ResearchInputs
 from msa.l3.gates import (
     CONF_BASE,
@@ -640,7 +641,7 @@ def count_contested(
     cc.round_themes = sorted(t for t, s in round_status.items() if s == "contested")
     cc.round_contested = len(cc.round_themes)
     prev_dirs = (
-        sorted(p for p in theses_root.glob("*") if p.is_dir() and p.name < asof)
+        [p for d, p in scan_dirs(theses_root) if d.isoformat() < asof]
         if theses_root.exists()
         else []
     )

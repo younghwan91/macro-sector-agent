@@ -22,7 +22,7 @@
 | 증거 날짜가 `asof` 이후 | `R_EVIDENCE_FUTURE` | error |
 | 저장값이 코드 재도출과 불일치 | `R_CONFIDENCE_RECOMPUTE`·`R_GATE_RECOMPUTE` | error |
 
-enum 은 `msa.thesis` 가 단일 출처다 — 여기 이름(`ACTIONS`·`JUDGED`)은 그 재수출이다.
+enum 은 `msa.thesis` 가 단일 출처다 — 여기서 다시 정의하지 않는다.
 
 ## 재도출 대조 (`_check_recompute`)
 
@@ -81,14 +81,12 @@ from msa.thesis import (
 )
 
 __all__ = [
-    "ACTIONS",
     "AXES",
     "AXIS_VERDICTS",
     "CLAIM_MAX_LEN",
     "CONFIDENCE_RECOMPUTE_TOL",
     "CORRELATION_PHRASES",
     "EVIDENCE_STALE_MONTHS",
-    "JUDGED",
     "NAME_CHECKED_FIELDS",
     "RELIABILITY",
     "SPEC_PATH",
@@ -153,10 +151,6 @@ NAME_CHECKED_FIELDS: tuple[str, ...] = (
 CONFIDENCE_RECOMPUTE_TOL = 1e-6
 #: 증거 날짜로 허용하는 형식 — 일·월·연 단위.
 EVIDENCE_DATE_FORMATS: tuple[str, ...] = ("%Y-%m-%d", "%Y-%m", "%Y")
-
-# 옛 이름 — 다른 모듈이 `from msa.l3.schema import ACTIONS` 로 쓰던 것. 값은 `msa.thesis` 와 같다.
-ACTIONS = INVALIDATION_ACTIONS
-JUDGED = JUDGED_VERDICTS
 
 
 @dataclass

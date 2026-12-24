@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import logging
 from contextlib import suppress
 from datetime import date
 from pathlib import Path
@@ -24,6 +25,8 @@ from typing import Any
 
 from msa.dates import last_possible_us_session
 from msa.io import atomic_write_text
+
+log = logging.getLogger(__name__)
 
 BEGIN = "<!-- MSA:LATEST -->"
 END = "<!-- /MSA:LATEST -->"
@@ -181,7 +184,8 @@ def _resolved_ids(digest: dict[str, Any]) -> dict[str, set[int]]:
     `digest["triage"]["resolutions"]` 는 건수만 들고 있어 id 를 모른다. 대장 파일을 직접
     읽는다 — 없으면 빈 dict 이고 아무것도 안 빠진다.
 
-    대장을 읽다 어떤 예외가 나도 빈 dict 를 돌려준다 (리포트를 죽이지 않는다).
+    원문을 대조한 판정(`confirmed`·`refuted`)만 센다 — `unresolvable` 은 끝낸 일이 아니다
+    (관문 ③ `sector._read_ledgers` 와 같은 규칙). 한 테마의 대장이 깨져도 나머지는 그대로 읽는다.
 
     Args:
         digest: `digest.json` 내용 (`evidence_audit` 의 테마 키를 쓴다).
@@ -193,14 +197,16 @@ def _resolved_ids(digest: dict[str, Any]) -> dict[str, set[int]]:
     from msa.ops import resolutions as res
 
     out: dict[str, set[int]] = {}
-    try:
-        root = paths().evidence_resolutions
-        for th in digest.get("evidence_audit") or {}:
-            ids = {e.evidence_id for e in res.effective(root, str(th))}
-            if ids:
-                out[str(th)] = ids
-    except Exception:  # 대장 사고가 리포트를 죽이지 않게 — 다만 아무것도 빼지 않는다
-        return {}
+    root = paths().evidence_resolutions
+    for th in digest.get("evidence_audit") or {}:
+        try:
+            entries = res.effective(root, str(th))
+        except Exception as e:  # 대장 사고가 리포트를 죽이지 않게 — 그 테마만 아무것도 빼지 않는다
+            log.warning("`%s` 의 증거 처리 대장을 읽지 못했다 — %s: %s", th, type(e).__name__, e)
+            continue
+        ids = {e.evidence_id for e in entries if e.verdict in ("confirmed", "refuted")}
+        if ids:
+            out[str(th)] = ids
     return out
 
 
@@ -328,7 +334,7 @@ def _sector_line(digest: dict[str, Any]) -> str:
         names = " · ".join(f"`{t}`" for t in ok)
         return f" ✅ **여섯 관문을 전부 통과한 섹터: {names}.**"
     # 통과가 없으면 **무엇이 막았는지**가 결론이다 — 숫자보다 그게 행동을 정한다
-    return " " + head.replace("**", "**")
+    return " " + head
 
 
 def _headline(digest: dict[str, Any]) -> tuple[str, str]:
@@ -387,6 +393,19 @@ def _headline(digest: dict[str, Any]) -> tuple[str, str]:
         return (
             f"편입 가능 테마는 {len(ok_all)}개인데 명단이 비었다",
             f"{names_all} — 하드 필터를 통과한 종목이 0개다. `msa picks` 결과를 확인하라.",
+        )
+    unknown = sum(
+        1
+        for t in ok_top
+        for p in t.get("picks") or []
+        if not isinstance(p.get("from_52w_high"), int | float)
+    )
+    if not dips and unknown:
+        return (
+            "눌린 종목이 확인되지 않는다",
+            f"편입 가능 {names_all}{tail} 의 명단 {n_pick}종목 중 {unknown}종목은 52주 고점 대비 "
+            f"낙폭을 모른다. 나머지는 −{abs(PULLBACK_MARK):.0%}(선언값) 이내다."
+            f"{_audit_line(digest)}",
         )
     if not dips:
         return (
@@ -509,7 +528,7 @@ def render_block(digest: dict[str, Any], *, today: date | None = None) -> str:
         se = date.fromisoformat(store_end)
         behind = se < newest
         gap = (newest - se).days
-        lag = "최신" if not behind else f"거래일 {gap}일 뒤처짐"
+        lag = "최신" if not behind else f"달력으로 {gap}일 뒤처짐"
 
     verdict, detail = _headline(digest)
     assert "**" not in verdict, "결론 줄은 렌더러가 굵게 만든다 — 안에서 다시 굵게 하지 않는다"

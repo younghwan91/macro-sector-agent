@@ -72,7 +72,13 @@ from msa.ops.check import CheckReport, StorePriceSource, run_check
 from msa.ops.ingest import IngestReport, ingest_round
 from msa.ops.journal import journal_dir
 from msa.pipeline.assemble import AssembleError, AssembleResult, assemble_inputs
-from msa.thesis import gate_status, read_thesis_yaml, thesis_filename
+from msa.thesis import (
+    UNTRUSTED_REASON,
+    gate_status,
+    is_trusted,
+    read_thesis_yaml,
+    thesis_filename,
+)
 
 log = logging.getLogger(__name__)
 
@@ -650,6 +656,8 @@ def _record_from_path(theme: str, path: Path, source: str, status: str) -> Thesi
         return ThesisRecord(theme, source, "failed", rel(path), reason=f"읽기 실패: {e}")
     ok, gs = gate_eligible(raw)
     why = "" if ok else f"gate 편입 불가 (status={gs})"
+    if ok and source != "human" and not is_trusted(raw):
+        ok, why = False, UNTRUSTED_REASON
     return ThesisRecord(theme, source, status, rel(path), gs, ok, why)
 
 

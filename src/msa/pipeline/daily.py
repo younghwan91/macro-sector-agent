@@ -1785,7 +1785,9 @@ def _balance_block(digest: dict[str, Any]) -> dict[str, Any]:
         str(j["theme"]) for j in (digest.get("judged") or []) if j.get("portfolio_eligible")
     }
     root = paths().balance
-    today = _date.today()
+    # 과거 기준일로 다시 돌릴 때 그 뒤에 만든 조사를 읽으면 look-ahead 다 (레짐 블록과 같은 규칙)
+    today = _date.fromisoformat(str(digest["asof"])) if digest.get("asof") else _date.today()
+    after_asof: list[str] = []
 
     # **가진 조사는 전부 싣는다** — 편입 가능 여부와 무관하게. 수급 조사는 그 테마가 오늘
     # 후보인가와 독립인 연구 문서이고, 편입 가능한 것만 싣던 초안은 2026-08-29 에 실제로
@@ -1821,6 +1823,10 @@ def _balance_block(digest: dict[str, Any]) -> dict[str, Any]:
         if balance_mod.is_synthetic(doc):
             synthetic.append(theme)
             continue
+        done = balance_mod.survey_date(doc)
+        if done is not None and done > today:
+            after_asof.append(theme)
+            continue
         surveyed.append(theme)
         mark = "" if theme in eligible else " *(오늘 편입 가능 테마는 아니다)*"
         lines.append(balance_mod.summarize_theme(doc, today=today) + mark)
@@ -1832,6 +1838,8 @@ def _balance_block(digest: dict[str, Any]) -> dict[str, Any]:
     # 읽지 못한 조사는 "없음" 이 아니다 — `unreadable` 에 따로 있다. 합성 조사뿐인 테마도
     # `synthetic` 에 따로 있다 — 두 번 세지 않는다.
     missing = sorted(eligible - set(surveyed) - set(unreadable) - set(synthetic))
+    if after_asof:
+        log.warning("기준일 %s 뒤의 수급 조사 %d건은 뺐다: %s", today, len(after_asof), after_asof)
     if synthetic:
         log.warning("합성 수급 조사 %d건은 판정에서 뺐다: %s", len(synthetic), " ".join(synthetic))
     return {

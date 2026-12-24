@@ -94,7 +94,9 @@ from msa.l5.inputs import (
 )
 from msa.thesis import (
     CONFIDENCE_PROVENANCE,
+    UNTRUSTED_REASON,
     dump_thesis_yaml,
+    is_trusted,
     read_thesis_yaml,
     thesis_filename,
 )
@@ -816,6 +818,9 @@ def assemble_inputs(
             ti = parse_thesis(mapped, where=rel(tpath))
         except (ValueError, InputError, AssembleError) as e:
             skipped[theme] = f"thesis 계약 위반: {e}"
+            continue
+        if csrc != "human" and not is_trusted(raw):
+            skipped[theme] = f"{UNTRUSTED_REASON} — {rel(tpath)}"
             continue
         if not ti.portfolio_eligible:
             skipped[theme] = (
