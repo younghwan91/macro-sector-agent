@@ -243,7 +243,8 @@ def weighted_slope(bins: list[BinStat]) -> float | None:
 def calibrate(samples: list[Sample], label: str = "전체") -> Calibration:
     """표본 묶음의 Brier · 구간 적중률 · (조건이 맞으면) 기울기와 λ 근거를 낸다.
 
-    판정 완료 표본이 `MIN_N` 미만이거나 2개 이하 구간에 몰려 있으면 기울기를 내지 않는다
+    판정 완료 표본이나 그중 구간 안(c ≥ 0.5) 표본이 `MIN_N` 미만이거나 2개 이하
+    구간에 몰려 있으면 기울기를 내지 않는다
     (`conclusive=False`). c < 0.5 표본이 있으면 이유 문장에 그 수를 적는다.
 
     Args:
@@ -274,6 +275,10 @@ def calibrate(samples: list[Sample], label: str = "전체") -> Calibration:
     )
     if n < MIN_N:
         return base
+    binned = sum(b.n for b in bins)
+    if binned < MIN_N:
+        # 기울기는 네 구간 위에서만 정의된다 — 구간 밖 표본이 N 을 채우게 두지 않는다
+        return replace(base, reason=f"결론 없음 (N={n} 이지만 구간 안 표본이 {binned} < {MIN_N})")
     occupied = sum(1 for b in bins if b.n > 0)
     if occupied <= 2:
         return replace(

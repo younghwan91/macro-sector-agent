@@ -14,7 +14,15 @@ from _synth_ops import make_position as _pos
 from _synth_ops import series as _s
 from conftest import make_thesis
 from msa.ops import check as check_mod
-from msa.ops.check import DictPriceSource, PositionCheck, TpStatus, check_position, run_check
+from msa.ops.check import (
+    DictPriceSource,
+    PositionCheck,
+    TpStatus,
+    check_position,
+    prior_statuses_by_theme,
+    run_check,
+)
+from msa.ops.journal import CheckRecord, StatusChange, load_entries, write_record
 from msa.ops.state_files import Position, PositionsFile
 
 ABOVE_40 = "URA 종가 > 40 (5일 연속)"
@@ -127,3 +135,37 @@ def test_latest_journal_ruling_is_kept_and_drafted(
     draft = tmp_path / "out" / ASOF.isoformat() / "journal-draft-uranium.yaml"
     rows = yaml.safe_load(draft.read_text(encoding="utf-8"))["trigger_status"]
     assert {r["after"] for r in rows} == {"met", "pending"}
+
+
+def _journal_check(jdir: Path, day: date, status: str, suffix: str = "") -> None:
+    rec = CheckRecord(
+        date=day,
+        theme="uranium",
+        cadence="daily",
+        trigger_status=[StatusChange(ABOVE_40, "pending", "pending")],
+        invalidation_status=[StatusChange(BELOW_20, "pending", status)],
+    )
+    write_record(rec, jdir, suffix=suffix)
+
+
+def test_a_same_day_correction_is_the_latest_entry(tmp_path: Path) -> None:
+    """append-only 라 정정은 `--suffix` 뿐이다. 파일명 순으로는 `check-2.md` 가 원본 앞이었다."""
+    day = date(2026, 10, 6)
+    _journal_check(tmp_path, day, "pending")
+    _journal_check(tmp_path, day, "fired", "2")
+    assert prior_statuses_by_theme(tmp_path)["uranium"][("invalidation", BELOW_20)] == "fired"
+    _journal_check(tmp_path, day, "pending", "10")  # 숫자로 센다 — 10 은 2 뒤다
+    names = [Path(e["_path"]).name for e in load_entries(tmp_path, "check")]
+    assert [n.removeprefix("2026-10-06-uranium-") for n in names] == [
+        "check.md",
+        "check-2.md",
+        "check-10.md",
+    ]
+
+
+def test_a_new_position_does_not_inherit_the_closed_one(tmp_path: Path) -> None:
+    """`fired`·`met` 는 되돌아가지 않는다. 옛 포지션 것을 물려받으면 추가 매수가 영영 막힌다."""
+    _journal_check(tmp_path, date(2026, 10, 6), "fired")
+    assert prior_statuses_by_theme(tmp_path, {"uranium": date(2027, 9, 1)}) == {}
+    kept = prior_statuses_by_theme(tmp_path, {"uranium": date(2026, 10, 6)})
+    assert kept["uranium"][("invalidation", BELOW_20)] == "fired"

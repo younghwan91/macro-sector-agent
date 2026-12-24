@@ -92,3 +92,9 @@ def test_cron_warns_when_claude_is_not_found(tmp_path: Path) -> None:
     text = cron_lines(tmp_path, which={"uv": "/opt/uv/uv"}.get)
     assert "PATH=/opt/uv:/usr/local/bin:/usr/bin:/bin" in text
     assert "`claude` 를 PATH 에서 찾지 못했다" in text and "research" in text
+
+
+def test_every_command_of_a_job_is_logged(tmp_path: Path) -> None:
+    """`a && b >> log` 는 b 만 적는다 — 분기 행에서 calibration 출력이 사라졌다."""
+    rows = [x for x in cron_lines(tmp_path).splitlines() if ".log" in x]
+    assert rows and all("{ " in x and "; } >>" in x for x in rows)

@@ -65,6 +65,9 @@ from msa.themes import Theme, ThemeSet, load_themes
 
 log = logging.getLogger(__name__)
 
+#: 솔버가 상한을 넘기는 수치 오차(실측 1.3e-10)를 위반으로 읽지 않는 허용치 — 판정 임계가 아니다.
+BOUND_TOL = 1e-6
+
 
 @dataclass(frozen=True)
 class ThemeRow:
@@ -346,8 +349,8 @@ def equalize_uninformed_themes(
         total = sum(out.get(m.ticker, 0.0) for m in members)
         each = total / len(members)
         band = {m.ticker: (bounds or {}).get(m.ticker, (0.0, CAP_STOCK)) for m in members}
-        over = [t for t, (_, hi) in band.items() if hi is not None and each > hi + 1e-12]
-        under = [t for t, (lo, _) in band.items() if each < lo - 1e-12]
+        over = [t for t, (_, hi) in band.items() if hi is not None and each > hi + BOUND_TOL]
+        under = [t for t, (lo, _) in band.items() if each < lo - BOUND_TOL]
         if over or under:
             why = []
             if over:
@@ -357,7 +360,8 @@ def equalize_uninformed_themes(
             skipped.append(f"{theme}(동일가중 {each:.1%} — {' · '.join(why)})")
             continue
         for m in members:
-            out[m.ticker] = each
+            hi = band[m.ticker][1]
+            out[m.ticker] = each if hi is None else min(each, hi)
         equalized.append(f"{theme} {len(members)}종목 각 {each:.2%}")
     if equalized:
         warnings.append(

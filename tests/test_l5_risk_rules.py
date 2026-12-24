@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import dataclasses
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from msa.l5 import risk
-from msa.l5.run import _eligibility
+from msa.l5.optimize import CAP_STOCK
+from msa.l5.run import _eligibility, equalize_uninformed_themes
 from test_l5_portfolio import _cases_verified, _problem, _thesis, solve
 
 
@@ -82,3 +84,22 @@ def test_cash_floor_binds_when_nothing_else_does() -> None:
 def test_confident_but_contested_thesis_is_not_eligible() -> None:
     ok, why = _eligibility(_thesis("u", 0.8, portfolio_eligible=False, gate_status="contested"))
     assert not ok and "contested" in why
+
+
+def test_a_halted_name_gets_no_weight_and_a_missing_adv_is_reported() -> None:
+    """거래대금 0 은 값이다 — 결측으로 읽으면 거래 정지 종목이 상한 없이 실린다 (docs/07 C4)."""
+    tickers = ("HALT", "LIQ", "UNKNOWN")
+    sol = solve(_problem(tickers=tickers, adv20_usd=(0.0, 1e9, None), capital_usd=1e6))
+    assert sol.weights["HALT"] == pytest.approx(0.0, abs=1e-6)
+    assert sol.weights["LIQ"] > 0.05
+    assert sol.c4_skipped == ("UNKNOWN",)
+    assert sol.bounds["HALT"] == (0.0, 0.0)
+
+
+def test_solver_rounding_is_not_a_cap_breach() -> None:
+    picks = [SimpleNamespace(ticker=t, theme="t1") for t in ("A", "B")]
+    warns: list[str] = []
+    w = {"A": CAP_STOCK + 1.3e-10, "B": CAP_STOCK + 1.3e-10}
+    got = equalize_uninformed_themes(w, picks, [None, None], warns)  # type: ignore[arg-type]
+    assert got == {"A": CAP_STOCK, "B": CAP_STOCK}
+    assert not any("되돌리지 못한" in x for x in warns)
