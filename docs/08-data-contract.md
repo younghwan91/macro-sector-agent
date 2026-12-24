@@ -72,6 +72,7 @@ M1(2026-08-22)에 `~/data/us_micro.duckdb`(2.1GB)와 벌크 원본을 실측한 
 | 12 | — | `estimates` 테이블 **0행** | 컨센서스는 이 스토어에 없다 |
 | 13 | — | `prices.mcap`·`ev` 결측 **12.2%** | 시총 결측 종목의 테마 집계 제외 수를 매번 리포트해야 한다 (§7) |
 | 14 | — | `actions` 에 미래 날짜 17건(전부 `split`, 2026-08-14 초과) | 예고된 분할이다. `date <= today` 로 자르지 않으면 카운트가 부풀 수 있다 |
+| 15 | "`fundamentals` 의 금액은 한 통화다" | **두 통화가 섞여 있다.** `debt`·`cashneq` 는 USD(`debtusd`·`cashnequsd`), `debtc`·`debtnc`·`ebitda`·`fcf`·`equity`·`assets` 등 나머지는 **보고통화**다. 예: PKX 2026-03-31 `debt` 2.04e10 vs `debtc`+`debtnc` 3.04e13 | 환율 열이 없어 같은 공시의 `(debtc+debtnc)/debt` 로 유도한다 (`msa.data.pit.reporting_fx`). L3·L4 는 환산한다. **L1 테마 집계는 아직 환산하지 않는다** (#60) |
 
 ### `category` 실측 분포 (43,919행)
 

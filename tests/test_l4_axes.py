@@ -691,3 +691,15 @@ def test_unknown_sector_still_gets_filtered() -> None:
     )
     hf = axes.hard_filter_flags(frame)
     assert hf.loc["EMPTY", "E2"] and hf.loc["NAN", "E2"]
+
+
+def test_missing_ebitda_is_not_called_a_loss_in_the_exclusion_reason() -> None:
+    f = _frame(
+        {
+            "MISS": _base(net_debt_ebitda=7.0, nd_basis="mcap_missing"),
+            "LOSS": _base(net_debt_ebitda=7.0, nd_basis="mcap_nonpos"),
+        }
+    )
+    reason = axes.hard_filters(f)["reason"]
+    assert "EBITDA 결측" in reason["MISS"] and "EBITDA≤0" not in reason["MISS"]
+    assert "EBITDA≤0" in reason["LOSS"]

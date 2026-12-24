@@ -507,7 +507,12 @@ def members_from_store(
     Raises:
         InputsError: 테마 구성원이 0명일 때.
     """
-    from msa.data.pit import L3_TTM_FIELDS, first_reported_quarterly_sql, ttm_window_sql
+    from msa.data.pit import (
+        L3_TTM_FIELDS,
+        first_reported_quarterly_sql,
+        reporting_fx_sql,
+        ttm_window_sql,
+    )
     from msa.themes import membership_from_store
 
     membership = membership_from_store(store, themes)
@@ -521,7 +526,7 @@ def members_from_store(
     with {
         first_reported_quarterly_sql(
             "f.ticker, f.calendardate, f.datekey, f.revenue, f.capex, f.depamor, f.ebitda, "
-            "f.debt, f.debtc, f.cashneq",
+            "f.debt, f.debtc, f.debtnc, f.cashneq",
             where_extra=(
                 f" and f.datekey <= '{asof}' and f.ticker in (select ticker from l3_members)"
             ),
@@ -531,6 +536,7 @@ def members_from_store(
         select *,
 {ttm_window_sql(L3_TTM_FIELDS)},
             lag(calendardate, 3) over (partition by ticker order by calendardate) as cd_3back,
+            {reporting_fx_sql()} as fx,
             row_number() over (partition by ticker order by calendardate desc) as rn_last
         from q
         window w4 as (partition by ticker order by calendardate
@@ -540,14 +546,15 @@ def members_from_store(
              where rn_last = 1 and calendardate >= date '{asof}' - interval 15 month)
     select l.ticker, t.name, p.mcap,
         case when n_rev4 = 4 and cd_3back >= calendardate - interval 400 day
-             then revenue_ttm end as revenue_ttm,
+             then revenue_ttm / fx end as revenue_ttm,
         case when n_capex4 = 4 and n_da4 = 4 and da_ttm > 0
              then capex_ttm / da_ttm end as capex_to_da,
         case when n_ebitda4 = 4 and ebitda_ttm > 0
-             then (coalesce(debt,0) - coalesce(cashneq,0)) / ebitda_ttm end as net_debt_to_ebitda,
+             then (coalesce(debt,0) - coalesce(cashneq,0)) / (ebitda_ttm / fx)
+             end as net_debt_to_ebitda,
         case when n_ebitda4 = 4 and n_rev4 = 4 and revenue_ttm > 0
              then ebitda_ttm / revenue_ttm end as ebitda_margin,
-        case when p.mcap > 0 then coalesce(debtc, 0) / p.mcap end as debt_current_to_mcap
+        case when p.mcap > 0 then coalesce(debtc, 0) / fx / p.mcap end as debt_current_to_mcap
     from last l left join px p using (ticker) left join tickers t using (ticker)
     order by p.mcap desc nulls last
     limit {int(top_n)}

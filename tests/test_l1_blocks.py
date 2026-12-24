@@ -383,3 +383,11 @@ def test_short_reference_series_is_reported_as_missing_not_ok() -> None:
 
     # 새 임계가 아니다 — 축 1 의 정의(10년)가 그대로 최소 관측 수다
     assert MIN_REF_OBS == M10Y == 120
+
+
+def test_bucket_for_partial_bucket_needs_the_store_end_when_known() -> None:
+    """스토어가 09-10 에서 끝나면 09-03 스캔은 9월 버킷(09-10 까지의 데이터)을 받지 않는다."""
+    ind = _ind_for_buckets(["2026-07-31", "2026-08-31", "2026-09-30"])
+    ind.meta["store_end"] = "2026-09-10"
+    assert ind.bucket_for(pd.Timestamp("2026-09-03")) == pd.Timestamp("2026-08-31")
+    assert ind.bucket_for(pd.Timestamp("2026-09-10")) == pd.Timestamp("2026-09-30")

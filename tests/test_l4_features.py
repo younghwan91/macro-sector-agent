@@ -299,7 +299,7 @@ def _ref_price_features(px: pd.DataFrame, asof: pd.Timestamp) -> pd.DataFrame:
                 and r["from_52w_low"] >= 0.30  # type: ignore[operator]
                 and r["from_52w_high"] >= -0.25  # type: ignore[operator]
             )
-            if n >= 221
+            if n >= 252
             else None
         )
         r["rvol_expansion"] = (
@@ -577,3 +577,26 @@ def test_infinity_keeps_its_sign_in_reports() -> None:
 
     assert ratio(float("inf"), "x") == "∞"
     assert ratio(float("-inf"), "x") == "−∞"
+
+
+def test_foreign_filer_ratios_are_in_one_currency() -> None:
+    """`cashneq`·`debt`·시총은 USD, 나머지는 보고통화 — 통화가 달라도 비율은 같다."""
+    usd = _fund("USD", 8, fcf=-40.0, debt=100.0, debtc=10.0, debtnc=90.0)
+    krw = _fund("KRW", 8, fcf=-40.0, debt=100.0, debtc=10.0, debtnc=90.0)
+    local = ["revenue", "ebitda", "ebit", "fcf", "ncfo", "capex", "debtc", "debtnc", "equity"]
+    krw[local] = krw[local] * 1500.0
+    asof = pd.Timestamp("2026-09-30")
+    qt = F.add_ttm(F.pit_quarterly(pd.concat([usd, krw]), asof))
+    feat, stats = F.fundamental_features(qt, asof, pd.Series({"USD": 1000.0, "KRW": 1000.0}))
+    for col in ("cash_runway_q", "net_debt_ebitda", "maturity_wall_12m", "equity_leverage"):
+        assert feat.loc["KRW", col] == pytest.approx(feat.loc["USD", col]), col
+    assert feat.loc["USD", "cash_runway_q"] == pytest.approx(5.0)
+    assert stats["n_fx_converted"] == 1 and stats["n_fx_assumed"] == 0
+
+
+def test_stage2_is_unknown_until_the_52_week_window_is_full() -> None:
+    """221~251봉은 52주 고점·저점이 없다 — "아니다" 가 아니라 "모른다"."""
+    px = pd.concat([_px("SHORT", 230, trend=0.004), _px("FULL", 252, trend=0.004)])
+    pf = F.price_features(px, px["date"].max())
+    assert pf.loc["SHORT", "stage2"] is None
+    assert pf.loc["FULL", "stage2"] is not None

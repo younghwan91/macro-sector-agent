@@ -671,14 +671,19 @@ def _nd_cell(r: pd.Series) -> str:
         r: 명단의 한 행 (`net_debt_ebitda`·`nd_basis`).
 
     Returns:
-        basis 가 `ebitda` 면 `<값>x`, `mcap` 이면 `<값>x(시총)`, 그 밖이면 `<값>x(?)`.
+        basis 가 `ebitda` 면 `<값>x`, `mcap_nonpos`·`mcap_missing`(옛 산출물은 `mcap`)이면
+        `<값>x(시총)`, 그 밖이면 `<값>x(?)`.
         값이 없으면 `n/a`.
     """
     v = ratio(_numv(r.get("net_debt_ebitda")))
     basis = str(r.get("nd_basis", "") or "")
     if v == "n/a":
         return "n/a"
-    return f"{v}x" if basis == "ebitda" else (f"{v}x(시총)" if basis == "mcap" else f"{v}x(?)")
+    return (
+        f"{v}x"
+        if basis == "ebitda"
+        else (f"{v}x(시총)" if basis.startswith("mcap") else f"{v}x(?)")
+    )
 
 
 def _table_flags(r: pd.Series) -> str:
@@ -953,16 +958,16 @@ def render_report(
         for code, d in ua.items():
             L.append(
                 f"  {code} {d['filter']}: 평가 대상 {d['n_evaluated']} 중 "
-                f"입력 없음 {d['n_unapplied']} (그중 적격으로 남은 것 "
-                f"{d['n_unapplied_eligible']}) — {d['column']} 결측"
+                f"미적용 {d['n_unapplied']} (그중 적격으로 남은 것 "
+                f"{d['n_unapplied_eligible']}) — {d['column']} 결측 또는 미적용 업종"
             )
         L.append(
             "  선언된 필터는 maturity_wall_24m 이고 SF1 에 만기 스케줄이 없어 **누구에게도** "
             "계산되지 않는다."
         )
         L.append(
-            "  E3 는 대용치 maturity_wall_12m(debtc/시총) 이 있는 종목에서만 걸린다 — "
-            "없다고 제외하지 않는다 (docs/06 §2.1)."
+            "  E3 는 2026-08-26 부터 아무도 자르지 않는다 — 대용치 maturity_wall_12m(debtc/시총) "
+            "은 값만 싣는다 (docs/06 §2.1.3)."
         )
     ts = fs.theme_stats
     L.append(

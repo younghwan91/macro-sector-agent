@@ -295,6 +295,9 @@ def load_or_build_indicators(
     log.info("indicators: 계산 시작 (vcp=%s)", compute_vcp)
     ind = compute_indicators(panel, fund, physical, themes, compute_vcp=compute_vcp)
     ind.meta["physical_status"] = phys_sig
+    # `bucket_for` 가 과거 asof 에 부분 버킷을 내주지 않으려면 스토어 끝을 알아야 한다
+    if panel.built_from.get("store_end") not in (None, "None"):
+        ind.meta["store_end"] = str(panel.built_from["store_end"])
     ind.monthly.to_parquet(fc.indicators)
     fc.write_meta(fc.indicators_meta, ind.meta)
     return ind

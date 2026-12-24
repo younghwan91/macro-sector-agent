@@ -51,10 +51,15 @@ def test_further_loss_is_clipped_at_zero_below_the_case_trough() -> None:
 
 @pytest.mark.parametrize(
     ("case", "entry"),
-    [(0.5, 1.0), (0.5, -0.1), (1.0, 0.2), (-0.1, 0.2), (math.nan, 0.2), (0.5, math.nan)],
+    [(0.5, 1.0), (0.5, -0.1), (1.1, 0.2), (-0.1, 0.2), (math.nan, 0.2), (0.5, math.nan)],
 )
 def test_further_loss_out_of_range_inputs_are_zero(case: float, entry: float) -> None:
     assert risk.further_loss_from(case, entry) == 0.0
+
+
+def test_further_loss_of_a_total_wipeout_case_is_everything() -> None:
+    """낙폭 100% 사례가 0.0 ("더 내려갈 것이 없다")으로 나오면 안 된다."""
+    assert risk.further_loss_from(1.0, 0.5) == 1.0
 
 
 # ---------------------------------------------------------------- filled_gap_days / index_level

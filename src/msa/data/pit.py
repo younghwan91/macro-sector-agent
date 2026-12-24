@@ -14,6 +14,10 @@
 각 모듈의 구현 노트에 근거가 있다. 여기서는 기본값을 두지 않는다 (값이 한 곳으로 조용히
 수렴하는 것을 막는다).
 
+4. **통화** — 스토어의 `debt`·`cashneq` 는 USD(Sharadar `debtusd`·`cashnequsd`)이고 시총·EV 도
+   USD 인데, `debtc`·`ebitda`·`fcf`·`equity` 등 나머지 재무 열은 **보고통화**다. 둘을 한 비율에
+   섞기 전에 `reporting_fx`(pandas) · `reporting_fx_sql`(SQL)로 나눠 USD 로 맞춘다.
+
 `ttm_window_sql` 이 만드는 텍스트는 `l1/fundamentals._QUARTERLY_SQL` 이 손으로 적었던 것과
 같은 문장이다 (공백만 다르다) — `tests/test_pit.py` 가 실제 스토어로 두 결과를 대조한다.
 """
@@ -143,7 +147,47 @@ def ttm_valid_replace_sql(fields: Sequence[TtmField], span_days: int) -> str:
     return ",\n        ".join(ttm_valid_case_sql(f, span_days) for f in fields)
 
 
+def reporting_fx_sql(window: str = "partition by ticker order by calendardate") -> str:
+    """행별 환율(보고통화 / USD) SQL 식 — `reporting_fx` 의 SQL 판이다.
+
+    Args:
+        window: 앞 분기 환율을 이어 받을 창. 행 범위는 이 함수가 붙인다.
+
+    Returns:
+        `debt`·`debtc`·`debtnc` 열이 있는 CTE 에서 쓰는 SQL 식. 유도할 수 없으면 1.
+    """
+    return (
+        "coalesce(last_value(case when debt > 0 and coalesce(debtc, 0) + coalesce(debtnc, 0) > 0 "
+        "then (coalesce(debtc, 0) + coalesce(debtnc, 0)) / debt end ignore nulls) "
+        f"over ({window} rows between unbounded preceding and current row), 1.0)"
+    )
+
+
 # ---------------------------------------------------------------- pandas
+
+
+def reporting_fx(q: pd.DataFrame) -> pd.DataFrame:
+    """행별 환율(보고통화 / USD)과 그 출처. 보고통화 금액을 이 값으로 **나누면** USD 다.
+
+    스토어에는 통화 열도 환율 열도 없다. 대신 같은 공시의 총차입금이 두 통화로 실려 있다 —
+    `debt` 는 USD, `debtc + debtnc` 는 보고통화 — 그 비가 공시 시점 환율이다. USD 보고 기업은
+    정확히 1 이다. 차입금이 없거나 유동·비유동이 나뉘지 않은 분기는 같은 종목의 **앞** 분기
+    환율을 잇는다 (뒤 분기를 쓰면 look-ahead 다).
+
+    Args:
+        q: `pit_quarterly` 출력처럼 ticker·calendardate 오름차순인 분기 표.
+
+    Returns:
+        `q` 와 같은 인덱스의 `fx`·`fx_basis` 표. `fx_basis` 는 `derived`(이 분기에서 유도) ·
+        `carried`(앞 분기 값) · `assumed`(유도할 분기가 없어 1 로 둠).
+    """
+    if not {"debt", "debtc", "debtnc"} <= set(q.columns):
+        return pd.DataFrame({"fx": 1.0, "fx_basis": "assumed"}, index=q.index)
+    local = q["debtc"].fillna(0.0) + q["debtnc"].fillna(0.0)
+    own = (local / q["debt"]).where((q["debt"] > 0) & (local > 0)).astype(float)
+    carried = own.groupby(q["ticker"], sort=False).ffill()
+    basis = np.where(own.notna(), "derived", np.where(carried.notna(), "carried", "assumed"))
+    return pd.DataFrame({"fx": carried.fillna(1.0), "fx_basis": basis}, index=q.index)
 
 
 def pit_quarterly(fund: pd.DataFrame, asof: pd.Timestamp | str | None) -> pd.DataFrame:

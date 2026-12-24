@@ -316,7 +316,8 @@ class Indicators:
             date: 요청 날짜.
 
         Returns:
-            `date` 가 월말 라벨과 같거나 그 달이 격자의 마지막 라벨이면 그 라벨, 아니면
+            `date` 가 월말 라벨과 같거나, 그 달이 격자의 마지막 라벨이고 `date` 가 스토어 끝
+            (`meta["store_end"]`, 없으면 확인하지 않는다) 이후면 그 라벨, 아니면
             `date` 이하의 마지막 라벨.
 
         Raises:
@@ -325,7 +326,11 @@ class Indicators:
         date = pd.Timestamp(date)
         idx = self.dates
         label = month_end_label(date)
-        if label in idx and (label == date or label == idx[-1]):
+        # 스토어 끝을 알면 **그날(이후)만** 부분 버킷을 쓴다. 라벨만 보면 스토어가 9/10 에서 끝날 때
+        # `--asof 9/3` 이 9/10 까지의 데이터가 든 버킷을 받는다 (일주일 look-ahead).
+        end = self.meta.get("store_end")
+        partial_ok = label == idx[-1] and (end is None or date >= pd.Timestamp(end))
+        if label in idx and (label == date or partial_ok):
             return pd.Timestamp(label)
         cand = idx[idx <= date]
         if len(cand) == 0:
