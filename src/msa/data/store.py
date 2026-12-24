@@ -271,6 +271,9 @@ class Store:
 
         Returns:
             키·값을 모두 문자열로 바꾼 딕셔너리.
+
+        Raises:
+            SchemaDrift: 테이블은 있는데 행이 없을 때.
         """
         from msa.data.schema import STORE_META_TABLE
 
@@ -281,6 +284,10 @@ class Store:
         if not present:
             return {}
         rows = self._con.execute(f"select key, value from {STORE_META_TABLE}").fetchall()
+        if not rows:
+            # 선언하려다 만 스토어다. 빈 dict 로 돌려주면 선언 없는 Sharadar 스토어와 같아져
+            # 생존 편향 관문(`require_backtest_store`)을 통과한다
+            raise SchemaDrift(f"{STORE_META_TABLE} 가 비어 있다 — 적재가 끝나지 않은 스토어다")
         return {str(k): str(v) for k, v in rows}
 
     def tickers_min_rows(self) -> int:

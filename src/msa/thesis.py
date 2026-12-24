@@ -237,6 +237,32 @@ def dump_thesis_yaml(path: Path | str, thesis: Mapping[str, Any]) -> Path:
 # ---------------------------------------------------------------- 논지 머리 (명단 위에 붙는 것)
 
 
+#: 산출 주체가 없는 논지를 편입에서 뺄 때 적는 사유.
+UNTRUSTED_REASON = (
+    "산출 주체(cycle_confidence_by)나 계산 항 없음 — 파이프라인이 계산하지도, 사람이 "
+    "자기 판단이라고 적지도 않은 확신도다"
+)
+
+
+def is_trusted(raw: Mapping[str, Any]) -> bool:
+    """`state/theses/` 에서 찾은 논지의 확신도에 믿을 수 있는 산출 주체가 있는가.
+
+    파이프라인이 계산했거나(`cycle_confidence_by` 와 계산 항 `cycle_confidence_terms`),
+    사람이 자기 판단이라고 적었거나(`human` 선언, `docs/09` §2)다.
+    기계 기록 없이 손으로 `referee` 라고 적은 파일은 아니다 —
+    2026-08-23 `commodity_chem` 이 그랬다.
+
+    사람 논지 디렉터리(`--human-theses`)의 파일에는 묻지 않는다 — 거기서는 사람이 산출 주체다.
+
+    Args:
+        raw: thesis YAML 을 읽은 매핑.
+    """
+    if raw.get("cycle_confidence_by") and raw.get("cycle_confidence_terms") is not None:
+        return True
+    declared = raw.get("confidence_provenance") or raw.get("cycle_confidence_source")
+    return declared == "human"
+
+
 def find_thesis(theme_id: str, asof: str, root: Path | str | None = None) -> Path | None:
     """`state/theses/<date ≤ asof>/<theme>.thesis.yaml` 중 **최신**. 없으면 None.
 
@@ -338,8 +364,12 @@ class ThesisHead:
 
     @property
     def eligible(self) -> bool:
-        """**읽는 쪽이 써야 하는 편입 판정.** 신뢰할 수 없는 논지는 편입으로 세지 않는다."""
-        return self.portfolio_eligible and self.trusted
+        """**읽는 쪽이 써야 하는 편입 판정.** 신뢰할 수 없는 논지와 `contested`·`rejected` 는
+        편입으로 세지 않는다 — 월간(`pipeline.run.gate_eligible`)과 같은 규칙이다.
+        """
+        return (
+            self.portfolio_eligible and self.trusted and self.gate not in ("contested", "rejected")
+        )
 
     def lines(self, *, claim_chars: int = 220, max_invalidations: int = 4) -> list[str]:
         """리포트·다이제스트가 공유하는 머리 줄. **자른 것은 잘랐다고 적는다.**
@@ -470,8 +500,7 @@ def thesis_head(theme_id: str, asof: str, root: Path | str | None = None) -> The
         gate=gate_status(raw),
         portfolio_eligible=bool((raw.get("gate_result") or {}).get("portfolio_eligible", False)),
         gate_rule=str((raw.get("gate_result") or {}).get("rule") or ""),
-        trusted=bool(raw.get("cycle_confidence_by"))
-        and raw.get("cycle_confidence_terms") is not None,
+        trusted=is_trusted(raw),
         l4_survival_filter=bool((raw.get("gate_result") or {}).get("l4_survival_filter", False)),
         source=rel(f),
     )

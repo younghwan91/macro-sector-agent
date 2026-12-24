@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 from msa.data.schema import STORE_META_TABLE, create_tables
 from msa.data.store import (
     BacktestStoreRefused,
+    SchemaDrift,
     Store,
     etf_prices_or_empty,
     require_backtest_store,
@@ -78,6 +79,12 @@ def test_backtest_refuses_declared_stores_with_survivorship_bias(
     db = _store(tmp_path / "s.duckdb", meta, [])
     with pytest.raises(BacktestStoreRefused, match="백테스트"):
         require_backtest_store(db)
+
+
+def test_empty_declaration_is_not_a_sharadar_store(tmp_path: Path) -> None:
+    """적재가 선언 전에 끊긴 스토어가 "선언 없음 = 폐지 종목 포함" 으로 통과했다."""
+    with pytest.raises(SchemaDrift, match="비어"):
+        require_backtest_store(_store(tmp_path / "s.duckdb", {}, []))
 
 
 @pytest.mark.parametrize("meta", [None, {"source": "x", "survivorship_free": "true"}])

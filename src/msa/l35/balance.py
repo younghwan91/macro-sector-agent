@@ -30,6 +30,7 @@ from typing import Any
 import yaml
 
 from msa.errors import Rejected
+from msa.io import atomic_write_text
 from msa.thesis import RELIABILITY
 
 #: 수요 판정 3값.
@@ -387,9 +388,7 @@ def write(root: Path, doc: Mapping[str, Any]) -> Path:
     """
     validate(doc)
     p = path_for(root, str(doc["theme"]))
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(yaml.safe_dump(dict(doc), allow_unicode=True, sort_keys=False), encoding="utf-8")
-    return p
+    return atomic_write_text(p, yaml.safe_dump(dict(doc), allow_unicode=True, sort_keys=False))
 
 
 def read(root: Path, theme: str) -> dict[str, Any] | None:
@@ -424,7 +423,7 @@ def is_synthetic(doc: Mapping[str, Any] | None) -> bool:
     return bool((doc or {}).get("synthetic"))
 
 
-def _asof(doc: Mapping[str, Any]) -> date | None:
+def survey_date(doc: Mapping[str, Any]) -> date | None:
     """문서의 조사 기준일.
 
     Args:
@@ -452,7 +451,7 @@ def is_stale(doc: Mapping[str, Any] | None, *, today: date) -> bool:
     """
     if not doc:
         return False
-    d = _asof(doc)
+    d = survey_date(doc)
     if d is None:
         return True  # 날짜를 못 읽으면 믿지 않는다
     return (today - d).days > BALANCE_STALE_DAYS
@@ -485,7 +484,7 @@ def rotation(root: Path, themes: Iterable[str], *, n: int, today: date) -> list[
             missing.append(str(t))
             continue
         if is_stale(doc, today=today):
-            d = _asof(doc)
+            d = survey_date(doc)
             stale.append((d or date.min, str(t)))
     stale.sort()
     return [*sorted(missing), *[t for _, t in stale]][:n]
@@ -510,7 +509,7 @@ def summarize_theme(doc: Mapping[str, Any] | None, *, today: date | None = None)
     sup = (doc.get("supply") or {}).get("verdict")
     age = ""
     if today is not None:
-        d = _asof(doc)
+        d = survey_date(doc)
         if d is not None:
             days = (today - d).days
             age = f" · {days}일 전" + (" **(낡음)**" if days > BALANCE_STALE_DAYS else "")

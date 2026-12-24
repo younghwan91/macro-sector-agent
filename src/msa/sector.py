@@ -39,7 +39,7 @@ from typing import Any
 from msa.l1.scoreboard import POOL_MIN
 from msa.l2.regime import REGIME_TILT
 from msa.l35.balance import BALANCE_VERDICTS
-from msa.triage import PARTITION_IA
+from msa.triage import PARTITION_IA, PARTITION_IB
 
 #: 수급 관문을 통과시키는 판정. **`tightening` 하나뿐이다** — `balanced` 는 "벌어지지
 #: 않는다" 이고, 그것은 이 체인이 찾는 것이 아니다.
@@ -378,10 +378,16 @@ def _entry(theme: str, rows: Sequence[Mapping[str, Any]]) -> Result:
     if ia:
         names = " · ".join(f"`{r.get('ticker')}`" for r in ia[:4])
         return Result("entry", True, f"구획 I-A {len(ia)}종목 — {names}")
-    if mine:
+    ib = [r for r in mine if r.get("partition") == PARTITION_IB]
+    if mine and len(ib) == len(mine):
+        # 낙폭을 모르는 종목도 I-B 에 들어온다 — 고점권이라고 단정하지 않는다
         return Result(
-            "entry", False, f"명단 {len(mine)}종목이 전부 고점권(I-B) — 지금 자리가 아니다"
+            "entry",
+            False,
+            f"명단 {len(mine)}종목이 전부 I-B(고점권이거나 낙폭 미상) — 지금 자리가 아니다",
         )
+    if mine:
+        return Result("entry", False, f"명단 {len(mine)}종목 중 I-A 가 없다 — 판별 전·편입 불가")
     return Result("entry", False, "명단에 종목이 없다")
 
 

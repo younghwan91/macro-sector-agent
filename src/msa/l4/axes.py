@@ -185,12 +185,6 @@ def disabled_penalty_note() -> str:
 assert abs(sum(S_WEIGHTS.values()) - 1.0) < 1e-9
 assert abs(sum(AXIS_WEIGHTS.values()) - 1.0) < 1e-9
 
-#: 하드 필터 사유 문구 (테스트·`excluded.csv` 가 이 문자열을 본다)
-_REASON_NO_SF1 = "재무 없음 (SF1 에 행 0개 — 20-F 해외발행사 등 미수록) — 생존 필터 판정 불가"
-_REASON_STALE = "재무 없음 (asof 이전 15개월 내 분기 없음) — 생존 필터 판정 불가"
-_REASON_RUNWAY_NA = "런웨이 판정 불가 (현금흐름표 또는 현금 없음) — 하드 필터 미통과"
-_REASON_ND_NA = "순부채/EBITDA 판정 불가 (부채·현금 또는 EBITDA·시총 없음) — 하드 필터 미통과"
-
 #: 하드 제외 **사유 코드** — `docs/14` §1 Q3 의 E1~E5 + 2026-08-24 에 메운 E6.
 #: E1~E3 이 알파 주장, E4~E6 은 데이터 사정(판정 불가). 한 종목이 여러 사유에 동시에 걸릴 수
 #: 있다 (코드별로 따로 센다).

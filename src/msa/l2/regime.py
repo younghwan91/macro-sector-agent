@@ -25,6 +25,7 @@ from typing import Any
 import yaml
 
 from msa.errors import Rejected
+from msa.io import atomic_write_text
 from msa.themes import CYCLE_CLASSES as _THEME_CYCLE_CLASSES
 
 #: 판정 3값. 늘리지 않는다 (`docs/25` §5).
@@ -177,9 +178,7 @@ def write(root: Path, doc: Mapping[str, Any]) -> Path:
     """
     validate(doc)
     p = path_for(root, str(doc["week"]))
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(yaml.safe_dump(dict(doc), allow_unicode=True, sort_keys=False), encoding="utf-8")
-    return p
+    return atomic_write_text(p, yaml.safe_dump(dict(doc), allow_unicode=True, sort_keys=False))
 
 
 def read(root: Path, week: str) -> dict[str, Any] | None:

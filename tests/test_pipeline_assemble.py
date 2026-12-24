@@ -70,6 +70,10 @@ def _write_ranking(root: Path, day: str, theme: str, df: pd.DataFrame) -> Path:
 
 
 def _write_thesis(root: Path, day: str, thesis: dict[str, Any]) -> Path:
+    """L3 산출물처럼 쓴다 — 사람이라고 선언한 논지가 아니면 기계 기록이 붙는다."""
+    if thesis.get("confidence_provenance") != "human":
+        machine = {"cycle_confidence_by": "referee-pipeline (04 §4)", "cycle_confidence_terms": {}}
+        thesis = {**machine, **thesis}
     return dump_thesis_yaml(root / day / thesis_filename(thesis["theme_id"]), thesis)
 
 
