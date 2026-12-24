@@ -2,8 +2,8 @@
 
 입력은 `state/positions.yaml` (`state_files.Position`) 과 각 포지션의 thesis 스냅샷(저널)이다.
 출력은 `state/checks/<date>/report.txt` · `alerts.json` · 테마별 점검 저널 초안
-(`journal-draft-<theme>.yaml`). **주문은 내지 않는다** (`CLAUDE.md` §8) — 이 모듈은 조건이
-충족됐다는 사실을 측정해 적을 뿐이다.
+(`journal-draft-<theme>-<daily|weekly>.yaml`). **주문은 내지 않는다** (`CLAUDE.md` §8) — 이
+모듈은 조건이 충족됐다는 사실을 측정해 적을 뿐이다.
 
 무엇을 기계가 보고 무엇을 사람이 보는가:
 
@@ -37,7 +37,7 @@ check: {kind: drawdown_from_high, ticker: CCJ, pct: 0.30, lookback_days: 252}  #
 
 from __future__ import annotations
 
-import logging
+import hashlib
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -57,8 +57,6 @@ from msa.l5.ladders import tier2_rules
 from msa.ops.alerts import Alert, AlertKind, WordingViolation, format_alert
 from msa.ops.journal import load_entries, load_snapshot
 from msa.ops.state_files import Position, PositionsFile, load_positions
-
-log = logging.getLogger(__name__)
 
 TIME_STOP_WARN_DAYS = 30
 #: 마지막 종가가 기준일보다 이만큼(달력일) 넘게 앞이면 문제로 적는다. `msa doctor` 의 스토어
@@ -1125,7 +1123,7 @@ def run_check(
     창을 포지션이 요구하는 만큼(`required_lookback_days`) 늘리고, `prefetch` 가 있으면
     포지션·DSL 티커를 한 번에 선적재한다. 문구 검사로 뺀 알림은 `problems` 에 적는다.
     쓰는 파일: `<out_root>/<asof>/report.txt` · `positions.json` · 테마별
-    `journal-draft-<theme>.yaml`. 알림 배달은 하지 않는다.
+    `journal-draft-<theme>-<daily|weekly>.yaml`. 알림 배달은 하지 않는다.
 
     Args:
         asof: 점검 기준일.
@@ -1190,7 +1188,8 @@ def run_check(
     alerts = [a for pc in checks for a in pc.alerts]
     # 문구 위반으로 뺀 알림은 리포트 수준 문제다 — 종료 코드·"사람이 할 것" 에 닿게 (#42)
     # 가격이 없거나 묵어 판정하지 못한 포지션도 문제다 — 세지 않으면 "문제 0" · 종료 코드 0 이 된다
-    problems += [f"{pc.ticker}: {m}" for pc in checks for m in (*pc.alerts_dropped, *pc.problems)]
+    problems += [f"{pc.ticker}: {m}" for pc in checks for m in pc.alerts_dropped]
+    problems += [m for pc in checks for m in pc.problems]  # 종목 이름이 이미 들어 있다
     report = CheckReport(
         asof=asof,
         mode=mode,
@@ -1203,11 +1202,6 @@ def run_check(
     if out_root is not None:
         out_dir = out_root / asof.isoformat()
         report.out_dir = out_dir
-        write_snapshot(
-            out_dir,
-            texts={"report.txt": report.render()},
-            jsons={"positions.json": [to_plain(pc, drop=_DROP_ALERTS) for pc in checks]},
-        )
         rel_report = (
             (out_dir / "report.txt").relative_to(repo_root).as_posix()
             if out_dir.is_relative_to(repo_root)
@@ -1217,23 +1211,45 @@ def run_check(
             draft = _journal_draft(
                 theme, [pc for pc in checks if pc.theme == theme], asof, mode, rel_report
             )
-            _write_draft(out_dir / f"journal-draft-{theme}-{mode}.yaml", draft)
+            kept = _write_draft(out_dir / f"journal-draft-{theme}-{mode}.yaml", draft)
+            if kept is not None:
+                problems.append(kept)
+        # 초안에서 나온 문제까지 리포트에 싣는다 — 그래서 마지막에 쓴다
+        write_snapshot(
+            out_dir,
+            texts={"report.txt": report.render()},
+            jsons={"positions.json": [to_plain(pc, drop=_DROP_ALERTS) for pc in checks]},
+        )
     return report
 
 
-def _write_draft(path: Path, draft: dict[str, Any]) -> None:
-    """점검 초안을 쓴다. 이미 다른 내용이 있으면 **덮지 않는다** — 사람이 채우던 것일 수 있다.
+_DRAFT_MARK = "# 기계 초안 "
+
+
+def _write_draft(path: Path, draft: dict[str, Any]) -> str | None:
+    """점검 초안을 쓴다. **사람이 고친 초안은 덮지 않는다.**
+
+    첫 줄에 기계가 쓴 본문의 해시를 남긴다. 본문이 그 해시와 같으면 아무도 고치지 않은 것이라
+    새 판정으로 바꾼다 — 낡은 초안을 두면 리포트와 다른 상태가 저널로 확정된다.
 
     Args:
         path: 초안 경로. 케이던스가 이름에 들어간다(월요일에는 주간과 일간이 같은 폴더에 쓴다).
         draft: 초안 내용.
+
+    Returns:
+        고친 초안을 그대로 두었는데 그 뒤 판정이 바뀌었으면 알릴 문장, 아니면 None.
     """
     text = yaml_text(draft)
+    mark = _DRAFT_MARK + hashlib.sha256(text.encode()).hexdigest()[:16]
     if path.exists():
-        if path.read_text(encoding="utf-8") != text:
-            log.warning("점검 초안 %s 가 이미 있어 덮지 않았다 — 새로 만들려면 지운다", path)
-        return
-    atomic_write_text(path, text)
+        head, _, body = path.read_text(encoding="utf-8").partition("\n")
+        untouched = head == _DRAFT_MARK + hashlib.sha256(body.encode()).hexdigest()[:16]
+        if not untouched:
+            if head == mark:  # 고친 뒤로 기계 판정은 그대로다
+                return None
+            return f"{path.name}: 사람이 고친 초안이라 덮지 않았다 — 이번 판정은 리포트에만 있다"
+    atomic_write_text(path, f"{mark}\n{text}")
+    return None
 
 
 #: `positions.json` 에는 알림 본문을 싣지 않는다 (`alerts.json` 이 따로 있다).

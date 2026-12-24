@@ -54,6 +54,8 @@ class NoDuplicateKeys:
         """
         seen: list[Any] = []
         for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                continue  # `<<: *a` 는 키가 아니라 병합 지시다 — 부모 클래스가 편다
             key = self.construct_object(key_node, deep=deep)  # type: ignore[attr-defined]
             if key in seen:
                 raise yaml.constructor.ConstructorError(

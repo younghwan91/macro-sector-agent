@@ -798,6 +798,9 @@ def test_weekly_only_sends_when_asked(
     R.run_weekly(asof=ASOF)
     R.run_weekly(asof=ASOF, send=True)
     assert seen == [False, True]
+    # 쓰지 않는 실행은 보낼 수도 없다 — 말없이 넘기지 않고 적는다
+    notes = R.run_weekly(asof=ASOF, send=True, write=False).report.notes
+    assert any("--send" in x for x in notes)
 
 
 # ---------------------------------------------------------------- 프로세스 그래프 감사 (2026-11-19)

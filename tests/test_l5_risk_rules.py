@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from msa.l5 import risk
-from msa.l5.optimize import CAP_STOCK
+from msa.l5.optimize import CAP_STOCK, OptimizeError
 from msa.l5.run import _eligibility, equalize_uninformed_themes
 from test_l5_portfolio import _cases_verified, _problem, _thesis, solve
 
@@ -103,3 +103,15 @@ def test_solver_rounding_is_not_a_cap_breach() -> None:
     got = equalize_uninformed_themes(w, picks, [None, None], warns)  # type: ignore[arg-type]
     assert got == {"A": CAP_STOCK, "B": CAP_STOCK}
     assert not any("되돌리지 못한" in x for x in warns)
+
+
+def test_a_floor_above_the_liquidity_cap_names_the_ticker() -> None:
+    with pytest.raises(OptimizeError, match=r"HALT.*min_weight"):
+        solve(
+            _problem(
+                tickers=("HALT", "B", "C"),
+                adv20_usd=(0.0, 1e9, 1e9),
+                min_weight=(0.02, 0.0, 0.0),
+                capital_usd=1e6,
+            )
+        )

@@ -386,7 +386,7 @@ def _has_word(body: str, word: str) -> bool:
     Returns:
         대소문자 무시, 영문자 경계를 지킨 일치가 있으면 `True`.
     """
-    pat = r"(?<![A-Za-z])" + word.replace(" ", r"\s+") + r"(?![A-Za-z])"
+    pat = r"(?<![A-Za-z])" + word.replace(" ", r"[\s-]+") + r"(?![A-Za-z])"
     return re.search(pat, body, re.I) is not None
 
 
@@ -397,6 +397,8 @@ _EN_UNIT_SCALE: dict[str, float] = {
     "m": 1e6,
     "bn": 1e9,
     "tn": 1e12,
+    "b": 1e9,
+    "t": 1e12,
     "thousand": 1e3,
     "million": 1e6,
     "billion": 1e9,
@@ -404,8 +406,12 @@ _EN_UNIT_SCALE: dict[str, float] = {
 }
 
 #: 붙여 쓴 한 글자 약어(`4.3k`)와 띄어 쓸 수 있는 낱말 단위(`0.6 million`).
-_ABBREV_UNIT = re.compile(r"(\d+(?:\.\d+)?)(k|m|bn|tn)(?![A-Za-z])", re.I)
-_WORD_UNIT = re.compile(r"(\d+(?:\.\d+)?)\s*(thousand|million|billion|trillion)(?![A-Za-z])", re.I)
+_ABBREV_UNIT = re.compile(r"(\d+(?:\.\d+)?)(k|m|\s?bn|\s?tn)(?![A-Za-z])", re.I)
+#: `$3B`·`$1.2T` — `3b` 는 항목 번호, `3t` 는 톤일 수 있어 **통화 기호가 앞에 있을 때만** 본다.
+_MONEY_UNIT = re.compile(r"[$€£¥]\s?(\d+(?:\.\d+)?)\s?(b|t)(?![A-Za-z])", re.I)
+_WORD_UNIT = re.compile(
+    r"(\d+(?:\.\d+)?)[\s-]*(thousand|million|billion|trillion)(?![A-Za-z])", re.I
+)
 
 
 def _expanded_units(body: str) -> str:
@@ -425,9 +431,9 @@ def _expanded_units(body: str) -> str:
         편 값(중복 없음)을 공백으로 이은 문자열. 없으면 빈 문자열.
     """
     out: list[str] = []
-    for pat in (_ABBREV_UNIT, _WORD_UNIT):
+    for pat in (_ABBREV_UNIT, _MONEY_UNIT, _WORD_UNIT):
         for m in pat.finditer(body):
-            scale = _EN_UNIT_SCALE.get(m.group(2).lower())
+            scale = _EN_UNIT_SCALE.get(m.group(2).strip().lower())
             if scale is None:
                 continue
             try:

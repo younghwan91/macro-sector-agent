@@ -334,16 +334,17 @@ def build_store(root: Path) -> tuple[Path, Path]:
     con = duckdb.connect(str(db))
     try:
         create_tables(con, with_meta=True)
+        # 출처를 먼저 적는다 — 만들다 끊겨도 다음 실행이 데모의 것임을 알아보고 다시 만든다
+        con.executemany(
+            f"insert into {STORE_META_TABLE} values (?, ?)",
+            [("source", "synthetic"), ("min_tickers", str(len(tickers)))],
+        )
         for table, frame in (("tickers", tickers), ("prices", prices), ("fundamentals", fund)):
             cols = [c for c, _ in STORE_SCHEMA[table]]
             full = frame.reindex(columns=cols)
             con.register("_src", full)
             con.execute(f"insert into {table} select * from _src")
             con.unregister("_src")
-        con.executemany(
-            f"insert into {STORE_META_TABLE} values (?, ?)",
-            [("source", "synthetic"), ("min_tickers", str(len(tickers)))],
-        )
     finally:
         con.close()
     state = root / "state"

@@ -1258,7 +1258,7 @@ def _research_step(
                 with_store=True,
             )
             prov = make_provider(provider, theme_id=th)
-            res = run_research(inputs, prov, theses_root=roots.theses, write=True)
+            res = run_research(inputs, prov, theses_root=roots.theses, write=provider != "mock")
         except ThesisRejected as e:
             result.theses[th] = ThesisRecord(
                 th,
@@ -1279,6 +1279,9 @@ def _research_step(
             continue
         result.research[th] = res
         ok, gs = gate_eligible(res.thesis)
+        why = "" if ok else f"gate 편입 불가 (status={gs})"
+        if res.thesis.get("synthetic"):
+            ok, why = False, "mock 제공자의 합성 논지다 — 저장도 편입도 하지 않는다"
         result.theses[th] = ThesisRecord(
             th,
             "l3",
@@ -1286,7 +1289,7 @@ def _research_step(
             rel(res.thesis_path) if res.thesis_path else None,
             gs,
             ok,
-            "" if ok else f"gate 편입 불가 (status={gs})",
+            why,
         )
         cost[th] = {"rows": res.ledger.rows(), "estimated_usd": res.ledger.estimated_usd()}
     # 선정됐지만 장부에 없는 테마는 없어야 한다 — 방어
